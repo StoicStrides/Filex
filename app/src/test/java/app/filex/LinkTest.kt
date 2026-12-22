@@ -1,0 +1,335 @@
+package app.filex
+
+import app.filex.core.Disk
+import app.filex.core.Handshake
+import app.filex.core.Invite
+import app.filex.core.Keys
+import app.filex.core.Link
+import app.filex.core.LinkState
+import app.filex.core.Msg
+import app.filex.core.OutFile
+import app.filex.core.Peers
+import app.filex.core.Pipe
+import app.filex.core.Progress
+import app.filex.core.Radio
+import app.filex.core.Streams
+import app.filex.core.Wifi
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.random.Random
+
+/** Two complete Filexes, with real encryption, files and sockets. Only the antennas are pretend. */
+class LinkTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val loop = InetAddress.getLoopbackAddress()
+    private val phones = ArrayList<Phone>()
+
+    @After fun stop() = phones.forEach { it.on { link.stop() } }
+
+    private fun Socket.streams() = Streams(getInputStream(), getOutputStream(), ::close)
+    private fun sockets(): Pair<Socket, Socket> = ServerSocket(0, 1, loop).use { s ->
+        val a = Socket(loop, s.localPort)
+        a to s.accept()
+    }
+
+    /** Joins two phones once both are searching. */
+    private inner class Air {
+        private val waiting = ArrayList<Phone>()
+        val sockets = CopyOnWriteArrayList<Socket>()
+        @Synchronized fun search(p: Phone) {
+            if (p !in waiting) waiting += p
+            if (waiting.size < 2) return
+            val (a, b) = waiting.sortedBy { it.myId }
+            waiting.clear()
+            val (x, y) = sockets()
+            sockets += listOf(x, y)
+            a.main { a.link.attach(x.streams(), true) }
+            b.main { b.link.attach(y.streams(), false) }
+        }
+        @Synchronized fun rest(p: Phone) { waiting -= p }
+    }
+
+    private inner class Phone(val air: Air, override val myId: String, override val myName: String) :
+        Peers, Disk, Radio, Wifi, Link.Events {
+        private val exec = Executors.newSingleThreadExecutor()
+        val main: (() -> Unit) -> Unit = { exec.execute(it) }
+        fun <R> on(f: Phone.() -> R): R = exec.submit(Callable { f() }).get()
+
+        val secrets = ConcurrentHashMap<String, ByteArray>()
+        val names = ConcurrentHashMap<String, String>()
+        override val hasPeers get() = secrets.isNotEmpty()
+        override fun secret(id: String) = secrets[id]
+        override fun name(id: String) = names[id]
+        override fun remember(id: String, secret: ByteArray) { secrets[id] = secret }
+        override fun rename(id: String, name: String) { names[id] = name }
+
+        override val inbox = tmp.newFolder()
+        val saved = ConcurrentHashMap<String, ByteArray>()
+        @Volatile var slowReading = false
+        override fun open(ref: Any) = (ref as? ByteArray)?.let {
+            object : java.io.ByteArrayInputStream(it) {
+                override fun read(b: ByteArray): Int {
+                    if (slowReading) Thread.sleep(5)
+                    return super.read(b)
+                }
+            }
+        }
+        override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
+
+        override fun search() = air.search(this)
+        override fun rest() = air.rest(this)
+        override fun avoidLast(ms: Long) = Unit
+
+        @Volatile var wifiWorks = true
+        val hosted = AtomicInteger()
+        private var server: ServerSocket? = null
+        val wifiSockets = CopyOnWriteArrayList<Socket>()
+        override fun host(quick: Boolean, onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit) {
+            hosted.incrementAndGet()
+            if (!wifiWorks) return onFail()
+            val s = ServerSocket(0, 1, loop).also { server = it }
+            onOpen("DIRECT-fx", "password", s.localPort)
+            thread(isDaemon = true) {
+                runCatching { s.accept() }.onSuccess { c -> wifiSockets += c; main { onJoined(c.streams()) } }
+            }
+        }
+        override fun join(invite: Invite, onJoined: (Streams) -> Unit, onFail: () -> Unit) {
+            if (!wifiWorks) return onFail()
+            thread(isDaemon = true) {
+                runCatching { Socket(loop, invite.port) }
+                    .onSuccess { c -> wifiSockets += c; main { onJoined(c.streams()) } }
+                    .onFailure { main(onFail) }
+            }
+        }
+        override fun close() { server?.close(); server = null }
+
+        @Volatile var state: LinkState = LinkState.Off
+        @Volatile var progress: Progress? = null
+        val bumps = AtomicInteger()
+        @Volatile var queue: List<OutFile> = emptyList()
+        override fun onLink(state: LinkState) { this.state = state }
+        override fun onProgress(progress: Progress) { this.progress = progress }
+        override fun onBump() {
+            bumps.incrementAndGet()
+            if (queue.isNotEmpty()) link.session!!.send(queue)
+        }
+
+        val skew = Random.nextLong(1_000_000)
+        fun now() = System.nanoTime() / 1_000_000 + skew
+        val link = Link(this, this, this, this, main, ::now, this, quietMs = 3_000)
+        init { phones += this }
+        fun bump() = on { link.session!!.onLocalBump(now()) }
+    }
+
+    private fun until(what: String, seconds: Int = 15, f: () -> Boolean) {
+        val end = System.nanoTime() + seconds * 1_000_000_000L
+        while (!f()) {
+            if (System.nanoTime() > end) throw AssertionError("never happened: $what. " + phones.map { "${it.state} ${it.progress}" })
+            Thread.sleep(10)
+        }
+    }
+
+    private fun two() = Air().let { Phone(it, "a".repeat(16), "Oppo") to Phone(it, "b".repeat(16), "Samsung") }
+    private fun Phone.ready(fast: Boolean) = (state as? LinkState.Ready)?.fast == fast
+
+    private fun paired(fast: Boolean = true, setUp: Phone.() -> Unit = {}): Pair<Phone, Phone> {
+        val (a, b) = two()
+        listOf(a, b).forEach { it.setUp(); it.on { link.start() } }
+        until("codes") { a.state is LinkState.Code && b.state is LinkState.Code }
+        assertEquals((a.state as LinkState.Code).code, (b.state as LinkState.Code).code)
+        a.on { link.answerCode(true) }
+        Thread.sleep(100)
+        assertTrue("one yes isn't enough", b.state is LinkState.Code && b.secrets.isEmpty())
+        b.on { link.answerCode(true) }
+        until("ready") { a.ready(fast) && b.ready(fast) }
+        return a to b
+    }
+
+    private fun file(name: String, size: Int) = Random.nextBytes(size).let { OutFile(it, name, "image/jpeg", size.toLong()) }
+
+    @Test fun `pair, bump, and the exact files arrive over Wi-Fi`() {
+        val (a, b) = paired()
+        until("names") { a.state == LinkState.Ready("Samsung", true) && b.state == LinkState.Ready("Oppo", true) }
+        val files = listOf(file("big.mp4", 30_000_000), file("empty.txt", 0), file("small.jpg", 700))
+        a.queue = files
+        Thread.sleep(300) // clocks
+        a.bump(); b.bump()
+        until("sent") { a.progress?.finished == true && b.progress?.finished == true }
+        assertEquals(3, a.progress!!.doneFiles)
+        assertEquals(3, b.progress!!.doneFiles)
+        assertEquals(30_000_700L, b.progress!!.doneBytes)
+        files.forEach { assertArrayEquals(it.name, it.ref as ByteArray, b.saved[it.name]) }
+        assertEquals(1, a.bumps.get())
+        assertEquals(1, b.bumps.get())
+        assertEquals("nothing left behind", 0, b.inbox.list()!!.size)
+    }
+
+    @Test fun `without Wi-Fi, both phones have tried and Bluetooth carries the files`() {
+        val (a, b) = paired(fast = false) { wifiWorks = false }
+        until("both tried") { a.hosted.get() == 2 && b.hosted.get() == 2 }
+        val f = file("photo.jpg", 200_000)
+        b.on { assertTrue(link.session!!.send(listOf(f))) }
+        until("sent") { b.progress?.finished == true }
+        assertArrayEquals(f.ref as ByteArray, a.saved["photo.jpg"])
+        // Wi-Fi gets turned on afterwards.
+        listOf(a, b).forEach { it.wifiWorks = true }
+        a.on { link.retryWifi() }
+        until("fast") { a.ready(true) && b.ready(true) }
+    }
+
+    @Test fun `if only one phone can open a network, that one does`() {
+        val (a, b) = paired { }
+        assertTrue(a.hosted.get() == 1 && b.hosted.get() == 0)
+        a.on { link.stop() }; b.on { link.stop() }
+        val (c, d) = two().let { (c, d) -> c to d }
+        c.secrets[d.myId] = ByteArray(32); d.secrets[c.myId] = ByteArray(32)
+        val broken = object : Wifi by c {
+            override fun host(quick: Boolean, onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit) = onFail()
+        }
+        val link = Link(c, c, object : Radio {
+            override fun search() = Unit
+            override fun rest() = Unit
+            override fun avoidLast(ms: Long) = Unit
+        }, broken, c.main, c::now, c)
+        val (x, y) = sockets()
+        d.on { this.link.start() }
+        c.on { link.start(); link.attach(x.streams(), true) }
+        d.on { this.link.attach(y.streams(), false) }
+        until("ready") { c.ready(true) && d.ready(true) }
+        assertEquals(1, d.hosted.get())
+        c.on { link.stop() }
+    }
+
+    @Test fun `losing the connection halfway is reported, and the phones find each other again`() {
+        val (a, b) = paired()
+        a.slowReading = true
+        a.on { link.session!!.send(listOf(file("big.mp4", 60_000_000))) }
+        until("moving") { (b.progress?.doneBytes ?: 0) > 1_000_000 }
+        (a.air.sockets + a.wifiSockets + b.wifiSockets).forEach { it.close() }
+        until("failed") { a.progress!!.failedFiles == 1 && b.progress!!.failedFiles == 1 }
+        assertTrue(b.saved.isEmpty())
+        until("back without a code") { a.ready(true) && b.ready(true) }
+        until("clean") { b.inbox.list()!!.isEmpty() }
+        a.slowReading = false
+        val f = file("again.jpg", 5_000)
+        a.on { link.session!!.send(listOf(f)) }
+        until("sent") { b.saved.containsKey("again.jpg") && a.progress!!.doneFiles == 1 }
+    }
+
+    @Test fun `losing only Wi-Fi keeps the phones connected and brings it back`() {
+        val (a, b) = paired()
+        a.wifiSockets.forEach { it.close() }
+        until("second network") { a.hosted.get() == 2 && a.ready(true) && b.ready(true) }
+        assertEquals(2, a.air.sockets.size)
+    }
+
+    @Test fun `a file that can't be read fails alone`() {
+        val (a, b) = paired()
+        a.on { link.session!!.send(listOf(OutFile("gone", "gone.jpg", "image/jpeg", 5), file("ok.jpg", 50))) }
+        until("finished") { a.progress?.finished == true && b.progress?.finished == true }
+        assertEquals(1 to 1, a.progress!!.doneFiles to a.progress!!.failedFiles)
+        assertEquals(1 to 1, b.progress!!.doneFiles to b.progress!!.failedFiles)
+        assertEquals(setOf("ok.jpg"), b.saved.keys.toSet())
+    }
+
+    @Test fun `a stranger with Filex is turned away without a question`() {
+        val (a, b) = two()
+        a.secrets["c".repeat(16)] = ByteArray(32)
+        var asked = false
+        listOf(a, b).forEach { it.on { link.start() } }
+        repeat(100) { Thread.sleep(10); if (a.state is LinkState.Code) asked = true }
+        assertFalse(asked)
+        assertFalse(a.state is LinkState.Ready || b.state is LinkState.Ready)
+    }
+
+    @Test fun `pretending to be a paired phone needs the code again`() {
+        val (a, b) = two()
+        a.secrets[b.myId] = ByteArray(32) { 1 }
+        b.secrets[a.myId] = ByteArray(32) { 2 }
+        listOf(a, b).forEach { it.on { link.start() } }
+        until("codes") { a.state is LinkState.Code && b.state is LinkState.Code }
+    }
+
+    // --- Encryption ------------------------------------------------------------------------
+
+    private fun handshake(a: Streams, b: Streams): Pair<Keys, Keys> {
+        val pool = Executors.newFixedThreadPool(2)
+        val x = pool.submit(Callable { Handshake.run(a.input, a.output, true) })
+        val y = pool.submit(Callable { Handshake.run(b.input, b.output, false) })
+        return x.get() to y.get()
+    }
+
+    @Test fun `someone relaying between the phones gives different codes`() {
+        val (a1, a2) = sockets()
+        val (b1, b2) = sockets()
+        thread { runCatching { Handshake.run(a2.getInputStream(), a2.getOutputStream(), false) } }
+        thread { runCatching { Handshake.run(b1.getInputStream(), b1.getOutputStream(), true) } }
+        val pool = Executors.newFixedThreadPool(2)
+        val x = pool.submit(Callable { Handshake.run(a1.getInputStream(), a1.getOutputStream(), true) }).get()
+        val y = pool.submit(Callable { Handshake.run(b2.getInputStream(), b2.getOutputStream(), false) }).get()
+        assertNotEquals(x.code, y.code)
+        assertFalse(x.token.contentEquals(y.token))
+    }
+
+    @Test fun `nothing readable crosses the air, and a changed byte ends the connection`() {
+        val (a, a2) = sockets()
+        val (b2, b) = sockets()
+        val seen = java.io.ByteArrayOutputStream()
+        var spoil = false
+        fun relay(from: Socket, to: Socket) = thread(isDaemon = true) {
+            runCatching {
+                val buf = ByteArray(4096)
+                while (true) {
+                    val n = from.getInputStream().read(buf)
+                    if (n < 0) break
+                    synchronized(seen) { seen.write(buf, 0, n) }
+                    if (spoil) buf[n - 1] = (buf[n - 1] + 1).toByte()
+                    to.getOutputStream().write(buf, 0, n)
+                }
+            }
+        }
+        relay(a2, b2); relay(b2, a2)
+        val (ka, kb) = handshake(a.streams(), b.streams())
+        assertEquals(ka.code, kb.code)
+        val got = CopyOnWriteArrayList<String>()
+        var closed = false
+        val handler = object : Pipe.Handler {
+            override fun onUp(pipe: Pipe) = Unit
+            override fun onFrame(pipe: Pipe, type: Int, data: ByteBuffer) { got += String(ByteArray(data.remaining()).also(data::get)) }
+            override fun onClosed(pipe: Pipe) { closed = true }
+        }
+        val quiet = object : Pipe.Handler {
+            override fun onUp(pipe: Pipe) = Unit
+            override fun onFrame(pipe: Pipe, type: Int, data: ByteBuffer) = Unit
+            override fun onClosed(pipe: Pipe) = Unit
+        }
+        val pa = Pipe(a.streams(), ka, 1024, quiet).also { it.start() }
+        Pipe(b.streams(), kb, 1024, handler).start()
+        pa.write(2, "a very secret message".toByteArray())
+        until("message") { got.isNotEmpty() }
+        assertEquals("a very secret message", got[0])
+        synchronized(seen) { assertFalse(String(seen.toByteArray(), Charsets.ISO_8859_1).contains("secret")) }
+        spoil = true
+        pa.write(2, "changed on the way".toByteArray())
+        until("closed") { closed }
+        assertEquals(1, got.size)
+    }
+}

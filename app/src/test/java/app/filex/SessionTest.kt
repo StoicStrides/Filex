@@ -47,24 +47,16 @@ class SessionTest {
         val unreadable = HashSet<String>()
         var failSaving = false
         var fileLag = 100L
-        var ids = 0L
         val s = Session(id, peerId, token.toByteArray(), secret, confirmed, this, { w.time + skew }, this)
-        val sent = ArrayList<OutFile>()
 
         override fun send(bytes: ByteArray) = w.after(w.lag) { other.s.onMessage(bytes) }
-        override fun prepare(file: OutFile): Long? {
-            if (file.name in unreadable) return null
-            sent += file
-            return ++ids
+        override fun sendFile(id: Long, file: OutFile) = w.after(fileLag) {
+            val ok = file.name !in unreadable
+            if (ok) other.s.onReceivedBytes(id, file.size)
+            other.s.onArrived(id, ok)
+            if (ok) s.onSentBytes(id, file.size)
+            s.onSent(id, ok)
         }
-        override fun start(id: Long) = w.after(fileLag) {
-            if (!other.s.onIncomingFile(id)) return@after s.onSent(id, false)
-            other.s.onReceivedBytes(id, sent.last().size)
-            other.s.onArrived(id, true)
-            s.onSentBytes(id, sent.last().size)
-            s.onSent(id, true)
-        }
-        override fun cancel(id: Long) = Unit
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) = w.after(5) {
             if (!failSaving) saved += meta.name
             done(!failSaving)
@@ -111,7 +103,6 @@ class SessionTest {
             assertEquals(Trust.NEEDS_CODE, a.trust)
             assertFalse(b.s.send(listOf(file("x"))))
             // Even when it ignores the rules and pushes a file at us.
-            assertFalse(a.s.onIncomingFile(5))
             a.s.onMessage(Protocol.encode(Msg.Offer(1, 1)))
             a.s.onMessage(Protocol.encode(Msg.Meta(5, "x", "a/b", 1)))
             a.s.onArrived(5, true)

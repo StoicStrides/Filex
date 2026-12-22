@@ -1,7 +1,7 @@
 # Filex
 
 Bump the tops of two Android phones together to send photos, videos and documents.
-No ads, no account, no internet. Needs Android 13 or newer with Google Play services.
+No ads, no account, no internet, no telemetry. Needs Android 13 or newer.
 
 ## Install
 
@@ -17,15 +17,28 @@ Android asks once whether to allow installs from your browser.
 Photos go to `Pictures/Filex`, videos to `Movies/Filex` and everything else to `Download/Filex`.
 Turn Wi-Fi on for speed; it doesn't have to be connected to anything.
 
+## Privacy
+
+- Files go straight from one phone to the other. There is no server, analytics or crash reporting.
+- Filex uses no Google Play services and no third-party libraries, only Android's and Kotlin's own
+  open-source toolkits. The build fails if anything else gets in (`checkPrivacy` in `app/build.gradle.kts`).
+- Android shows a network permission because even a direct link between two phones needs it.
+  `WifiDirect.kt` is the only code that uses it, and it refuses addresses outside that link.
+- Everything between the phones is encrypted. The announcement that lets them find each other is a
+  random number that changes each time Filex starts.
+
 ## How it works
 
-- `NearbyLink` finds the other phone and keeps an encrypted connection open, using Google's
-  Nearby Connections (Bluetooth to find it, direct Wi-Fi to send).
+- `BleRadio` finds the other phone over Bluetooth and connects to it.
+- `WifiDirect` then opens a private Wi-Fi network between the two, for speed. If that isn't possible,
+  files go over Bluetooth, which is much slower.
+- `Handshake` and `Pipe` agree on keys and encrypt (P-256 key exchange, AES-256-GCM).
 - `BumpDetector` spots the jolt in the motion sensor. `BumpMatcher` checks that both phones felt it
   within 0.3 seconds, allowing for their clocks being different.
 - `Session` checks that the other phone is the one you paired with, then sends the files.
 
-Every push to `main` is tested, built and published as a release by GitHub Actions.
+Every push to `main` is tested and built by GitHub Actions. To publish a new release, open **Actions**,
+choose **Build APK** and press **Run workflow**.
 
 ## Signing
 

@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.filex.core.BumpDetector
+import app.filex.core.LinkState
 import app.filex.core.Progress
 
 private val Ink = Color(0xFF1B1526)
@@ -137,8 +138,8 @@ private fun DrawScope.pour(fill: Float, ready: Boolean, ripple: Float) {
 }
 
 private fun linkLine(s: UiState) = when (val l = s.link) {
-    is LinkState.Ready -> l.name + if (l.fast) ", fast Wi-Fi link" else ", connected"
-    is LinkState.Connecting -> "Connecting to ${l.name}"
+    is LinkState.Ready -> l.name + if (l.fast) ", on fast Wi-Fi" else ", on Bluetooth (slow)"
+    LinkState.Connecting -> "Connecting"
     else -> "Filex"
 }
 
@@ -149,8 +150,8 @@ private fun Middle(s: UiState, act: Actions) {
     val (title, detail) = when {
         !s.allowed -> "Let Filex find the other phone" to
             "It needs Android's Nearby devices permission to connect two phones directly. Nothing goes through the internet."
-        link is LinkState.Code -> link.code to
-            if (link.waiting) "Now tap Yes on ${link.name}." else "Does ${link.name} show the same code?"
+        link is LinkState.Code -> "${link.code.take(3)} ${link.code.drop(3)}" to
+            if (link.waiting) "Now tap Yes on the other phone." else "Does the other phone show the same code?"
         p != null && !p.finished ->
             (if (p.sending) "Sending ${files(p.count)}" else "Getting ${files(p.count)}") to
                 "${size(p.doneBytes)} of ${size(p.totalBytes)}. Keep Filex open on both phones."
@@ -167,7 +168,7 @@ private fun Middle(s: UiState, act: Actions) {
         else -> "Ready to bump" to "Choose something to send, or wait for ${link.name} to bump you."
     }
     Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-        Text(title, style = if (link is LinkState.Code && s.allowed) Headline.copy(fontSize = 84.sp, lineHeight = 88.sp) else Headline)
+        Text(title, style = if (link is LinkState.Code && s.allowed) Headline.copy(fontSize = 76.sp, lineHeight = 80.sp, letterSpacing = (-2).sp) else Headline)
         Text(detail, Modifier.padding(top = 12.dp), style = Body)
         s.notice?.let { Text(it, Modifier.padding(top = 12.dp), style = Body.copy(fontWeight = FontWeight.SemiBold)) }
     }

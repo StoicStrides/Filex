@@ -9,10 +9,8 @@ data class OutFile(val ref: Any, val name: String, val mime: String, val size: L
 interface Transport {
     fun send(bytes: ByteArray)
 
-    /** Opens the file and gives it an id, or returns null when it can't be read. */
-    fun prepare(file: OutFile): Long?
-    fun start(id: Long)
-    fun cancel(id: Long)
+    /** Sends a file in the background, then reports to [Session.onSent]. */
+    fun sendFile(id: Long, file: OutFile)
 
     /** Stores a file that has fully arrived, then calls [done]. */
     fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit)
@@ -69,6 +67,7 @@ class Session(
     }
 
     private var outgoing: Outgoing? = null
+    private var lastId = 0L
     private var incoming: Progress? = null
     private val metas = HashMap<Long, Msg.Meta>()
     private val arrived = HashSet<Long>()
@@ -185,21 +184,11 @@ class Session(
 
     private fun sendNext() {
         val o = outgoing ?: return
-        while (o.next < o.files.size) {
-            val f = o.files[o.next++]
-            val id = transport.prepare(f)
-            if (id == null) {
-                o.failed++
-                // The other phone is counting files, so tell it that this one won't come.
-                tx(Msg.Meta(SKIPPED, f.name, f.mime, f.size))
-                reportSending()
-                continue
-            }
-            o.waiting += id
-            tx(Msg.Meta(id, Protocol.safeName(f.name), f.mime, f.size))
-            transport.start(id)
-            return
-        }
+        val f = o.files.getOrNull(o.next++) ?: return
+        val id = ++lastId
+        o.waiting += id
+        tx(Msg.Meta(id, Protocol.safeName(f.name), f.mime, f.size))
+        transport.sendFile(id, f)
     }
 
     /** The file has left this phone, or couldn't. It counts as sent once the other phone stored it. */
@@ -230,13 +219,6 @@ class Session(
 
     // --- Receiving -------------------------------------------------------------------------
 
-    /** Returns false when the file isn't welcome, because the phone hasn't proved who it is. */
-    fun onIncomingFile(id: Long): Boolean {
-        if (trust == Trust.TRUSTED) return true
-        transport.cancel(id)
-        return false
-    }
-
     fun onReceivedBytes(id: Long, bytes: Long) {
         incomingBytes[id] = bytes
         reportReceiving()
@@ -247,6 +229,7 @@ class Session(
         if (!ok) {
             metas.remove(id)
             transport.discard(id)
+            tx(Msg.Saved(id, false))
             return received(false)
         }
         arrived += id
@@ -254,10 +237,6 @@ class Session(
     }
 
     private fun saveIfReady(id: Long) {
-        if (id == SKIPPED) {
-            metas.remove(id)
-            return received(false)
-        }
         // The details and the file travel separately, so either can come first.
         if (id !in arrived) return
         val meta = metas.remove(id) ?: return
@@ -299,6 +278,5 @@ class Session(
 
     private companion object {
         const val PINGS = 8
-        const val SKIPPED = -1L
     }
 }

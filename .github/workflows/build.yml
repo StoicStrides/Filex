@@ -50,7 +50,15 @@ jobs:
             app/build/test-results
           if-no-files-found: ignore
 
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Filex-apk
+          path: Filex.apk
+
+      # Only when somebody presses "Run workflow", never by itself.
       - name: Publish for download
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

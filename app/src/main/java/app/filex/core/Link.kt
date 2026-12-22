@@ -1,0 +1,522 @@
+package app.filex.core
+
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+sealed interface LinkState {
+    data object Off : LinkState
+    data object Searching : LinkState
+    data object Connecting : LinkState
+    /** [waiting] means that this phone said yes and the other hasn't yet. */
+    data class Code(val code: String, val waiting: Boolean) : LinkState
+    data class Ready(val name: String, val fast: Boolean) : LinkState
+    data class Problem(val text: String) : LinkState
+}
+
+/** Finds other phones. Hands each connection to [Link.attach], then rests until told to search again. */
+interface Radio {
+    fun search()
+    fun rest()
+    /** Leaves the phone it last connected to alone for a while. */
+    fun avoidLast(ms: Long)
+}
+
+data class Invite(val attempt: Int, val network: String, val password: String, val port: Int, val key: String)
+
+/** The direct Wi-Fi connection. Every callback arrives on the main thread. */
+interface Wifi {
+    /** Opens a private network for one other phone. [quick] asks for the faster 5 GHz band. */
+    fun host(quick: Boolean, onOpen: (network: String, password: String, port: Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit)
+    fun join(invite: Invite, onJoined: (Streams) -> Unit, onFail: () -> Unit)
+    fun close()
+}
+
+interface Disk {
+    /** Holds files while they arrive. */
+    val inbox: File
+    fun open(ref: Any): InputStream?
+    /** Moves an arrived file to where the person will find it. */
+    fun save(file: File, meta: Msg.Meta): Boolean
+}
+
+interface Peers {
+    val myId: String
+    val myName: String
+    val hasPeers: Boolean
+    fun secret(id: String): ByteArray?
+    fun name(id: String): String?
+    fun remember(id: String, secret: ByteArray)
+    fun rename(id: String, name: String)
+}
+
+/**
+ * Keeps one other phone connected. It starts over Bluetooth, checks who is there, and then opens a
+ * direct Wi-Fi connection beside it for speed. If Wi-Fi isn't possible, Bluetooth carries the files.
+ *
+ * Everything here runs on the main thread, apart from reading and writing files and sockets.
+ */
+class Link(
+    private val peers: Peers,
+    private val disk: Disk,
+    private val radio: Radio,
+    private val wifi: Wifi,
+    private val main: (() -> Unit) -> Unit,
+    private val now: () -> Long,
+    private val events: Events,
+    private val quietMs: Long = 20_000,
+) {
+    interface Events {
+        fun onLink(state: LinkState)
+        fun onBump()
+        fun onProgress(progress: Progress)
+    }
+
+    private var conn: Conn? = null
+    private var running = false
+    var pairing = false
+        private set
+    val session get() = conn?.session
+    val busy get() = session?.busy == true
+
+    fun start() {
+        if (running) return
+        running = true
+        pairing = !peers.hasPeers
+        disk.inbox.deleteRecursively()
+        disk.inbox.mkdirs()
+        search()
+    }
+
+    fun stop() {
+        if (!running) return
+        running = false
+        conn?.let(::drop)
+        radio.rest()
+        events.onLink(LinkState.Off)
+    }
+
+    /** Lets a phone that isn't paired yet connect. */
+    fun pairNew() {
+        stop()
+        start()
+        pairing = true
+    }
+
+    private fun search() {
+        if (!running || conn != null) return
+        events.onLink(LinkState.Searching)
+        radio.search()
+    }
+
+    /** Why the radio can't search, for example because Bluetooth is off, or null when it can again. */
+    fun onProblem(text: String?) {
+        if (running && conn == null) events.onLink(text?.let(LinkState::Problem) ?: LinkState.Searching)
+    }
+
+    /** Takes over a new connection. [first] is true on the phone that made it. */
+    fun attach(streams: Streams, first: Boolean) {
+        if (!running || conn != null) return closeQuietly(streams)
+        thread(name = "filex-handshake", isDaemon = true) {
+            val tooLong = Pipe.timer.schedule({ closeQuietly(streams) }, 15, TimeUnit.SECONDS)
+            val keys = runCatching { Handshake.run(streams.input, streams.output, first) }.getOrNull()
+            tooLong.cancel(false)
+            main {
+                when {
+                    keys != null && running && conn == null -> Conn(streams, keys, first).also { conn = it }.start()
+                    else -> {
+                        closeQuietly(streams)
+                        later(1_000) { search() }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeQuietly(s: Streams) = thread(isDaemon = true) { runCatching { s.close() } }.let { }
+
+    fun answerCode(same: Boolean) {
+        val c = conn ?: return
+        if (same) c.session?.confirmCode() else drop(c, avoidMs = 120_000)
+    }
+
+    /** Tries for the fast connection again, for example after Wi-Fi was turned on. */
+    fun retryWifi() {
+        val c = conn ?: return
+        if (c.session?.trust == Trust.TRUSTED && c.gaveUpWifi) {
+            c.control.post(WIFI_AGAIN, ByteArray(0))
+            c.startWifi(0)
+        }
+    }
+
+    private fun drop(c: Conn, avoidMs: Long = 0) {
+        if (conn !== c) return
+        conn = null
+        c.end()
+        events.onLink(LinkState.Searching)
+        if (avoidMs > 0) radio.avoidLast(avoidMs)
+        later(700) { search() }
+    }
+
+    private fun later(ms: Long, block: () -> Unit) {
+        Pipe.timer.schedule({ main(block) }, ms, TimeUnit.MILLISECONDS)
+    }
+
+    private inner class Conn(streams: Streams, private val keys: Keys, private val first: Boolean) :
+        Pipe.Handler, Session.Listener, Transport {
+
+        private val bluetooth = Pipe(streams, keys, BLUETOOTH_CHUNK, this, quietMs)
+        private var bluetoothUp = true
+        private var fast: Pipe? = null
+        private var fastUp = false
+
+        /** The pipe in use. It only changes between batches of files, so that nothing overtakes. */
+        var control = bluetooth
+            private set
+        var session: Session? = null
+            private set
+        private var peerId: String? = null
+        private var name = "Other phone"
+
+        @Volatile private var trusted = false
+        private var attempt = -1
+        private var wifiRestarts = 0
+        var gaveUpWifi = false
+            private set
+
+        private inner class Incoming(val file: File) {
+            val out: OutputStream = file.outputStream()
+            var bytes = 0L
+            var failed = false
+            var reportedAt = 0L
+        }
+
+        private val incoming = ConcurrentHashMap<Long, Incoming>()
+        private val arrived = HashMap<Long, File>()
+        private val sender = Executors.newSingleThreadExecutor { Thread(it, "filex-send").apply { isDaemon = true } }
+        private val saver = Executors.newSingleThreadExecutor { Thread(it, "filex-save").apply { isDaemon = true } }
+
+        fun start() {
+            events.onLink(LinkState.Connecting)
+            bluetooth.start()
+            bluetooth.post(INTRO, peers.myId.toByteArray())
+            later(10_000) { if (session == null) drop(this, avoidMs = 15_000) }
+        }
+
+        fun end() {
+            trusted = false
+            sender.shutdownNow()
+            thread(isDaemon = true) {
+                bluetooth.close()
+                fast?.close()
+            }
+            wifi.close()
+            session?.onLost()
+            saver.shutdown()
+            incoming.values.forEach { runCatching { it.out.close() }; it.file.delete() }
+        }
+
+        // --- Frames, on a pipe's thread ----------------------------------------------------
+
+        override fun onUp(pipe: Pipe) {
+            if (pipe !== bluetooth) main { if (conn === this && pipe === fast) wifiReady() }
+        }
+
+        override fun onFrame(pipe: Pipe, type: Int, data: ByteBuffer) {
+            when (type) {
+                CHUNK, END -> {
+                    // Trust is settled on the main thread, so let it catch up before refusing.
+                    if (!trusted) CountDownLatch(1).let { main(it::countDown); it.await(5, TimeUnit.SECONDS) }
+                    if (!trusted) return pipe.close()
+                    if (type == CHUNK) onChunk(data) else onEnd(data)
+                }
+                else -> {
+                    val copy = ByteArray(data.remaining()).also(data::get)
+                    main { if (conn === this) onMessage(type, copy) }
+                }
+            }
+        }
+
+        override fun onClosed(pipe: Pipe) = main {
+            if (conn === this) {
+                val midway = control === pipe && session?.busy == true
+                if (pipe === bluetooth) bluetoothUp = false
+                val lostWifi = pipe === fast
+                if (lostWifi) {
+                    fast = null
+                    fastUp = false
+                }
+                if (control === pipe) {
+                    control = fast?.takeIf { fastUp } ?: bluetooth
+                }
+                // Halfway through a file, start over: then both phones agree on what arrived.
+                if (midway || !bluetoothUp && !fastUp) drop(this) else if (lostWifi) wifiLost()
+            }
+        }
+
+        private fun onChunk(data: ByteBuffer) {
+            val id = data.long
+            val f = incoming.getOrPut(id) { Incoming(File(disk.inbox, "$id.part")) }
+            if (f.failed) return
+            f.bytes += data.remaining()
+            try {
+                f.out.write(data.array(), data.arrayOffset() + data.position(), data.remaining())
+            } catch (_: java.io.IOException) {
+                // Most likely out of space. Keep reading, so the rest of the batch isn't lost too.
+                f.failed = true
+                runCatching { f.out.close() }
+                f.file.delete()
+            }
+            val t = now()
+            if (t - f.reportedAt > REPORT_MS) {
+                f.reportedAt = t
+                val bytes = f.bytes
+                main { if (conn === this) session?.onReceivedBytes(id, bytes) }
+            }
+        }
+
+        private fun onEnd(data: ByteBuffer) {
+            val id = data.long
+            val complete = data.get().toInt() == 1
+            // An empty file has no chunks.
+            val f = incoming.remove(id) ?: Incoming(File(disk.inbox, "$id.part"))
+            val ok = complete && !f.failed && runCatching { f.out.close() }.isSuccess
+            if (!ok) f.file.delete()
+            main {
+                val s = session
+                if (conn !== this || s == null) {
+                    f.file.delete()
+                } else {
+                    if (ok) arrived[id] = f.file
+                    s.onReceivedBytes(id, f.bytes)
+                    s.onArrived(id, ok)
+                }
+            }
+        }
+
+        // --- Messages, on the main thread --------------------------------------------------
+
+        private fun onMessage(type: Int, data: ByteArray) {
+            when (type) {
+                INTRO -> onIntro(String(data))
+                SESSION -> session?.onMessage(data)
+                else -> if (trusted) when (type) {
+                    NAME -> peerId?.let {
+                        name = String(data).filterNot(Char::isISOControl).take(40).ifBlank { "Other phone" }
+                        peers.rename(it, name)
+                        showReady()
+                    }
+                    WIFI_INVITE -> onInvite(data)
+                    WIFI_FAILED -> {
+                        // The other phone can be a step ahead, so catch up with it.
+                        val n = data.firstOrNull()?.toInt() ?: return
+                        if (!fastUp && n in attempt.coerceAtLeast(0) until WIFI_ATTEMPTS) startWifi(n + 1)
+                    }
+                    WIFI_AGAIN -> if (!fastUp) startWifi(0)
+                }
+            }
+        }
+
+        private fun onIntro(id: String) {
+            if (session != null) return
+            if (!id.matches(Regex("[0-9a-f]{16}")) || id == peers.myId) return drop(this, avoidMs = 60_000)
+            val secret = peers.secret(id)
+            // A stranger's phone nearby that also runs Filex.
+            if (secret == null && !pairing) return drop(this, avoidMs = 60_000)
+            peerId = id
+            peers.name(id)?.let { name = it }
+            session = Session(peers.myId, id, keys.token, secret, false, this, now, this).also { it.start() }
+        }
+
+        override fun onTrust(trust: Trust) {
+            when (trust) {
+                Trust.CHECKING -> events.onLink(LinkState.Connecting)
+                Trust.NEEDS_CODE -> events.onLink(LinkState.Code(keys.code, waiting = false))
+                Trust.WAITING_FOR_PEER -> events.onLink(LinkState.Code(keys.code, waiting = true))
+                Trust.TRUSTED -> {
+                    trusted = true
+                    control.post(NAME, peers.myName.toByteArray())
+                    showReady()
+                    // The session is still settling in, so don't get ahead of it.
+                    main { if (conn === this && attempt < 0) startWifi(0) }
+                }
+            }
+        }
+
+        private fun showReady() = events.onLink(LinkState.Ready(name, fastUp))
+
+        override fun onPaired(peerId: String, secret: ByteArray) {
+            peers.remember(peerId, secret)
+            pairing = false
+        }
+
+        override fun onBump() = events.onBump()
+
+        override fun onProgress(progress: Progress) {
+            events.onProgress(progress)
+            if (progress.finished) main { if (conn === this) useBest() }
+        }
+
+        private fun useBest() {
+            if (session?.busy == true) return
+            val best = fast?.takeIf { fastUp } ?: bluetooth
+            if (control === best) return
+            control = best
+            session?.syncClocks()
+        }
+
+        // --- Wi-Fi -------------------------------------------------------------------------
+
+        /** The phones take turns at opening the network, in case only one of them can. */
+        fun startWifi(n: Int) {
+            attempt = n
+            gaveUpWifi = n >= WIFI_ATTEMPTS
+            wifi.close()
+            if (gaveUpWifi) return
+            if (first != (n % 2 == 0)) {
+                // The other phone's turn. It reports back, unless something is badly wrong.
+                later(WIFI_PATIENCE_MS) { if (conn === this && attempt == n && fast == null) wifiFailed(n) }
+                return
+            }
+            val key = Handshake.random(32)
+            wifi.host(
+                quick = n < 2,
+                onOpen = { network, password, port ->
+                    if (current(n)) control.post(WIFI_INVITE, encode(Invite(n, network, password, port, Protocol.hex(key))))
+                },
+                onJoined = { s -> if (current(n)) openFast(s, key, true) else closeQuietly(s) },
+                onFail = { if (current(n)) wifiFailed(n) },
+            )
+        }
+
+        private fun current(n: Int) = conn === this && attempt == n && fast == null
+
+        private fun onInvite(data: ByteArray) {
+            val invite = decode(data) ?: return
+            // A new invitation means that the other phone has already noticed the old network is gone.
+            fast?.let { old ->
+                if (control === old && session?.busy == true) return drop(this)
+                fast = null
+                fastUp = false
+                control = bluetooth
+                thread(isDaemon = true) { old.close() }
+                showReady()
+            }
+            val n = invite.attempt
+            attempt = n
+            gaveUpWifi = false
+            wifi.close()
+            wifi.join(
+                invite,
+                onJoined = { s -> if (current(n)) openFast(s, Protocol.unhex(invite.key), false) else closeQuietly(s) },
+                onFail = { if (current(n)) wifiFailed(n) },
+            )
+        }
+
+        private fun openFast(s: Streams, key: ByteArray, first: Boolean) {
+            fast = Pipe(s, Handshake.fromKey(key, first), WIFI_CHUNK, this, quietMs).also { it.start() }
+        }
+
+        private fun wifiReady() {
+            fastUp = true
+            showReady()
+            useBest()
+        }
+
+        private fun wifiFailed(n: Int) {
+            control.post(WIFI_FAILED, byteArrayOf(n.toByte()))
+            startWifi(n + 1)
+        }
+
+        private fun wifiLost() {
+            showReady()
+            if (wifiRestarts++ < 3) startWifi(0) else startWifi(WIFI_ATTEMPTS)
+        }
+
+        // --- Files -------------------------------------------------------------------------
+
+        override fun send(bytes: ByteArray) = control.post(SESSION, bytes)
+
+        override fun sendFile(id: Long, file: OutFile) {
+            val pipe = control
+            val head = ByteBuffer.allocate(8).putLong(id).array()
+            sender.execute {
+                var total = 0L
+                var reportedAt = 0L
+                val ok = try {
+                    (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
+                        val buffer = ByteArray(pipe.chunk)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            pipe.write(CHUNK, head, buffer, n)
+                            total += n
+                            val t = now()
+                            if (t - reportedAt > REPORT_MS) {
+                                reportedAt = t
+                                val sent = total
+                                main { if (conn === this) session?.onSentBytes(id, sent) }
+                            }
+                        }
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                val told = runCatching { pipe.write(END, head + (if (ok) 1 else 0).toByte()) }.isSuccess
+                main {
+                    if (conn === this) {
+                        if (ok) session?.onSentBytes(id, total)
+                        session?.onSent(id, ok && told)
+                    }
+                }
+            }
+        }
+
+        override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
+            val file = arrived.remove(id) ?: return done(false)
+            saver.execute {
+                val ok = runCatching { disk.save(file, meta) }.getOrDefault(false)
+                file.delete()
+                main { if (conn === this) done(ok) }
+            }
+        }
+
+        override fun discard(id: Long) {
+            arrived.remove(id)?.delete()
+        }
+    }
+
+    private fun encode(i: Invite) = JSONObject().put("a", i.attempt).put("n", i.network).put("p", i.password)
+        .put("o", i.port).put("k", i.key).toString().toByteArray()
+
+    private fun decode(b: ByteArray) = runCatching {
+        val j = JSONObject(String(b))
+        Invite(j.getInt("a"), j.getString("n"), j.getString("p"), j.getInt("o"), j.getString("k"))
+            .takeIf { it.attempt in 0 until WIFI_ATTEMPTS && it.port in 1..65535 && it.key.length == 64 }
+    }.getOrNull()
+
+    private companion object {
+        const val INTRO = 1
+        const val SESSION = 2
+        const val NAME = 3
+        const val WIFI_INVITE = 4
+        const val WIFI_FAILED = 5
+        const val WIFI_AGAIN = 6
+        const val CHUNK = 7
+        const val END = 8
+
+        const val BLUETOOTH_CHUNK = 4 * 1024
+        const val WIFI_CHUNK = 256 * 1024
+        const val WIFI_ATTEMPTS = 4
+        const val WIFI_PATIENCE_MS = 45_000L
+        const val REPORT_MS = 80L
+    }
+}

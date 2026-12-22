@@ -6,12 +6,16 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.filex.core.BumpDetector
+import app.filex.core.Link
+import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Progress
 import kotlinx.coroutines.Dispatchers
@@ -37,10 +41,12 @@ data class UiState(
     val notice: String? = null,
 )
 
-class FilexViewModel(app: Application) : AndroidViewModel(app), NearbyLink.Events, SensorEventListener {
+class FilexViewModel(app: Application) : AndroidViewModel(app), Link.Events, SensorEventListener {
     private val prefs = Prefs(app)
-    private val storage = Storage(app)
-    private val link by lazy { NearbyLink(app, prefs, storage, viewModelScope, this) }
+    private val storage = Storage(app) { file -> _state.update { it.copy(received = it.received + file) } }
+    private val handler = Handler(Looper.getMainLooper())
+    private val radio = BleRadio(app, { s, first -> link.attach(s, first) }, { link.onProblem(it) })
+    private val link: Link = Link(prefs, storage, radio, WifiDirect(app), { handler.post(it) }, SystemClock::elapsedRealtime, this)
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val vibrator = app.getSystemService(VibratorManager::class.java).defaultVibrator
     private val detector = BumpDetector(prefs.threshold)
@@ -58,7 +64,9 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), NearbyLink.Event
         stopping?.cancel()
         _state.update { it.copy(allowed = allowed) }
         if (!allowed) return
+        if (_state.value.link == LinkState.Off) radio.renew()
         link.start()
+        link.retryWifi()
         _state.update { it.copy(pairing = link.pairing) }
         sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             // 200 readings a second. The jolt of a bump is over in a few milliseconds.
@@ -136,6 +144,7 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), NearbyLink.Event
     fun answerCode(same: Boolean) = link.answerCode(same)
 
     fun pairNew() {
+        radio.renew()
         link.pairNew()
         _state.update { it.copy(pairing = true) }
     }
@@ -168,8 +177,6 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), NearbyLink.Event
             files = if (sent) it.files - batch.toSet() else it.files,
         )
     }
-
-    override fun onReceived(file: Received) = _state.update { it.copy(received = it.received + file) }
 }
 
 fun files(n: Int) = if (n == 1) "1 file" else "$n files"

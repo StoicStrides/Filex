@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Progress
 import org.junit.Assert.assertEquals
@@ -37,7 +38,7 @@ class ScreenTest {
         val states = mapOf(
             "1-permission" to UiState(allowed = false),
             "2-pairing" to UiState(link = LinkState.Searching, pairing = true, notice = "Turn on Wi-Fi for fast sending. You don't need to be connected to a network."),
-            "3-code" to UiState(link = LinkState.Code("Galaxy S25 FE", "4821", false), pairing = true),
+            "3-code" to UiState(link = LinkState.Code("482193", false), pairing = true),
             "4-ready" to UiState(link = ready),
             "5-chosen" to UiState(link = ready, files = picked),
             "6-sending" to UiState(link = ready, files = picked, progress = Progress(true, 3, 12_000_000, 1, 0, 5_000_000)),
@@ -60,7 +61,7 @@ class ScreenTest {
     @Test fun `the code buttons answer`() {
         val answers = ArrayList<Boolean>()
         rule.setContent {
-            FilexScreen(UiState(link = LinkState.Code("Phone", "4821", false)), Actions(answerCode = { answers += it }))
+            FilexScreen(UiState(link = LinkState.Code("482193", false)), Actions(answerCode = { answers += it }))
         }
         rule.onNodeWithText("Yes, same code").performClick()
         rule.onNodeWithText("No").performClick()

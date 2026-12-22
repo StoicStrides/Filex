@@ -1,7 +1,6 @@
 package app.filex
 
 import android.Manifest
-import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -74,15 +73,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.onVisible(PERMISSIONS.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED })
-        val bluetooth = getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
         val wifi = getSystemService(WifiManager::class.java)?.isWifiEnabled == true
-        vm.notice(
-            when {
-                !bluetooth -> "Turn on Bluetooth so the phones can find each other"
-                !wifi -> "Turn on Wi-Fi for fast sending. You don't need to be connected to a network."
-                else -> null
-            },
-        )
+        vm.notice(if (wifi) null else "Turn on Wi-Fi for fast sending. You don't need to be connected to a network.")
     }
 
     override fun onStop() {

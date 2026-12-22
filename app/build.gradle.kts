@@ -53,10 +53,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("com.google.android.gms:play-services-nearby:19.3.0")
     implementation("androidx.core:core-ktx:1.17.0")
-    // Nearby pulls in an old version of this that breaks permission requests.
-    implementation("androidx.fragment:fragment:1.8.9")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
@@ -72,3 +69,19 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+/**
+ * Filex must never report to anyone. This stops the build if any library appears that isn't part of
+ * Android's or Kotlin's own open-source toolkits, which is how trackers usually get into an app.
+ */
+val checkPrivacy by tasks.registering {
+    val libraries = configurations.named("releaseRuntimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
+        .map { all -> all.map { it.id.componentIdentifier.displayName }.toSortedSet().toList() }
+    inputs.property("libraries", libraries)
+    doLast {
+        val allowed = listOf("androidx.", "org.jetbrains.", "org.jetbrains:annotations:", "org.jspecify:", "com.google.guava:listenablefuture:")
+        val others = libraries.get().filter { lib -> allowed.none(lib::startsWith) }
+        check(others.isEmpty()) { "Not allowed in Filex: $others" }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkPrivacy) }

@@ -6,18 +6,27 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import app.filex.core.Disk
 import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Protocol
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 data class Received(val uri: Uri, val name: String, val mime: String)
 
 /** Reads the files being sent and stores the ones that arrive. Call these off the main thread. */
-class Storage(private val context: Context) {
+class Storage(private val context: Context, private val onReceived: (Received) -> Unit) : Disk {
     private val resolver get() = context.contentResolver
     private val outbox get() = File(context.cacheDir, "outbox")
+    override val inbox get() = File(context.cacheDir, "inbox")
+
+    override fun open(ref: Any): InputStream? = when (ref) {
+        is Uri -> resolver.openInputStream(ref)
+        is File -> ref.inputStream()
+        else -> null
+    }
 
     fun describe(uri: Uri): OutFile? = runCatching {
         // Sharing apps can hand over file:// links to anything; only accept proper shared content.
@@ -40,20 +49,19 @@ class Storage(private val context: Context) {
         outbox.deleteRecursively()
     }
 
-    /** Moves an arrived file to the gallery or Downloads. Null when it couldn't be stored. */
-    fun save(source: Uri, meta: Msg.Meta): Received? {
+    /** Copies an arrived file to the gallery or Downloads. */
+    override fun save(file: File, meta: Msg.Meta): Boolean {
         val top = meta.mime.substringBefore('/')
         val result = when (top) {
-            "image" -> store(source, meta, MediaStore.Images.Media.getContentUri(VOLUME), Environment.DIRECTORY_PICTURES)
-            "video" -> store(source, meta, MediaStore.Video.Media.getContentUri(VOLUME), Environment.DIRECTORY_MOVIES)
+            "image" -> store(file, meta, MediaStore.Images.Media.getContentUri(VOLUME), Environment.DIRECTORY_PICTURES)
+            "video" -> store(file, meta, MediaStore.Video.Media.getContentUri(VOLUME), Environment.DIRECTORY_MOVIES)
             else -> null
-        } ?: store(source, meta, MediaStore.Downloads.getContentUri(VOLUME), Environment.DIRECTORY_DOWNLOADS)
-        // Keep nothing twice, whether or not it could be stored.
-        discard(source)
-        return result
+        } ?: store(file, meta, MediaStore.Downloads.getContentUri(VOLUME), Environment.DIRECTORY_DOWNLOADS)
+        result?.let(onReceived)
+        return result != null
     }
 
-    private fun store(source: Uri, meta: Msg.Meta, collection: Uri, folder: String): Received? {
+    private fun store(source: File, meta: Msg.Meta, collection: Uri, folder: String): Received? {
         var target: Uri? = null
         return try {
             val values = ContentValues().apply {
@@ -64,7 +72,7 @@ class Storage(private val context: Context) {
             }
             val uri = resolver.insert(collection, values) ?: throw IOException("no entry")
             target = uri
-            val copied = (resolver.openInputStream(source) ?: throw IOException("no source")).use { i ->
+            val copied = source.inputStream().use { i ->
                 (resolver.openOutputStream(uri) ?: throw IOException("no target")).use { i.copyTo(it, 1 shl 18) }
             }
             if (meta.size >= 0 && copied != meta.size) throw IOException("size differs")
@@ -73,12 +81,6 @@ class Storage(private val context: Context) {
         } catch (e: Exception) {
             target?.let { runCatching { resolver.delete(it, null, null) } }
             null
-        }
-    }
-
-    fun discard(source: Uri) {
-        runCatching {
-            if (source.scheme == "file") File(source.path!!).delete() else resolver.delete(source, null, null)
         }
     }
 
