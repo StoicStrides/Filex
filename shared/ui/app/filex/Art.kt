@@ -27,9 +27,12 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** Two phones, top to top. While searching they call out; once connected they keep bumping. */
+/**
+ * Two phones, top to top, or a phone under a computer screen. While searching they call out; once
+ * connected they keep bumping.
+ */
 @Composable
-fun Hero(connected: Boolean, colors: List<Color>, modifier: Modifier) {
+fun Hero(connected: Boolean, computer: Boolean, colors: List<Color>, modifier: Modifier) {
     val tone = LocalTone.current
     val t by rememberInfiniteTransition("hero").animateFloat(
         0f, 1f, infiniteRepeatable(tween(if (connected) 2600 else 3400, easing = LinearEasing)), "hero",
@@ -75,8 +78,28 @@ fun Hero(connected: Boolean, colors: List<Color>, modifier: Modifier) {
             }
         }
         phone(Offset(mid.x - w / 2, mid.y + apart / 2), Size(w, h), tone, colors, up = true)
-        phone(Offset(mid.x - w / 2, mid.y - apart / 2 - h), Size(w, h), tone, colors, up = false)
+        if (computer) {
+            screen(Offset(mid.x, mid.y - apart / 2), tone, colors)
+        } else {
+            phone(Offset(mid.x - w / 2, mid.y - apart / 2 - h), Size(w, h), tone, colors, up = false)
+        }
     }
+}
+
+private fun DrawScope.screen(foot: Offset, tone: Tone, colors: List<Color>) {
+    val w = 196.dp.toPx()
+    val h = 118.dp.toPx()
+    val base = 7.dp.toPx()
+    val neck = 15.dp.toPx()
+    drawRoundRect(tone.ink, Offset(foot.x - 38.dp.toPx(), foot.y - base), Size(76.dp.toPx(), base), CornerRadius(base / 2))
+    drawRect(tone.ink, Offset(foot.x - 8.dp.toPx(), foot.y - base - neck), Size(16.dp.toPx(), neck))
+    val at = Offset(foot.x - w / 2, foot.y - base - neck - h)
+    drawRoundRect(tone.ink, at, Size(w, h), CornerRadius(14.dp.toPx()))
+    val rim = 5.dp.toPx()
+    drawRoundRect(
+        Brush.verticalGradient(listOf(tone.card, colors[1].copy(alpha = 0.75f), colors[0]), at.y, at.y + h),
+        at + Offset(rim, rim), Size(w - 2 * rim, h - 2 * rim), CornerRadius(10.dp.toPx()),
+    )
 }
 
 private fun DrawScope.phone(at: Offset, s: Size, tone: Tone, colors: List<Color>, up: Boolean) {

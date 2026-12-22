@@ -1,0 +1,67 @@
+package app.filex.desktop
+
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.Density
+import app.filex.Glows
+import app.filex.Look
+import app.filex.Mode
+import app.filex.Scene
+import app.filex.core.LinkState
+import app.filex.core.OutFile
+import app.filex.core.Outcome
+import app.filex.core.Progress
+import app.filex.core.Stage
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.io.File
+
+/** Draws the window in every state into desktop/build/screens. */
+class WindowPictures {
+    private val ready = LinkState.Ready("Find X9 Ultra", true)
+    private val picked = listOf("IMG_2026.jpg" to "image/jpeg", "Holocene.flac" to "audio/flac", "Christmas menu.pdf" to "application/pdf")
+        .map { (n, m) -> OutFile(File(n), n, m, 4_000_000) }
+    private val stage = Stage(3, 12_000_000, picked.map { Stage.Item(it.name, it.mime) }, Glows.getValue("Ocean").map { it.toArgb() })
+    private val icon = Image.makeFromEncoded(javaClass.getResourceAsStream("/filex.png")!!.readBytes()).toComposeImageBitmap()
+    private val running = Progress(true, 3, 12_000_000, 1, 0, 5_000_000)
+    private val folder = File(File("C:/Users/me/Downloads"), "Filex")
+
+    private val states = linkedMapOf(
+        "1-pairing" to DeskState(link = LinkState.Searching, pairing = true),
+        "2-code" to DeskState(link = LinkState.Code("482193", false)),
+        "3-idle" to DeskState(link = ready),
+        "4-armed" to DeskState(link = ready, files = picked, flashes = 1, images = mapOf(picked[0].ref to icon)),
+        "5-peer" to DeskState(link = ready, peer = stage, flashes = 1),
+        "6-sending" to DeskState(link = ready, files = picked, progress = running, speed = 48_000_000),
+        "7-getting" to DeskState(link = ready, peer = stage, progress = running.copy(sending = false), speed = 48_000_000),
+        "8-got" to DeskState(
+            link = ready, peer = stage, received = picked.map { File(it.name) }, folder = folder,
+            progress = running.copy(sending = false, outcome = Outcome.DONE, doneFiles = 3, doneBytes = 12_000_000),
+        ),
+    )
+
+    @Test fun draw() {
+        // Slow without a graphics chip, so only when asked for.
+        org.junit.Assume.assumeTrue(System.getenv("FILEX_PICTURES") != null)
+        val out = File("build/screens").apply { mkdirs() }
+        assertEquals(Scene.PEER_ARMED, states.getValue("5-peer").scene)
+        for ((name, s) in states) for (mode in listOf(Mode.DARK, Mode.LIGHT)) {
+            if (mode == Mode.LIGHT && name[0] !in "348") continue
+            val scene = ImageComposeScene(480, 840, Density(1f)) {
+                DeskScreen(s.copy(look = Look(mode = mode)), DeskActions()) { if (name == "5-peer") -150f else 1000f }
+            }
+            for (t in 0..34) scene.render(t * 70_000_000L).close()
+            File(out, "$name-${mode.name.lowercase()}.png").writeBytes(scene.render(2_400_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+            scene.close()
+        }
+        val scene = ImageComposeScene(480, 1500, Density(1f)) {
+            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder), DeskActions(), "0.3.5") {} }
+        }
+        for (t in 0..20) scene.render(t * 100_000_000L).close()
+        File(out, "9-settings.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        scene.close()
+    }
+}

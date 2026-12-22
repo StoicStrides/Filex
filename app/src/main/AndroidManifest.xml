@@ -18,9 +18,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Hears a computer on the home network calling. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!--
       Android has one permission for every network connection, including a direct one between two
-      phones. Filex uses it only in WifiDirect.kt, which refuses any address on the internet.
+      phones. Filex uses it only in WifiDirect.kt and Lan.kt, which refuse any address on the internet.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
 

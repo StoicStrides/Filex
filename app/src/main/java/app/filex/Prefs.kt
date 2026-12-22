@@ -8,8 +8,8 @@ import app.filex.core.Peers
 import app.filex.core.Protocol
 import java.security.SecureRandom
 
-/** This phone's identity, the phones it is paired with, and settings. */
-class Prefs(context: Context) : Peers {
+/** This phone's identity, what it is paired with, and settings. [computers] is a separate address book. */
+class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     private val p = context.getSharedPreferences("filex", Context.MODE_PRIVATE)
 
     override val myId: String = p.getString("id", null)
@@ -39,20 +39,23 @@ class Prefs(context: Context) : Peers {
             putInt("mode", v.mode.ordinal)
         }
 
-    override val hasPeers: Boolean get() = p.all.keys.any { it.startsWith(PEER) }
+    override val hasPeers: Boolean get() = p.all.keys.any { it.startsWith(peer) }
 
-    override fun secret(id: String): ByteArray? = p.getString(PEER + id, null)?.let(Protocol::unhex)
+    override fun secret(id: String): ByteArray? = p.getString(peer + id, null)?.let(Protocol::unhex)
 
-    override fun remember(id: String, secret: ByteArray) = p.edit { putString(PEER + id, Protocol.hex(secret)) }
+    override fun remember(id: String, secret: ByteArray) = p.edit { putString(peer + id, Protocol.hex(secret)) }
 
-    override fun name(id: String): String? = p.getString(NAME + id, null)
+    override fun name(id: String): String? = p.getString(names + id, null)
 
-    override fun rename(id: String, name: String) = p.edit { putString(NAME + id, name) }
+    override fun rename(id: String, name: String) = p.edit { putString(names + id, name) }
 
-    fun forgetAll() = p.edit { p.all.keys.filter { it.startsWith(PEER) || it.startsWith(NAME) }.forEach(::remove) }
+    fun forgetAll() = p.edit { p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove) }
 
-    private companion object {
-        const val PEER = "peer:"
-        const val NAME = "name:"
-    }
+    /** Whether Filex has already asked to show notifications. It asks once. */
+    var askedToNotify: Boolean
+        get() = p.getBoolean("askedToNotify", false)
+        set(v) = p.edit { putBoolean("askedToNotify", v) }
+
+    private val peer get() = if (computers) "computer:" else "peer:"
+    private val names get() = if (computers) "computerName:" else "name:"
 }

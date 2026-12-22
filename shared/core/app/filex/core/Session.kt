@@ -18,13 +18,17 @@ interface Transport {
     fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit)
     fun discard(id: Long)
 
-    /** Free space on this phone, in bytes. */
+    /** Free space on this phone, in bytes, or [BUSY] when nothing can be taken in just now. */
     fun room(): Long
+
+    companion object {
+        const val BUSY = -1L
+    }
 }
 
 enum class Trust { CHECKING, NEEDS_CODE, WAITING_FOR_PEER, TRUSTED }
 
-enum class Outcome { RUNNING, DONE, CANCELLED, NO_ROOM, LOST }
+enum class Outcome { RUNNING, DONE, CANCELLED, NO_ROOM, BUSY, LOST }
 
 data class Progress(
     val sending: Boolean,
@@ -182,7 +186,7 @@ class Session(
                 saveIfReady(i, msg.id)
             }
             is Msg.Accept -> if (outgoing?.first == msg.first && outgoing?.next == 0) sendNext()
-            is Msg.Refuse -> outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, Outcome.NO_ROOM, msg.needed) }
+            is Msg.Refuse -> outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, if (msg.needed < 0) Outcome.BUSY else Outcome.NO_ROOM, msg.needed) }
             is Msg.Saved -> {
                 val o = outgoing?.takeIf { msg.id in it.ids && msg.id !in it.failed } ?: return
                 if (msg.ok) o.saved += msg.id else o.failed += msg.id
@@ -260,11 +264,13 @@ class Session(
 
     private fun onOffer(o: Msg.Offer) {
         if (o.count !in 1..100_000 || o.bytes < 0 || o.largest < 0) return
+        val room = transport.room()
+        if (room == Transport.BUSY) return tx(Msg.Refuse(o.first, Transport.BUSY))
         val i = Incoming(o.first, Progress(false, o.count, o.bytes))
         incoming = i
         // Each file is held while it arrives and then moved, so the biggest one briefly exists twice.
         val needed = o.bytes + o.largest + SPARE
-        if (transport.room() < needed) {
+        if (room < needed) {
             tx(Msg.Refuse(o.first, needed))
             i.progress = i.progress.copy(outcome = Outcome.NO_ROOM, needed = needed)
         } else {

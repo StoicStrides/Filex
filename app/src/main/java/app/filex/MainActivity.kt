@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }
     }
+    private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(), ::add)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
 
@@ -66,6 +67,10 @@ class MainActivity : ComponentActivity() {
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
                     clearFiles = vm::clearFiles,
                     arm = vm::arm,
+                    armPc = vm::armPc,
+                    pairPc = vm::pairPc,
+                    stopPairingPc = vm::stopPairingPc,
+                    forgetPcs = vm::forgetPcs,
                     disarm = vm::disarm,
                     drag = vm::drag,
                     send = vm::send,
@@ -93,7 +98,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        vm.onVisible(NEEDED.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED })
+        val allowed = NEEDED.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        vm.onVisible(allowed)
+        if (allowed && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && vm.shouldAskToNotify()) {
+            askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         val wifi = getSystemService(WifiManager::class.java)?.isWifiEnabled == true
         vm.notice(if (wifi) null else "Turn on Wi-Fi for fast sending. You don't need to be connected to a network.")
     }

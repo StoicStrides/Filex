@@ -1,6 +1,5 @@
 package app.filex
 
-import android.graphics.RuntimeShader
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -21,8 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.coroutineScope
@@ -98,6 +96,13 @@ half4 main(float2 p) {
 }
 """
 
+/** Runs a shader. Android and Windows each have their own way: see GlowPaint.kt in both apps. */
+interface GlowPaint {
+    fun set(name: String, vararg values: Float)
+    fun colour(name: String, value: Color)
+    fun brush(): ShaderBrush
+}
+
 /** [lift] is how far the swipe has come: the light gathers at the top as the files leave. */
 @Composable
 fun Glow(
@@ -112,7 +117,7 @@ fun Glow(
     base: Dp = 30.dp,
     lift: () -> Float = { 0f },
 ) {
-    val shader = remember { RuntimeShader(SHADER) }
+    val shader = remember { glowPaint(SHADER) }
     val front = remember { Animatable(0f) }
     val power = remember { Animatable(0f) }
     val head = remember { Animatable(0f) }
@@ -149,7 +154,7 @@ fun Glow(
         }
         val (reach, strength) = when (scene) {
             Scene.PERMISSION, Scene.PROBLEM -> 0f to 0f
-            Scene.SEARCHING -> 0.10f to 0.35f
+            Scene.SEARCHING, Scene.PAIR_PC -> 0.10f to 0.35f
             Scene.CODE -> 0.16f to 0.6f
             Scene.IDLE, Scene.CHOSEN, Scene.TROUBLE -> 0.13f to 0.8f
             Scene.ARMED -> 1.1f to 0.8f
@@ -183,23 +188,23 @@ fun Glow(
 
     Canvas(modifier) {
         // Shaders like this one only work on the graphics chip. Anything else goes without the glow.
-        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated) return@Canvas
+        if (!canGlow()) return@Canvas
         if (power.value < 0.01f && burst.value < 0.01f) return@Canvas
         val up = lift()
         val breath = if (front.value < 0.35f) 0.018f * sin(time * 2.2f) else 0f
         val reach = (front.value + breath) * (1f - 0.8f * up)
-        shader.setFloatUniform("size", size.width, size.height)
-        shader.setFloatUniform("radius", radius)
-        shader.setFloatUniform("time", time)
-        shader.setFloatUniform("thick", base.toPx() * thickness * (1f + 0.55f * burst.value + 0.5f * up))
-        shader.setFloatUniform("front", reach)
-        shader.setFloatUniform("power", power.value + 0.5f * up)
-        shader.setFloatUniform("head", head.value)
-        shader.setFloatUniform("burst", burst.value)
-        shader.setFloatUniform("dark", if (dark) 1f else 0f)
-        paint.forEachIndexed { i, c -> shader.setColorUniform("c$i", c.value.toArgb()) }
+        shader.set("size", size.width, size.height)
+        shader.set("radius", radius)
+        shader.set("time", time)
+        shader.set("thick", base.toPx() * thickness * (1f + 0.55f * burst.value + 0.5f * up))
+        shader.set("front", reach)
+        shader.set("power", power.value + 0.5f * up)
+        shader.set("head", head.value)
+        shader.set("burst", burst.value)
+        shader.set("dark", if (dark) 1f else 0f)
+        paint.forEachIndexed { i, c -> shader.colour("c$i", c.value) }
         // When only the top is lit, there's no need to work out the rest of the screen.
         val lit = if (reach < 0.2f && burst.value < 0.01f) minOf(size.height, size.width) else size.height
-        drawRect(ShaderBrush(shader), size = Size(size.width, lit))
+        drawRect(shader.brush(), size = Size(size.width, lit))
     }
 }

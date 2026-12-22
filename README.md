@@ -1,7 +1,7 @@
 # Filex
 
-Bump the tops of two Android phones together to send photos, videos and documents.
-No ads, no account, no internet, no telemetry. Needs Android 13 or newer.
+Bump the tops of two Android phones together to send photos, videos and documents, or swap files with a
+Windows PC. No ads, no account, no internet, no telemetry. Needs Android 13 or newer, and Windows 10 or 11.
 
 ## Install
 
@@ -19,17 +19,31 @@ Files are copied byte for byte. Photos go to `Pictures/Filex`, videos to `Movies
 `Music/Filex` and everything else to `Download/Filex`. Turn Wi-Fi on for speed; it doesn't have to be
 connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
+## With a Windows PC
+
+1. Under **Actions**, download **Filex-Windows** and run the `Filex-Setup.msi` inside it.
+2. On the phone, open **Settings** in Filex and tap **Pair a computer**. Both need the same home network.
+3. Check that both show the same code.
+
+Drop files on the window to send them to the phone, or choose files on the phone and swipe up.
+They arrive in `Downloads\Filex`. Closing the window keeps Filex by the clock, so the phone can reach it.
+
 ## Privacy
 
 - Files go straight from one phone to the other. There is no server, analytics or crash reporting.
 - Filex uses no Google Play services and no third-party libraries, only Android's and Kotlin's own
-  open-source toolkits. The build fails if anything else gets in (`checkPrivacy` in `app/build.gradle.kts`).
+  open-source toolkits. The build fails if anything else gets in (`gradle/privacy.gradle.kts`).
 - Android shows a network permission because even a direct link between two phones needs it.
-  `WifiDirect.kt` is the only code that uses it, and it refuses addresses outside that link.
+  `WifiDirect.kt` and `Lan.kt` are the only code that uses it, and they refuse addresses on the internet.
 - Everything between the phones is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 
+- A phone only listens for a computer after you've paired one, and only on the home network.
+
 ## How it works
+
+`shared` holds the engine and the look, which both apps are built from. `app` is the phone and `desktop`
+is Windows.
 
 - `BleRadio` finds the other phone over Bluetooth and connects to it.
 - `WifiDirect` then opens a private Wi-Fi network between the two, for speed. If that isn't possible,
@@ -41,10 +55,12 @@ connected to anything. Glow colour, thickness, haptics and theme are in **Settin
   files, and knows which ones still need another try.
 - `Glow` draws the light around the screen with a shader. `Stack` is the pile of cards, and while you
   swipe it, its position goes to the other phone so that the two screens move as one.
+- `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.
+  That way round, Windows Firewall doesn't have to let anything in.
 - `TransferService` keeps a transfer going when you leave the app.
 
 Every push to `main` is tested and built by GitHub Actions. To publish a new release, open **Actions**,
-choose **Build APK** and press **Run workflow**.
+choose **Build Filex** and press **Run workflow**.
 
 ## Signing
 

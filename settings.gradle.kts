@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Filex"
 include(":app")
+include(":desktop")

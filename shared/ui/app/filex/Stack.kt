@@ -61,7 +61,7 @@ val CardHeight = 252.dp
  * moves would never let it begin, so this one keeps its speed and simply aims at the newest place.
  */
 @Composable
-private fun follow(stiffness: Float, damping: Float, target: () -> Float): FloatState {
+private fun follow(stiffness: Float, damping: Float, jump: Float, target: () -> Float): FloatState {
     val place = remember { mutableFloatStateOf(target()) }
     LaunchedEffect(Unit) {
         val drag = 2 * damping * sqrt(stiffness)
@@ -78,7 +78,7 @@ private fun follow(stiffness: Float, damping: Float, target: () -> Float): Float
             withFrameNanos { now ->
                 val to = target()
                 // Nobody swipes this far in one frame: the pile was moved somewhere else.
-                if (abs(to - aim) > JUMP) {
+                if (abs(to - aim) > jump) {
                     place.floatValue = to
                     speed = 0f
                 }
@@ -97,8 +97,6 @@ private fun follow(stiffness: Float, damping: Float, target: () -> Float): Float
     return place
 }
 
-private const val JUMP = 500f
-
 /**
  * The files as a fan of cards. [middle] is where the pile should be, in pixels from the top; every
  * card follows it on its own spring, so the pile stretches when it's pulled and settles after.
@@ -111,6 +109,8 @@ fun BoxScope.Stack(
     middle: () -> Float,
     scale: () -> Float,
     feel: Feel,
+    /** A move bigger than this in one frame, in pixels, isn't a swipe, so the pile goes there at once. */
+    jump: Float = 500f,
 ) {
     val tone = LocalTone.current
     val sway by rememberInfiniteTransition("sway").animateFloat(
@@ -120,7 +120,7 @@ fun BoxScope.Stack(
     // The first file goes on top, so draw it last.
     for (i in cards.indices.reversed()) key(i) {
         val card = cards[i]
-        val y = follow(1500f - 210f * i, 0.72f, middle)
+        val y = follow(1500f - 210f * i, 0.72f, jump, middle)
         val shown = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
             delay(45L * (cards.size - i))
@@ -144,7 +144,7 @@ fun BoxScope.Stack(
             }.background(tone.card).border(1.dp, tone.ink.copy(alpha = 0.10f), RoundedCornerShape(26.dp)),
         ) { Face(card, colors[i % colors.size]) }
     }
-    val y = follow(1300f, 0.72f, middle)
+    val y = follow(1300f, 0.72f, jump, middle)
     val pill = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay(60L * cards.size + 120)

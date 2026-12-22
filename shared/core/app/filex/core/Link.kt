@@ -82,6 +82,12 @@ class Link(
     private val now: () -> Long,
     private val events: Events,
     private val quietMs: Long = 20_000,
+    /** The first connection is already as fast as it gets, as on a home network. */
+    private val direct: Boolean = false,
+    /** Whether a phone that has never been paired looks for one by itself. */
+    private val pairsByItself: Boolean = true,
+    /** Says no while another connection has files on the way. */
+    private val free: () -> Boolean = { true },
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -106,7 +112,7 @@ class Link(
     fun start() {
         if (running) return
         running = true
-        pairing = !peers.hasPeers
+        pairing = pairsByItself && !peers.hasPeers
         outdated = false
         disk.inbox.deleteRecursively()
         disk.inbox.mkdirs()
@@ -207,7 +213,7 @@ class Link(
     private inner class Conn(streams: Streams, private val keys: Keys, private val first: Boolean) :
         Pipe.Handler, Session.Listener, Transport {
 
-        private val bluetooth = Pipe(streams, keys, BLUETOOTH_CHUNK, this, quietMs)
+        private val bluetooth = Pipe(streams, keys, if (direct) WIFI_CHUNK else BLUETOOTH_CHUNK, this, quietMs)
         private var bluetoothUp = true
         private var fast: Pipe? = null
         private var fastUp = false
@@ -359,13 +365,13 @@ class Link(
                     DRAG -> if (data.size == 4) {
                         ByteBuffer.wrap(data).float.takeIf { it.isFinite() }?.let { events.onPeerDrag(it.coerceIn(-3000f, 3000f)) }
                     }
-                    WIFI_INVITE -> onInvite(data)
+                    WIFI_INVITE -> if (!direct) onInvite(data)
                     WIFI_FAILED -> {
                         // The other phone can be a step ahead, so catch up with it.
                         val n = data.firstOrNull()?.toInt() ?: return
-                        if (!fastUp && n in attempt.coerceAtLeast(0) until WIFI_ATTEMPTS) startWifi(n + 1)
+                        if (!direct && !fastUp && n in attempt.coerceAtLeast(0) until WIFI_ATTEMPTS) startWifi(n + 1)
                     }
-                    WIFI_AGAIN -> if (!fastUp) startWifi(0)
+                    WIFI_AGAIN -> if (!direct && !fastUp) startWifi(0)
                 }
             }
         }
@@ -392,12 +398,12 @@ class Link(
                     control.post(NAME, peers.myName.toByteArray())
                     showReady()
                     // The session is still settling in, so don't get ahead of it.
-                    main { if (conn === this && attempt < 0) startWifi(0) }
+                    main { if (!direct && conn === this && attempt < 0) startWifi(0) }
                 }
             }
         }
 
-        private fun showReady() = events.onLink(LinkState.Ready(name, fastUp))
+        private fun showReady() = events.onLink(LinkState.Ready(name, direct || fastUp))
 
         override fun onPaired(peerId: String, secret: ByteArray) {
             peers.remember(peerId, secret)
@@ -510,7 +516,7 @@ class Link(
             incoming.values.forEach { it.unwanted = true }
         }
 
-        override fun room() = disk.room
+        override fun room() = if (free()) disk.room else Transport.BUSY
 
         override fun sendFile(id: Long, file: OutFile) {
             val pipe = control

@@ -14,7 +14,7 @@ android {
         targetSdk = 36
         // GitHub's run number, so every build installs over the previous one.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.2.$versionCode"
+        versionName = "0.3.$versionCode"
     }
 
     signingConfigs {
@@ -42,6 +42,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    // The parts that the Windows app is built from as well.
+    sourceSets.getByName("main").kotlin.srcDirs("../shared/core", "../shared/ui")
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
@@ -70,18 +72,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
-/**
- * Filex must never report to anyone. This stops the build if any library appears that isn't part of
- * Android's or Kotlin's own open-source toolkits, which is how trackers usually get into an app.
- */
-val checkPrivacy by tasks.registering {
-    val libraries = configurations.named("releaseRuntimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
-        .map { all -> all.map { it.id.componentIdentifier.displayName }.toSortedSet().toList() }
-    inputs.property("libraries", libraries)
-    doLast {
-        val allowed = listOf("androidx.", "org.jetbrains.", "org.jetbrains:annotations:", "org.jspecify:", "com.google.guava:listenablefuture:")
-        val others = libraries.get().filter { lib -> allowed.none(lib::startsWith) }
-        check(others.isEmpty()) { "Not allowed in Filex: $others" }
-    }
-}
-tasks.named("preBuild") { dependsOn(checkPrivacy) }
+extra["shipped"] = "releaseRuntimeClasspath"
+apply(from = rootProject.file("gradle/privacy.gradle.kts"))
+tasks.named("preBuild") { dependsOn("checkPrivacy") }

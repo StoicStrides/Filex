@@ -1,0 +1,223 @@
+package app.filex.desktop
+
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Notification
+import androidx.compose.ui.window.Tray
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberTrayState
+import androidx.compose.ui.window.rememberWindowState
+import app.filex.core.Handshake
+import app.filex.core.LinkState
+import kotlinx.coroutines.delay
+import org.jetbrains.skia.Image
+import java.awt.Desktop
+import java.awt.Dimension
+import java.awt.FileDialog
+import java.awt.Frame
+import java.awt.GraphicsEnvironment
+import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.Transferable
+import java.io.File
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.io.RandomAccessFile
+import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
+import javax.swing.UIManager
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
+
+private val version = System.getProperty("filex.version") ?: "test"
+
+fun main(args: Array<String>) {
+    if ("--check" in args) exitProcess(check())
+    // Not in "Filex", which is where the installer puts the program itself.
+    val home = File(System.getenv("LOCALAPPDATA") ?: "${System.getProperty("user.home")}/.local/share", "Filex Data").apply { mkdirs() }
+    val show = File(home, "show")
+    // Opening Filex again brings the running one to the front. The lock goes when the program does.
+    val lock = RandomAccessFile(File(home, "lock"), "rw").channel.tryLock()
+    if (lock == null) {
+        show.createNewFile()
+        return
+    }
+    show.delete()
+    runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+    val desk = Desk(Store(home), home, { SwingUtilities.invokeLater(it) })
+    SwingUtilities.invokeLater(desk::start)
+    run(desk, show)
+    // Keeps hold of the lock for as long as the window lives.
+    lock.release()
+    exitProcess(0)
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun run(desk: Desk, show: File) = application {
+    val icon = remember { BitmapPainter(picture("filex.png").toComposeImageBitmap()) }
+    val tray = rememberTrayState()
+    var visible by remember { mutableStateOf(true) }
+    var wanted by remember { mutableStateOf(0) }
+    val room = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
+    val place = rememberWindowState(
+        width = 480.dp, height = minOf(840, room.height - 40).dp, position = WindowPosition(androidx.compose.ui.Alignment.Center),
+    )
+    val s = desk.state
+    fun quit() {
+        desk.stop()
+        exitApplication()
+    }
+    fun bringBack() {
+        visible = true
+        place.isMinimized = false
+        wanted++
+    }
+    LaunchedEffect(Unit) {
+        desk.onWanted = ::bringBack
+        while (true) {
+            delay(700)
+            if (show.delete()) bringBack()
+        }
+    }
+    Tray(
+        icon, tray, tooltip = "Filex" + ((s.link as? LinkState.Ready)?.let { ", connected to ${it.name}" } ?: ""), onAction = ::bringBack,
+    ) {
+        Item("Open Filex", onClick = ::bringBack)
+        Item("Quit", onClick = ::quit)
+    }
+    Window(
+        onCloseRequest = {
+            if (!desk.state.staysOpen) return@Window quit()
+            visible = false
+            if (!desk.store.saidItStays) {
+                desk.store.saidItStays = true
+                tray.sendNotification(Notification("Filex is still running", "Your phone can send files here. Right-click the icon by the clock to quit."))
+            }
+        },
+        state = place, visible = visible, title = "Filex", icon = icon,
+        onPreviewKeyEvent = { e ->
+            // Files copied in Explorer can be pasted.
+            if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V) {
+                val copied = runCatching { filesIn(Toolkit.getDefaultToolkit().systemClipboard.getContents(null)) }.getOrDefault(emptyList())
+                desk.add(copied)
+                copied.isNotEmpty()
+            } else {
+                false
+            }
+        },
+    ) {
+        LaunchedEffect(Unit) { window.minimumSize = Dimension(400, 560) }
+        LaunchedEffect(wanted) {
+            if (wanted == 0) return@LaunchedEffect
+            window.toFront()
+            window.requestFocus()
+        }
+        var over by remember { mutableStateOf(false) }
+        val drop = remember {
+            object : DragAndDropTarget {
+                override fun onEntered(event: DragAndDropEvent) { over = true }
+                override fun onExited(event: DragAndDropEvent) { over = false }
+                override fun onEnded(event: DragAndDropEvent) { over = false }
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    over = false
+                    val files = runCatching { filesIn(event.awtTransferable) }.getOrDefault(emptyList())
+                    desk.add(files)
+                    return files.isNotEmpty()
+                }
+            }
+        }
+        val act = remember {
+            DeskActions(
+                choose = {
+                    val pick = FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
+                    desk.add(pick.files.toList())
+                },
+                clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
+                answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = desk::pairNew, forgetAll = desk::forgetAll,
+                setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
+                pickFolder = { pickFolder(window, desk.state.folder)?.let(desk::setFolder) },
+                open = { f -> runCatching { Desktop.getDesktop().open(f) } },
+                showFolder = { showInFolder(desk.state.received.lastOrNull() ?: desk.state.folder) },
+            )
+        }
+        Box(Modifier.fillMaxSize().dragAndDropTarget({ e -> e.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }, drop)) {
+            DeskScreen(s, act, over, version) { desk.peerDrag.floatValue }
+        }
+    }
+}
+
+private fun filesIn(t: Transferable?): List<File> =
+    if (t?.isDataFlavorSupported(DataFlavor.javaFileListFlavor) != true) emptyList()
+    else (t.getTransferData(DataFlavor.javaFileListFlavor) as List<*>).filterIsInstance<File>()
+
+private fun pickFolder(window: Frame, now: File): File? = JFileChooser(generateSequence(now) { it.parentFile }.firstOrNull(File::isDirectory)).run {
+    fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+    dialogTitle = "Save files in"
+    if (showDialog(window, "Use this folder") == JFileChooser.APPROVE_OPTION) selectedFile else null
+}
+
+private fun showInFolder(f: File) {
+    runCatching {
+        if (System.getProperty("os.name").startsWith("Windows") && f.isFile) {
+            ProcessBuilder("explorer.exe", "/select,${f.absolutePath}").start()
+        } else {
+            Desktop.getDesktop().open(if (f.isDirectory) f else f.parentFile)
+        }
+    }
+}
+
+private fun picture(name: String) = Image.makeFromEncoded(Desk::class.java.getResourceAsStream("/$name")!!.readBytes())
+
+/**
+ * Run by the build on the finished program, to be sure that nothing was left out of it: that it can
+ * encrypt, draw the glow and read its own icon. Returns 0 when all is well.
+ */
+fun check(): Int = runCatching {
+    val toB = PipedOutputStream()
+    val toA = PipedOutputStream()
+    val inB = PipedInputStream(toB, 4096)
+    val inA = PipedInputStream(toA, 4096)
+    var code = ""
+    val other = thread { code = Handshake.run(inB, toA, false).code }
+    val mine = Handshake.run(inA, toB, true).code
+    other.join()
+    check(mine == code && mine.length == 6)
+    check(picture("filex.png").width == 256)
+    val scene = ImageComposeScene(480, 840, Density(1f)) { DeskScreen(DeskState(link = LinkState.Ready("Phone", true), flashes = 1), DeskActions()) }
+    try {
+        for (t in 0..12) scene.render(t * 100_000_000L).close()
+        val pixels = scene.render(1_300_000_000L).toComposeImageBitmap()
+        val row = IntArray(480).also { pixels.readPixels(it, 0, 837, 480, 1) }
+        check(row.distinct().size > 20) { "no glow" }
+    } finally {
+        scene.close()
+    }
+    0
+}.getOrElse {
+    it.printStackTrace()
+    File(System.getProperty("java.io.tmpdir"), "filex-check.txt").writeText(it.stackTraceToString())
+    1
+}

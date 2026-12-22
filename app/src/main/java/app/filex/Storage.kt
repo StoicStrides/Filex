@@ -31,6 +31,11 @@ class Storage(private val context: Context, private val onReceived: (Received) -
     override val room get() = context.cacheDir.usableSpace
     override val inbox get() = File(context.cacheDir, "inbox")
 
+    /** The same storage with a room of its own for arriving files, for a second connection. */
+    fun inboxFor(name: String): Disk = object : Disk by this {
+        override val inbox get() = File(context.cacheDir, "inbox-$name")
+    }
+
     override fun open(ref: Any): InputStream? = when (ref) {
         is Uri -> resolver.openInputStream(ref)
         is File -> ref.inputStream()

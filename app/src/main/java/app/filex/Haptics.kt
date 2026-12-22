@@ -6,16 +6,6 @@ import android.os.VibrationEffect
 import android.os.VibrationEffect.Composition
 import android.os.VibratorManager
 
-/** Small touches that the screen asks for while a finger is on it. */
-interface Feel {
-    fun press() = Unit
-    /** A card lands on the pile, or the pile moves another step. [strength] is from 0 to 1. */
-    fun tick(strength: Float) = Unit
-    /** The swipe is far enough: letting go now sends. */
-    fun edge() = Unit
-    fun launch() = Unit
-}
-
 /** Everything that Filex does with the vibration motor. */
 class Haptics(context: Context) : Feel {
     /** 0 is off, 1 is soft and 2 is strong. */

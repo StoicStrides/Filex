@@ -10,22 +10,20 @@ import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
 
-enum class Scene {
-    PERMISSION, PROBLEM, SEARCHING, CODE, IDLE,
-    /** Files are chosen, and the phones haven't bumped. */
-    CHOSEN,
-    /** Bumped: the files are on show and can be swiped over. */
-    ARMED,
-    /** The other person can swipe files over to this phone. */
-    PEER_ARMED,
-    SENDING, GETTING, SENT, GOT, TROUBLE,
-}
-
 data class Received(val uri: Uri, val name: String, val mime: String)
 
 data class UiState(
     val allowed: Boolean = true,
+    /** The other phone. */
     val link: LinkState = LinkState.Off,
+    /** The computer. */
+    val pc: LinkState = LinkState.Off,
+    val hasPc: Boolean = false,
+    val pairingPc: Boolean = false,
+    /** Whether the files on the screen are going to the computer, or come from it. */
+    val viaPc: Boolean = false,
+    /** Where this phone is on the home network, for typing in on a computer that can't find it. */
+    val address: String? = null,
     val pairing: Boolean = false,
     val files: List<OutFile> = emptyList(),
     val images: Map<Any, ImageBitmap> = emptyMap(),
@@ -49,20 +47,28 @@ data class UiState(
     val scene: Scene
         get() = when {
             !allowed -> Scene.PERMISSION
-            link is LinkState.Code -> Scene.CODE
+            link is LinkState.Code || pc is LinkState.Code -> Scene.CODE
             progress != null -> when {
                 !progress.finished -> if (progress.sending) Scene.SENDING else Scene.GETTING
                 progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0 -> Scene.SENT
                 !progress.sending && progress.doneFiles > 0 -> Scene.GOT
                 else -> Scene.TROUBLE
             }
-            link is LinkState.Problem || link is LinkState.Outdated -> Scene.PROBLEM
-            link !is LinkState.Ready -> Scene.SEARCHING
+            pairingPc -> Scene.PAIR_PC
             armed -> Scene.ARMED
             peer != null -> Scene.PEER_ARMED
+            pc is LinkState.Outdated || !hasPc() && link is LinkState.Outdated -> Scene.PROBLEM
+            !hasPc() && link is LinkState.Problem -> Scene.PROBLEM
+            !hasPc() && link !is LinkState.Ready -> Scene.SEARCHING
             files.isNotEmpty() -> Scene.CHOSEN
             else -> Scene.IDLE
         }
+
+    private fun hasPc() = pc is LinkState.Ready
+
+    val code get() = (pc as? LinkState.Code) ?: (link as? LinkState.Code)
+    val phoneName get() = (link as? LinkState.Ready)?.name
+    val pcName get() = (pc as? LinkState.Ready)?.name
 
     private val theirs get() = scene == Scene.PEER_ARMED || scene == Scene.GETTING || scene == Scene.GOT
 
@@ -89,19 +95,30 @@ data class UiState(
 
     /** What the screen says: a headline, and a line below it. */
     fun words(): Pair<String, String> {
-        val other = (link as? LinkState.Ready)?.name ?: "the other phone"
+        val other = if (viaPc) pcName ?: "your computer" else phoneName ?: "the other phone"
         val p = progress
         return when (scene) {
             Scene.PERMISSION -> "Let Filex find the other phone" to
                 "Android calls this permission Nearby devices. Nothing goes through the internet."
-            Scene.PROBLEM -> if (link is LinkState.Outdated) {
+            Scene.PAIR_PC -> "Pair your computer" to if (address == null) {
+                "Connect this phone to your home Wi-Fi first."
+            } else {
+                "Open Filex on it, on the same Wi-Fi. If it can't find this phone, type in $address there."
+            }
+            Scene.PROBLEM -> if (pc is LinkState.Outdated) {
+                "Update your computer" to "It has a different version of Filex. Install the same one on both."
+            } else if (link is LinkState.Outdated) {
                 "Update the other phone" to "It has a different version of Filex. Install the same one on both phones."
             } else {
                 "Can't connect yet" to (link as LinkState.Problem).text
             }
-            Scene.CODE -> (link as LinkState.Code).let {
+            Scene.CODE -> code!!.let {
                 "${it.code.take(3)} ${it.code.drop(3)}" to
-                    if (it.waiting) "Now tap Yes on the other phone." else "Does the other phone show the same code?"
+                    if (pc is LinkState.Code) {
+                        if (it.waiting) "Now click Yes on the computer." else "Does the computer show the same code?"
+                    } else {
+                        if (it.waiting) "Now tap Yes on the other phone." else "Does the other phone show the same code?"
+                    }
             }
             Scene.SEARCHING -> if (pairing) {
                 "Pair your phones" to "Open Filex on the other phone and hold them close together. You only do this once."
@@ -111,9 +128,14 @@ data class UiState(
             Scene.IDLE -> when {
                 adding -> "Opening your files" to "This takes a moment for big ones."
                 waitingForFiles -> "Connected" to "Now choose what to send to $other."
-                else -> "Ready to bump" to "Choose something to send, or wait for $other to bump you."
+                phoneName == null -> "Connected to $pcName" to "Choose something to send, or drop files on Filex there."
+                else -> "Ready to bump" to "Choose something to send, or wait for $phoneName to bump you."
             }
-            Scene.CHOSEN -> "Bump to send" to "Touch the top edges of the phones together."
+            Scene.CHOSEN -> if (phoneName == null) {
+                "Ready to send" to "They're going to $pcName."
+            } else {
+                "Bump to send" to "Touch the top edges of the phones together" + if (pcName != null) ", or pick your computer." else "."
+            }
             Scene.ARMED -> "To $other" to if (files.size == 1) files[0].name else "All ${files.size} go in one swipe."
             Scene.PEER_ARMED -> "Something's coming" to "$other has ${files(peer?.count ?: 0)} for you."
             Scene.SENDING, Scene.GETTING -> {
@@ -126,7 +148,7 @@ data class UiState(
             Scene.GOT -> when {
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first."
-                p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it. Bump again to get the rest."
+                p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it, but can be sent again."
                 else -> "All yours" to "Saved on this phone, in the Filex folder."
             }
             Scene.TROUBLE -> when (p!!.outcome) {
@@ -136,32 +158,16 @@ data class UiState(
                     "Not enough space" to "Free up space until you have ${size(p.needed)}, then try again."
                 }
                 Outcome.CANCELLED -> "Stopped" to if (p.sending) arrived(p) + " Your files are still chosen." else "Nothing was saved."
-                Outcome.LOST -> "Connection lost" to if (p.sending) arrived(p) + " Bump again to send the rest." else "Ask the other person to bump again."
+                Outcome.LOST -> "Connection lost" to if (p.sending) arrived(p) + " The rest are still chosen." else "The rest are still chosen on $other."
+                Outcome.BUSY -> "$other is busy" to "It's in the middle of something else. Try again in a moment."
                 else -> if (p.sending) {
-                    "${files(p.failedFiles)} didn't make it" to "Bump again to send just ${if (p.failedFiles == 1) "that one" else "those"}."
+                    "${files(p.failedFiles)} didn't make it" to "Send again and only ${if (p.failedFiles == 1) "that one goes" else "those go"}."
                 } else {
-                    "That didn't work" to "Ask the other person to bump again."
+                    "That didn't work" to "The files are still chosen on $other."
                 }
             }
         }
     }
 
     private fun arrived(p: Progress) = if (p.doneFiles == 0) "Nothing arrived." else "${files(p.doneFiles)} of ${p.count} arrived."
-}
-
-fun files(n: Int) = if (n == 1) "1 file" else "$n files"
-
-fun size(bytes: Long) = when {
-    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
-    bytes >= 10_000_000 -> "%.0f MB".format(bytes / 1e6)
-    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
-    else -> "%.0f KB".format(bytes / 1e3)
-}
-
-private fun time(seconds: Long) = when {
-    seconds <= 1 -> "1 second"
-    seconds < 60 -> "$seconds seconds"
-    seconds < 90 -> "1 minute"
-    seconds < 3600 -> "${(seconds + 30) / 60} minutes"
-    else -> "%.1f hours".format(seconds / 3600.0)
 }

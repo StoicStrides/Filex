@@ -90,6 +90,11 @@ class Actions(
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
     val arm: () -> Unit = {},
+    /** The same for the computer. */
+    val armPc: () -> Unit = {},
+    val pairPc: () -> Unit = {},
+    val stopPairingPc: () -> Unit = {},
+    val forgetPcs: () -> Unit = {},
     val disarm: () -> Unit = {},
     /** How far the middle of the pile is below the top of the screen, in dp. */
     val drag: (Float) -> Unit = {},
@@ -176,7 +181,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     y.animateTo(high * 0.31f, bouncy)
                 }
                 Scene.SENDING -> if (y.value > off) y.animateTo(off, tween(260, easing = CubicBezierEasing(0.5f, 0f, 0.9f, 0.6f)))
-                Scene.SENT, Scene.CODE, Scene.PERMISSION -> scale.animateTo(0f, tween(150))
+                Scene.SENT, Scene.CODE, Scene.PERMISSION, Scene.PAIR_PC -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
                 } else {
@@ -264,10 +269,10 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
             val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
             when {
                 scene == Scene.SENT -> Tick(colors, art)
-                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED) ->
-                    Hero(scene == Scene.IDLE || scene == Scene.PEER_ARMED, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
+                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC) ->
+                    Hero(scene == Scene.IDLE || scene == Scene.PEER_ARMED, scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
             }
-            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE) key(s.cardsKey) {
+            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.PAIR_PC) key(s.cardsKey) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
             }
         }
@@ -276,10 +281,9 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     if (settings) Settings(s, act) { settings = false }
 }
 
-private fun linkLine(s: UiState) = when (val l = s.link) {
-    is LinkState.Ready -> l.name + if (l.fast) "\nFast Wi-Fi" else "\nBluetooth (slow)"
-    LinkState.Connecting -> "Connecting"
-    else -> "Filex"
+private fun linkLine(s: UiState): String {
+    val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) ", fast Wi-Fi" else ", Bluetooth (slow)" }
+    return listOfNotNull(phone, s.pcName).joinToString("\n").ifEmpty { "Filex" }
 }
 
 @Composable
@@ -348,7 +352,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
         when (scene) {
             Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
             Scene.CODE -> {
-                val waiting = (s.link as LinkState.Code).waiting
+                val waiting = s.code?.waiting == true
                 if (!waiting) Big("Yes, same code", feel) { act.answerCode(true) }
                 Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
             }
@@ -356,6 +360,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 SwipeHint(feel, launchFiles)
                 Quiet("Not now", feel, act.disarm)
             }
+            Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
             Scene.PEER_ARMED -> Spacer(Modifier.height(58.dp))
             Scene.SENDING, Scene.GETTING -> Big("Cancel", feel, main = false, onClick = act.cancel)
             Scene.SENT, Scene.GOT -> Big("Done", feel, onClick = act.finish)
@@ -364,6 +369,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                     Quiet("Clear", feel, act.clearFiles)
                     if (s.link is LinkState.Ready) Quiet("Skip the bump", feel, act.arm)
                 }
+                if (s.files.isNotEmpty() && s.pcName != null) Big("Send to ${s.pcName}", feel, onClick = act.armPc)
                 Big(if (s.files.isEmpty()) "Photos and videos" else "Add photos and videos", feel, main = s.files.isEmpty(), onClick = act.pickMedia)
                 Big(if (s.files.isEmpty()) "Music, documents and more" else "Add other files", feel, main = false, onClick = act.pickFiles)
             }
@@ -394,33 +400,4 @@ private fun SwipeHint(feel: Feel, launchFiles: () -> Unit) {
         }
         Text("Swipe up to send", Modifier.padding(top = 4.dp), color = tone.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     }
-}
-
-/** Gives way a little under the finger. */
-@Composable
-fun Big(text: String, feel: Feel, main: Boolean = true, onClick: () -> Unit) {
-    val tone = LocalTone.current
-    val touch = remember { MutableInteractionSource() }
-    val pressed by touch.collectIsPressedAsState()
-    val size by animateFloatAsState(if (pressed) 0.955f else 1f, spring(0.45f, 700f), label = "press")
-    LaunchedEffect(pressed) { if (pressed) feel.press() }
-    Box(
-        Modifier.fillMaxWidth().graphicsLayer { scaleX = size; scaleY = size }.clip(RoundedCornerShape(22.dp))
-            .background(if (main) tone.ink else tone.card).clickable(touch, null, role = Role.Button, onClick = onClick)
-            .heightIn(min = 60.dp).padding(horizontal = 16.dp),
-        Alignment.Center,
-    ) {
-        Text(text, color = if (main) tone.back else tone.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-    }
-}
-
-@Composable
-fun Quiet(text: String, feel: Feel, onClick: () -> Unit) {
-    val tone = LocalTone.current
-    Text(
-        text,
-        Modifier.clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { feel.press(); onClick() }
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-    )
 }

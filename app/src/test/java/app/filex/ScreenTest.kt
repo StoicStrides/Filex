@@ -50,6 +50,9 @@ val states = mapOf(
         progress = running.copy(sending = false, outcome = Outcome.DONE, doneFiles = 3, doneBytes = 12_000_000),
     ),
     "12-lost" to UiState(link = ready, files = picked, progress = running.copy(outcome = Outcome.LOST)),
+    "14-pair-computer" to UiState(link = ready, pairingPc = true, address = "192.168.1.23"),
+    "15-computer-only" to UiState(pc = LinkState.Ready("DESKTOP-7Q2K", true), hasPc = true),
+    "16-both" to UiState(link = ready, pc = LinkState.Ready("DESKTOP-7Q2K", true), hasPc = true, files = picked),
     "13-full" to UiState(link = ready, files = picked, progress = running.copy(outcome = Outcome.NO_ROOM, needed = 3_200_000_000)),
 )
 
