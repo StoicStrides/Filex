@@ -18,7 +18,9 @@ data class Computer(val id: Int, val link: LinkState) {
 /** "Desktop", "Desktop and Laptop", or "Desktop, Laptop and Work". */
 fun List<String>.list() = if (size < 2) firstOrNull().orEmpty() else dropLast(1).joinToString(", ") + " and " + last()
 
-data class Received(val uri: Uri, val name: String, val mime: String)
+data class Received(val uri: Uri, val name: String, val mime: String) {
+    val isApp get() = name.endsWith(".apk", ignoreCase = true)
+}
 
 data class UiState(
     val allowed: Boolean = true,

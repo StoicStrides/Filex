@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -165,12 +166,19 @@ class MainActivity : ComponentActivity() {
     private fun open(file: Received) {
         try {
             startActivity(
-                Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, file.mime)
+                Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, typeOf(file))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
             )
         } catch (_: ActivityNotFoundException) {
             vm.notice("No app on this phone opens ${file.name}. It's saved in the Filex folder.")
         }
+    }
+
+    /** Some apps call everything "a file", so go by the end of the name where that says more. */
+    private fun typeOf(file: Received) = when {
+        file.isApp -> "application/vnd.android.package-archive"
+        file.mime != "application/octet-stream" -> file.mime
+        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase()) ?: file.mime
     }
 
     private companion object {

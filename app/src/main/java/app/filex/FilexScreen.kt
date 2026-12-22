@@ -338,11 +338,11 @@ private fun Arrived(s: UiState, act: Actions) {
     ) {
         s.received.forEach { file ->
             Row(
-                Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { act.feel.press(); act.open(file) }
+                Modifier.fillMaxWidth().clickable(onClickLabel = if (file.isApp) "Install" else "Open") { act.feel.press(); act.open(file) }
                     .padding(horizontal = 18.dp, vertical = 14.dp),
             ) {
                 Text(file.name, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                Text("Open", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (file.isApp) "Install" else "Open", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

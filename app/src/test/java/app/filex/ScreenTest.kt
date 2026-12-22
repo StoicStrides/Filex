@@ -99,6 +99,14 @@ class ScreenTest {
         assertTrue("the pile left through the top", places.last() < -100f)
     }
 
+    @Test fun `an app that arrived can be installed`() {
+        val opened = ArrayList<String>()
+        val app = Received(Uri.EMPTY, "Filex.apk", "application/octet-stream")
+        rule.setContent { FilexScreen(states.getValue("11-got").copy(received = listOf(app)), Actions(open = { opened += it.name })) }
+        rule.onNodeWithText("Install").performClick()
+        assertEquals(listOf("Filex.apk"), opened)
+    }
+
     @Test fun `the code buttons answer`() {
         val answers = ArrayList<Boolean>()
         rule.setContent { FilexScreen(states.getValue("03-code"), Actions(answerCode = { answers += it })) }

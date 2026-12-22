@@ -119,7 +119,7 @@ class Engine(private val app: Application) : SensorEventListener {
         link.retryWifi()
         if (pcs.hasPeers) hub.start()
         hub.rest(false)
-        keepConnected()
+        keepConnected(again = true)
         _state.update { it.copy(pairing = link.pairing) }
         sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             // 200 readings a second. The jolt of a bump is over in a few milliseconds.
@@ -156,14 +156,17 @@ class Engine(private val app: Application) : SensorEventListener {
         keepConnected()
     }
 
-    /** Has the service stay for as long as computers should be able to reach this phone. */
-    private fun keepConnected() {
+    /**
+     * Has the service stay for as long as computers should be able to reach this phone. With [again], it's
+     * started even if it should be there already, in case Android shut it down.
+     */
+    private fun keepConnected(again: Boolean = false) {
         val names = _state.value.computers.map { it.name }
         val before = LinkService.standby.value
         LinkService.standby.value = if (!prefs.background || !pcs.hasPeers) null else {
             LinkService.Standby(if (names.isEmpty()) "Ready for your computer" else "Connected to ${names.list()}", names.isNotEmpty())
         }
-        if (before == null && LinkService.standby.value != null) LinkService.start(app)
+        if ((again || before == null) && LinkService.standby.value != null) LinkService.start(app)
     }
 
     fun setBackground(on: Boolean) {
@@ -522,8 +525,9 @@ class Engine(private val app: Application) : SensorEventListener {
             pace.clear()
             shownAt = 0
             tidy?.cancel()
-            if (!progress.sending && !progress.finished) haptics.land()
-        } else if (progress.doneFiles > before!!.doneFiles && !progress.finished) {
+            // In a pocket, one buzz at the end is enough.
+            if (visible && !progress.sending && !progress.finished) haptics.land()
+        } else if (visible && progress.doneFiles > before!!.doneFiles && !progress.finished) {
             haptics.fileDone()
         }
         pace.addLast(now to progress.doneBytes)
