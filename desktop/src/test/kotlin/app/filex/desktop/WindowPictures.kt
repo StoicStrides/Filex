@@ -43,20 +43,25 @@ class WindowPictures {
         ),
     )
 
-    @Test fun draw() {
-        // Slow without a graphics chip, so only when asked for.
-        org.junit.Assume.assumeTrue(System.getenv("FILEX_PICTURES") != null)
+    // On the same thread as in real life: drawing from another one can lock up.
+    @Test fun draw() = javax.swing.SwingUtilities.invokeAndWait(::drawAll)
+
+    private fun drawAll() {
+        // Slow without a graphics chip, so only when asked for, as in FILEX_PICTURES=349.
+        val which = System.getenv("FILEX_PICTURES").orEmpty()
+        if (which.isEmpty()) return
         val out = File("build/screens").apply { mkdirs() }
         assertEquals(Scene.PEER_ARMED, states.getValue("5-peer").scene)
         for ((name, s) in states) for (mode in listOf(Mode.DARK, Mode.LIGHT)) {
-            if (mode == Mode.LIGHT && name[0] !in "348") continue
+            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348") continue
             val scene = ImageComposeScene(480, 840, Density(1f)) {
                 DeskScreen(s.copy(look = Look(mode = mode)), DeskActions()) { if (name == "5-peer") -150f else 1000f }
             }
-            for (t in 0..34) scene.render(t * 70_000_000L).close()
+            for (t in 0..22) scene.render(t * 100_000_000L).close()
             File(out, "$name-${mode.name.lowercase()}.png").writeBytes(scene.render(2_400_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
             scene.close()
         }
+        if ('9' !in which) return
         val scene = ImageComposeScene(480, 1500, Density(1f)) {
             androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder), DeskActions(), "0.3.5") {} }
         }

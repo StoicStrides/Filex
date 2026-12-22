@@ -206,6 +206,16 @@ fun check(): Int = runCatching {
     other.join()
     check(mine == code && mine.length == 6)
     check(picture("filex.png").width == 256)
+    // On the same thread as in real life: drawing from another one can lock up.
+    SwingUtilities.invokeAndWait(::checkDrawing)
+    0
+}.getOrElse {
+    it.printStackTrace()
+    File(System.getProperty("java.io.tmpdir"), "filex-check.txt").writeText(it.stackTraceToString())
+    1
+}
+
+private fun checkDrawing() {
     val scene = ImageComposeScene(480, 840, Density(1f)) { DeskScreen(DeskState(link = LinkState.Ready("Phone", true), flashes = 1), DeskActions()) }
     try {
         for (t in 0..12) scene.render(t * 100_000_000L).close()
@@ -215,9 +225,4 @@ fun check(): Int = runCatching {
     } finally {
         scene.close()
     }
-    0
-}.getOrElse {
-    it.printStackTrace()
-    File(System.getProperty("java.io.tmpdir"), "filex-check.txt").writeText(it.stackTraceToString())
-    1
 }

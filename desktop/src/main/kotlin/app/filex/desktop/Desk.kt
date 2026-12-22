@@ -104,7 +104,7 @@ data class DeskState(
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it, but can be sent again."
-                else -> "All yours" to "Saved in ${folder.parentFile?.name?.ifEmpty { null }?.let { "$it, in " } ?: ""}${folder.name}."
+                else -> "All yours" to "Saved in the ${folder.name} folder" + (folder.parentFile?.name?.ifEmpty { null }?.let { " in $it." } ?: ".")
             }
             Scene.TROUBLE -> when (p!!.outcome) {
                 Outcome.NO_ROOM -> if (p.sending) {
