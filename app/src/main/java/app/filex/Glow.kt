@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -181,6 +182,8 @@ fun Glow(
     }
 
     Canvas(modifier) {
+        // Shaders like this one only work on the graphics chip. Anything else goes without the glow.
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated) return@Canvas
         if (power.value < 0.01f && burst.value < 0.01f) return@Canvas
         val up = lift()
         val breath = if (front.value < 0.35f) 0.018f * sin(time * 2.2f) else 0f

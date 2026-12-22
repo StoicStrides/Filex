@@ -105,6 +105,7 @@ class ScreenTest {
 
 /** Starts the real app, to catch crashes on opening. */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
 class LaunchTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
