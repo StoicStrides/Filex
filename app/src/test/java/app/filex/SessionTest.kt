@@ -3,6 +3,7 @@ package app.filex
 import app.filex.core.BumpDetector
 import app.filex.core.Msg
 import app.filex.core.OutFile
+import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Protocol
 import app.filex.core.Session
@@ -42,6 +43,10 @@ class SessionTest {
         var secret = secret
         var bumps = 0
         var last: Progress? = null
+        var unsent: List<String>? = null
+        var outdated = false
+        var free = 10_000_000_000L
+        var stop = 0
         val saved = ArrayList<String>()
         val discarded = ArrayList<Long>()
         val unreadable = HashSet<String>()
@@ -50,12 +55,20 @@ class SessionTest {
         val s = Session(id, peerId, token.toByteArray(), secret, confirmed, this, { w.time + skew }, this)
 
         override fun send(bytes: ByteArray) = w.after(w.lag) { other.s.onMessage(bytes) }
-        override fun sendFile(id: Long, file: OutFile) = w.after(fileLag) {
-            val ok = file.name !in unreadable
+        override fun stopSending() { stop++ }
+        override fun stopReceiving() = Unit
+        override fun room() = free
+        override fun onUnsent(unsent: List<OutFile>) { this.unsent = unsent.map { it.name } }
+        override fun onOutdated() { outdated = true }
+        override fun sendFile(id: Long, file: OutFile) {
+          val stopped = stop
+          w.after(fileLag) {
+            val ok = file.name !in unreadable && stop == stopped
             if (ok) other.s.onReceivedBytes(id, file.size)
             other.s.onArrived(id, ok)
             if (ok) s.onSentBytes(id, file.size)
             s.onSent(id, ok)
+          }
         }
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) = w.after(5) {
             if (!failSaving) saved += meta.name
@@ -103,7 +116,7 @@ class SessionTest {
             assertEquals(Trust.NEEDS_CODE, a.trust)
             assertFalse(b.s.send(listOf(file("x"))))
             // Even when it ignores the rules and pushes a file at us.
-            a.s.onMessage(Protocol.encode(Msg.Offer(1, 1)))
+            a.s.onMessage(Protocol.encode(Msg.Offer(5, 1, 1, 1)))
             a.s.onMessage(Protocol.encode(Msg.Meta(5, "x", "a/b", 1)))
             a.s.onArrived(5, true)
             w.run()
@@ -184,7 +197,7 @@ class SessionTest {
         assertTrue(a.last!!.finished && b.last!!.finished)
     }
 
-    @Test fun `both phones can send at once`() {
+    @Test fun `if both send at the same moment, both batches arrive`() {
         val w = World()
         val (a, b) = pair(w)
         a.s.send(listOf(file("a")))
@@ -192,6 +205,7 @@ class SessionTest {
         w.run()
         assertEquals(listOf("a"), b.saved)
         assertEquals(listOf("b"), a.saved)
+        assertFalse(a.s.busy || b.s.busy)
     }
 
     @Test fun `unreadable, unstorable and interrupted files are reported as failed`() {
@@ -203,6 +217,7 @@ class SessionTest {
         assertEquals(listOf("1", "3"), b.saved)
         assertEquals(2 to 1, a.last!!.doneFiles to a.last!!.failedFiles)
         assertEquals(2 to 1, b.last!!.doneFiles to b.last!!.failedFiles)
+        assertEquals("only this one needs another try", listOf("2"), a.unsent)
 
         b.failSaving = true
         a.s.send(listOf(file("4")))
@@ -214,8 +229,59 @@ class SessionTest {
         w.run(150)
         a.s.onLost()
         b.s.onLost()
-        assertTrue(a.last!!.finished && a.last!!.failedFiles > 0)
-        assertTrue(b.last!!.finished && b.last!!.failedFiles > 0)
+        assertEquals(Outcome.LOST, a.last!!.outcome)
+        assertEquals(Outcome.LOST, b.last!!.outcome)
+        assertEquals(listOf("5", "6"), a.unsent)
+    }
+
+    @Test fun `either phone can cancel, and the next batch isn't disturbed`() {
+        for (receiverCancels in listOf(false, true)) for (wait in listOf(1L, 60L, 130L, 170L, 230L, 290L)) {
+            if (receiverCancels && wait < 40) continue // It hasn't heard of the files yet.
+            val w = World()
+            val (a, b) = pair(w)
+            a.s.send(listOf(file("1"), file("2"), file("3")))
+            w.run(wait)
+            if (receiverCancels) b.s.cancel() else a.s.cancel()
+            // Straight away, while leftovers of the first batch are still in the air.
+            w.run(if (receiverCancels) 50 else 0)
+            assertEquals(Outcome.CANCELLED, a.last!!.outcome)
+            assertTrue(a.s.send(listOf(file("4"), file("5"))))
+            w.run()
+            val case = "receiver=$receiverCancels wait=$wait"
+            assertEquals(case, listOf("4", "5"), b.saved.takeLast(2))
+            assertEquals(case, b.saved.distinct(), b.saved)
+            for (p in listOf(a.last!!, b.last!!)) {
+                assertEquals(case, Outcome.DONE, p.outcome)
+                assertEquals(case, 2 to 0, p.doneFiles to p.failedFiles)
+                assertEquals(case, 2000L, p.doneBytes)
+            }
+            assertFalse(case, a.s.busy || b.s.busy)
+        }
+    }
+
+    @Test fun `a full phone says so before anything is sent`() {
+        val w = World()
+        val (a, b) = pair(w)
+        b.free = 60_000_000
+        a.s.send(listOf(file("big", 20_000_000)))
+        w.run()
+        assertEquals(Outcome.NO_ROOM, a.last!!.outcome)
+        assertEquals(90_000_000L, a.last!!.needed)
+        assertEquals(Outcome.NO_ROOM, b.last!!.outcome)
+        assertEquals(listOf("big"), a.unsent)
+        b.free = 90_000_000
+        assertTrue(a.s.send(listOf(file("big", 20_000_000))))
+        w.run()
+        assertEquals(listOf("big"), b.saved)
+    }
+
+    @Test fun `a phone with the first version is recognised`() {
+        val w = World()
+        val a = Phone(w, "a", "b", key, false)
+        a.other = a
+        a.s.onMessage("""{"t":"hello","mac":"x"}""".toByteArray())
+        assertTrue(a.outdated)
+        assertEquals(Trust.CHECKING, a.trust)
     }
 
     @Test fun `names from the other phone can't escape the folder`() {

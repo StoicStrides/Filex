@@ -8,26 +8,38 @@ import javax.crypto.spec.SecretKeySpec
 /** The small control messages that travel beside the files. */
 sealed interface Msg {
     /** First message. [mac] proves that the sender holds the secret made when the phones were paired. */
-    data class Hello(val mac: String?) : Msg
+    data class Hello(val mac: String?, val version: Int = Protocol.VERSION) : Msg
     data class Pair(val nonce: String) : Msg
     data class Ping(val sentAt: Long) : Msg
     data class Pong(val sentAt: Long, val at: Long) : Msg
     data class Bump(val at: Long) : Msg
-    data class Offer(val count: Int, val bytes: Long) : Msg
+    /** Asks to send files numbered from [first]. [largest] is the size of the biggest one. */
+    data class Offer(val first: Long, val count: Int, val bytes: Long, val largest: Long) : Msg
+    data class Accept(val first: Long) : Msg
+    /** There isn't enough room. [needed] is how much space would be. */
+    data class Refuse(val first: Long, val needed: Long) : Msg
+    data class Cancel(val first: Long, val bySender: Boolean) : Msg
     data class Meta(val id: Long, val name: String, val mime: String, val size: Long) : Msg
     data class Saved(val id: Long, val ok: Boolean) : Msg
 }
 
 object Protocol {
+    /** Phones need the same version to understand each other. */
+    const val VERSION = 2
+
     fun encode(msg: Msg): ByteArray {
         val j = JSONObject()
         when (msg) {
-            is Msg.Hello -> j.put("t", "hello").apply { msg.mac?.let { put("mac", it) } }
+            is Msg.Hello -> j.put("t", "hello").put("v", msg.version).apply { msg.mac?.let { put("mac", it) } }
             is Msg.Pair -> j.put("t", "pair").put("n", msg.nonce)
             is Msg.Ping -> j.put("t", "ping").put("s", msg.sentAt)
             is Msg.Pong -> j.put("t", "pong").put("s", msg.sentAt).put("a", msg.at)
             is Msg.Bump -> j.put("t", "bump").put("a", msg.at)
-            is Msg.Offer -> j.put("t", "offer").put("c", msg.count).put("b", msg.bytes)
+            is Msg.Offer -> j.put("t", "offer").put("f", msg.first).put("c", msg.count).put("b", msg.bytes)
+                .put("l", msg.largest)
+            is Msg.Accept -> j.put("t", "accept").put("f", msg.first)
+            is Msg.Refuse -> j.put("t", "refuse").put("f", msg.first).put("n", msg.needed)
+            is Msg.Cancel -> j.put("t", "cancel").put("f", msg.first).put("s", msg.bySender)
             is Msg.Meta -> j.put("t", "meta").put("id", msg.id).put("n", msg.name)
                 .put("m", msg.mime).put("z", msg.size)
             is Msg.Saved -> j.put("t", "saved").put("id", msg.id).put("ok", msg.ok)
@@ -39,12 +51,15 @@ object Protocol {
     fun decode(bytes: ByteArray): Msg? = runCatching {
         val j = JSONObject(String(bytes))
         when (j.getString("t")) {
-            "hello" -> Msg.Hello(if (j.has("mac")) j.getString("mac") else null)
+            "hello" -> Msg.Hello(if (j.has("mac")) j.getString("mac") else null, j.optInt("v", 1))
             "pair" -> Msg.Pair(j.getString("n"))
             "ping" -> Msg.Ping(j.getLong("s"))
             "pong" -> Msg.Pong(j.getLong("s"), j.getLong("a"))
             "bump" -> Msg.Bump(j.getLong("a"))
-            "offer" -> Msg.Offer(j.getInt("c"), j.getLong("b"))
+            "offer" -> Msg.Offer(j.getLong("f"), j.getInt("c"), j.getLong("b"), j.getLong("l"))
+            "accept" -> Msg.Accept(j.getLong("f"))
+            "refuse" -> Msg.Refuse(j.getLong("f"), j.getLong("n"))
+            "cancel" -> Msg.Cancel(j.getLong("f"), j.getBoolean("s"))
             "meta" -> Msg.Meta(j.getLong("id"), j.getString("n"), j.getString("m"), j.getLong("z"))
             "saved" -> Msg.Saved(j.getLong("id"), j.getBoolean("ok"))
             else -> null

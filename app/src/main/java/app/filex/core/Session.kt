@@ -5,19 +5,26 @@ import java.security.SecureRandom
 /** A file waiting to be sent. [ref] is whatever the transport needs to open it. */
 data class OutFile(val ref: Any, val name: String, val mime: String, val size: Long)
 
-/** What a session needs from the radio link. All calls and callbacks happen on one thread. */
+/** What a session needs from the link below it. All calls and callbacks happen on one thread. */
 interface Transport {
     fun send(bytes: ByteArray)
 
     /** Sends a file in the background, then reports to [Session.onSent]. */
     fun sendFile(id: Long, file: OutFile)
+    fun stopSending()
+    fun stopReceiving()
 
     /** Stores a file that has fully arrived, then calls [done]. */
     fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit)
     fun discard(id: Long)
+
+    /** Free space on this phone, in bytes. */
+    fun room(): Long
 }
 
 enum class Trust { CHECKING, NEEDS_CODE, WAITING_FOR_PEER, TRUSTED }
+
+enum class Outcome { RUNNING, DONE, CANCELLED, NO_ROOM, LOST }
 
 data class Progress(
     val sending: Boolean,
@@ -26,8 +33,12 @@ data class Progress(
     val doneFiles: Int = 0,
     val failedFiles: Int = 0,
     val doneBytes: Long = 0,
+    val outcome: Outcome = Outcome.RUNNING,
+    /** With [Outcome.NO_ROOM], the space that the receiving phone would need. */
+    val needed: Long = 0,
 ) {
-    val finished get() = doneFiles + failedFiles >= count
+    val finished get() = outcome != Outcome.RUNNING
+    val share get() = if (totalBytes > 0) (doneBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
 }
 
 /** One connection between two phones, from checking who it is through to the last file. */
@@ -48,6 +59,10 @@ class Session(
         /** Both phones felt the same bump. */
         fun onBump()
         fun onProgress(progress: Progress)
+        /** Sending is over. [unsent] are the files that the other phone didn't store. */
+        fun onUnsent(unsent: List<OutFile>)
+        /** The other phone runs a version of Filex that this one can't work with. */
+        fun onOutdated()
     }
 
     var trust = Trust.CHECKING
@@ -58,23 +73,30 @@ class Session(
     private var peerNonce: String? = null
     private var pingsLeft = 0
 
-    private class Outgoing(val files: List<OutFile>) {
+    /** Files are numbered in the order they go, so a number shows which batch it belongs to. */
+    private class Outgoing(val first: Long, val files: List<OutFile>) {
+        val ids = first until first + files.size
+        val total = files.sumOf { it.size.coerceAtLeast(0) }
         var next = 0
         val sentBytes = HashMap<Long, Long>()
-        val waiting = HashSet<Long>()
-        var saved = 0
-        var failed = 0
+        val saved = HashSet<Long>()
+        val failed = HashSet<Long>()
+    }
+
+    private class Incoming(val first: Long, var progress: Progress) {
+        val ids = first until first + progress.count
+        val bytes = HashMap<Long, Long>()
+        val metas = HashMap<Long, Msg.Meta>()
+        val arrived = HashSet<Long>()
+        val settled = HashSet<Long>()
     }
 
     private var outgoing: Outgoing? = null
+    private var incoming: Incoming? = null
     private var lastId = 0L
-    private var incoming: Progress? = null
-    private val metas = HashMap<Long, Msg.Meta>()
-    private val arrived = HashSet<Long>()
-    private val incomingBytes = HashMap<Long, Long>()
 
     val sending get() = outgoing != null
-    val busy get() = outgoing != null || incoming?.finished == false
+    val busy get() = outgoing != null || incoming?.progress?.finished == false
 
     fun start() {
         tx(Msg.Hello(secret?.let { Protocol.mac(it, myId, peerId, token) }))
@@ -129,6 +151,7 @@ class Session(
         val msg = Protocol.decode(bytes) ?: return
         when (msg) {
             is Msg.Hello -> {
+                if (msg.version != Protocol.VERSION) return listener.onOutdated()
                 if (secret == null || trust == Trust.TRUSTED) return
                 val ok = msg.mac != null &&
                     Protocol.same(msg.mac, Protocol.mac(secret, peerId, myId, token))
@@ -152,20 +175,23 @@ class Session(
                 if (pingsLeft > 0 && --pingsLeft > 0) tx(Msg.Ping(now()))
             }
             is Msg.Bump -> if (matcher.onRemote(msg.at, now())) listener.onBump()
-            is Msg.Offer -> {
-                if (msg.count <= 0) return
-                incomingBytes.clear()
-                incoming = Progress(false, msg.count, msg.bytes).also(listener::onProgress)
-            }
+            is Msg.Offer -> onOffer(msg)
             is Msg.Meta -> {
-                metas[msg.id] = msg
-                saveIfReady(msg.id)
+                val i = accepting(msg.id) ?: return
+                i.metas[msg.id] = msg
+                saveIfReady(i, msg.id)
             }
+            is Msg.Accept -> if (outgoing?.first == msg.first && outgoing?.next == 0) sendNext()
+            is Msg.Refuse -> outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, Outcome.NO_ROOM, msg.needed) }
             is Msg.Saved -> {
-                val o = outgoing ?: return
-                if (!o.waiting.remove(msg.id)) return
-                if (msg.ok) o.saved++ else o.failed++
-                reportSending()
+                val o = outgoing?.takeIf { msg.id in it.ids && msg.id !in it.failed } ?: return
+                if (msg.ok) o.saved += msg.id else o.failed += msg.id
+                reportSending(o)
+            }
+            is Msg.Cancel -> if (msg.bySender) {
+                incoming?.takeIf { it.first == msg.first }?.let { endReceiving(it, Outcome.CANCELLED) }
+            } else {
+                outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, Outcome.CANCELLED) }
             }
             else -> Unit
         }
@@ -174,109 +200,148 @@ class Session(
     // --- Sending ---------------------------------------------------------------------------
 
     fun send(files: List<OutFile>): Boolean {
-        if (trust != Trust.TRUSTED || outgoing != null || files.isEmpty()) return false
-        outgoing = Outgoing(files)
-        tx(Msg.Offer(files.size, files.sumOf { it.size.coerceAtLeast(0) }))
-        reportSending()
-        sendNext()
+        if (trust != Trust.TRUSTED || busy || files.isEmpty()) return false
+        val o = Outgoing(lastId + 1, files)
+        lastId += files.size
+        outgoing = o
+        tx(Msg.Offer(o.first, files.size, o.total, files.maxOf { it.size }.coerceAtLeast(0)))
+        reportSending(o)
         return true
     }
 
     private fun sendNext() {
         val o = outgoing ?: return
-        val f = o.files.getOrNull(o.next++) ?: return
-        val id = ++lastId
-        o.waiting += id
+        val f = o.files.getOrNull(o.next) ?: return
+        val id = o.first + o.next++
         tx(Msg.Meta(id, Protocol.safeName(f.name), f.mime, f.size))
         transport.sendFile(id, f)
     }
 
     /** The file has left this phone, or couldn't. It counts as sent once the other phone stored it. */
     fun onSent(id: Long, ok: Boolean) {
-        val o = outgoing ?: return
-        if (!ok && o.waiting.remove(id)) {
-            o.failed++
-            reportSending()
-        }
-        sendNext()
+        val o = outgoing?.takeIf { id in it.ids } ?: return
+        if (!ok && id !in o.saved && o.failed.add(id)) reportSending(o)
+        if (outgoing === o) sendNext()
     }
 
     fun onSentBytes(id: Long, bytes: Long) {
-        val o = outgoing ?: return
+        val o = outgoing?.takeIf { id in it.ids } ?: return
         o.sentBytes[id] = bytes
-        reportSending()
+        reportSending(o)
     }
 
-    private fun reportSending() {
-        val o = outgoing ?: return
-        val p = Progress(
-            true, o.files.size, o.files.sumOf { it.size.coerceAtLeast(0) },
-            o.saved, o.failed, o.sentBytes.values.sum(),
-        )
-        if (p.finished) outgoing = null
-        listener.onProgress(p)
+    private fun Outgoing.progress(outcome: Outcome = Outcome.RUNNING, needed: Long = 0) =
+        Progress(true, files.size, total, saved.size, failed.size, sentBytes.values.sum(), outcome, needed)
+
+    private fun reportSending(o: Outgoing) {
+        if (o.saved.size + o.failed.size >= o.files.size) endSending(o, Outcome.DONE) else listener.onProgress(o.progress())
+    }
+
+    private fun endSending(o: Outgoing, outcome: Outcome, needed: Long = 0) {
+        outgoing = null
+        if (outcome != Outcome.DONE) transport.stopSending()
+        listener.onUnsent(o.files.filterIndexed { i, _ -> o.first + i !in o.saved })
+        listener.onProgress(o.progress(outcome, needed))
+    }
+
+    /** Stops whatever is going on, on both phones. Files that already arrived stay. */
+    fun cancel() {
+        outgoing?.let {
+            tx(Msg.Cancel(it.first, true))
+            endSending(it, Outcome.CANCELLED)
+        }
+        incoming?.takeIf { !it.progress.finished }?.let {
+            tx(Msg.Cancel(it.first, false))
+            endReceiving(it, Outcome.CANCELLED)
+        }
     }
 
     // --- Receiving -------------------------------------------------------------------------
 
+    private fun onOffer(o: Msg.Offer) {
+        if (o.count !in 1..100_000 || o.bytes < 0 || o.largest < 0) return
+        val i = Incoming(o.first, Progress(false, o.count, o.bytes))
+        incoming = i
+        // Each file is held while it arrives and then moved, so the biggest one briefly exists twice.
+        val needed = o.bytes + o.largest + SPARE
+        if (transport.room() < needed) {
+            tx(Msg.Refuse(o.first, needed))
+            i.progress = i.progress.copy(outcome = Outcome.NO_ROOM, needed = needed)
+        } else {
+            tx(Msg.Accept(o.first))
+        }
+        listener.onProgress(i.progress)
+    }
+
+    /** The batch that wants this file, unless it was cancelled or the file is already dealt with. */
+    private fun accepting(id: Long) =
+        incoming?.takeIf { trust == Trust.TRUSTED && !it.progress.finished && id in it.ids && id !in it.settled }
+
     fun onReceivedBytes(id: Long, bytes: Long) {
-        incomingBytes[id] = bytes
-        reportReceiving()
+        val i = accepting(id) ?: return
+        i.bytes[id] = bytes
+        report(i)
     }
 
     fun onArrived(id: Long, ok: Boolean) {
-        if (trust != Trust.TRUSTED) return transport.discard(id)
+        val i = accepting(id) ?: return transport.discard(id)
         if (!ok) {
-            metas.remove(id)
             transport.discard(id)
             tx(Msg.Saved(id, false))
-            return received(false)
+            settle(i, id, false)
+            return
         }
-        arrived += id
-        saveIfReady(id)
+        i.arrived += id
+        saveIfReady(i, id)
     }
 
-    private fun saveIfReady(id: Long) {
+    private fun saveIfReady(i: Incoming, id: Long) {
         // The details and the file travel separately, so either can come first.
-        if (id !in arrived) return
-        val meta = metas.remove(id) ?: return
-        arrived -= id
+        if (id !in i.arrived) return
+        val meta = i.metas.remove(id) ?: return
+        i.arrived -= id
         transport.save(id, meta.copy(name = Protocol.safeName(meta.name))) { ok ->
-            tx(Msg.Saved(id, ok))
-            received(ok)
+            if (accepting(id) === i) {
+                tx(Msg.Saved(id, ok))
+                settle(i, id, ok)
+            }
         }
     }
 
-    private fun received(ok: Boolean) {
-        val p = incoming ?: return
-        incoming = if (ok) p.copy(doneFiles = p.doneFiles + 1) else p.copy(failedFiles = p.failedFiles + 1)
-        reportReceiving()
+    private fun settle(i: Incoming, id: Long, ok: Boolean) {
+        i.settled += id
+        val p = i.progress
+        i.progress = if (ok) p.copy(doneFiles = p.doneFiles + 1) else p.copy(failedFiles = p.failedFiles + 1)
+        report(i)
     }
 
-    private fun reportReceiving() {
-        val p = (incoming ?: return).copy(doneBytes = incomingBytes.values.sum())
-        incoming = p
-        listener.onProgress(p)
+    private fun report(i: Incoming) {
+        val p = i.progress
+        val done = p.doneFiles + p.failedFiles >= p.count
+        i.progress = p.copy(doneBytes = i.bytes.values.sum(), outcome = if (done) Outcome.DONE else p.outcome)
+        listener.onProgress(i.progress)
     }
 
-    /** The link dropped. Reports any unfinished files as failed. */
+    private fun endReceiving(i: Incoming, outcome: Outcome) {
+        if (i.progress.finished) return
+        i.progress = i.progress.copy(outcome = outcome)
+        transport.stopReceiving()
+        i.arrived.forEach(transport::discard)
+        i.arrived.clear()
+        i.metas.clear()
+        listener.onProgress(i.progress)
+    }
+
+    /** The link dropped. */
     fun onLost() {
-        outgoing?.let { o ->
-            o.failed = o.files.size - o.saved
-            reportSending()
-        }
-        incoming?.takeIf { !it.finished }?.let {
-            incoming = it.copy(failedFiles = it.count - it.doneFiles)
-            reportReceiving()
-        }
-        arrived.forEach(transport::discard)
-        arrived.clear()
-        metas.clear()
+        outgoing?.let { endSending(it, Outcome.LOST) }
+        incoming?.let { endReceiving(it, Outcome.LOST) }
     }
 
     private fun tx(msg: Msg) = transport.send(Protocol.encode(msg))
 
     private companion object {
         const val PINGS = 8
+        const val SPARE = 50_000_000L
     }
 }

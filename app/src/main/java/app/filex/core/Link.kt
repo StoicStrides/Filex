@@ -1,5 +1,6 @@
 package app.filex.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
@@ -9,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 sealed interface LinkState {
@@ -19,6 +21,8 @@ sealed interface LinkState {
     data class Code(val code: String, val waiting: Boolean) : LinkState
     data class Ready(val name: String, val fast: Boolean) : LinkState
     data class Problem(val text: String) : LinkState
+    /** The other phone has a different version of Filex. */
+    data object Outdated : LinkState
 }
 
 /** Finds other phones. Hands each connection to [Link.attach], then rests until told to search again. */
@@ -39,7 +43,13 @@ interface Wifi {
     fun close()
 }
 
+/** What the other phone is about to send, shown before anything is sent. */
+data class Stage(val count: Int, val bytes: Long, val items: List<Item>, val glow: List<Int> = emptyList()) {
+    data class Item(val name: String, val mime: String)
+}
+
 interface Disk {
+    val room: Long
     /** Holds files while they arrive. */
     val inbox: File
     fun open(ref: Any): InputStream?
@@ -77,10 +87,17 @@ class Link(
         fun onLink(state: LinkState)
         fun onBump()
         fun onProgress(progress: Progress)
+        fun onUnsent(unsent: List<OutFile>)
+        /** The other person has files ready to swipe over, or null when they don't any more. */
+        fun onPeerStage(stage: Stage?)
+        fun onPeerPreview(index: Int, image: ByteArray)
+        /** How far the middle of their files is below the top of their screen, in dp. */
+        fun onPeerDrag(position: Float)
     }
 
     private var conn: Conn? = null
     private var running = false
+    private var outdated = false
     var pairing = false
         private set
     val session get() = conn?.session
@@ -90,6 +107,7 @@ class Link(
         if (running) return
         running = true
         pairing = !peers.hasPeers
+        outdated = false
         disk.inbox.deleteRecursively()
         disk.inbox.mkdirs()
         search()
@@ -112,13 +130,13 @@ class Link(
 
     private fun search() {
         if (!running || conn != null) return
-        events.onLink(LinkState.Searching)
+        events.onLink(if (outdated) LinkState.Outdated else LinkState.Searching)
         radio.search()
     }
 
     /** Why the radio can't search, for example because Bluetooth is off, or null when it can again. */
     fun onProblem(text: String?) {
-        if (running && conn == null) events.onLink(text?.let(LinkState::Problem) ?: LinkState.Searching)
+        if (running && conn == null) events.onLink(text?.let(LinkState::Problem) ?: if (outdated) LinkState.Outdated else LinkState.Searching)
     }
 
     /** Takes over a new connection. [first] is true on the phone that made it. */
@@ -156,11 +174,28 @@ class Link(
         }
     }
 
+    /** Shows the other phone what is about to come, or that nothing is. */
+    fun stage(stage: Stage?) {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return
+        c.control.post(STAGE, stage?.let(::encode) ?: ByteArray(0))
+    }
+
+    fun preview(index: Int, image: ByteArray) {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return
+        if (image.size <= MAX_PREVIEW) c.control.post(PREVIEW, byteArrayOf(index.toByte()) + image)
+    }
+
+    fun drag(position: Float) {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return
+        c.control.post(DRAG, ByteBuffer.allocate(4).putFloat(position).array())
+    }
+
     private fun drop(c: Conn, avoidMs: Long = 0) {
         if (conn !== c) return
         conn = null
         c.end()
-        events.onLink(LinkState.Searching)
+        events.onPeerStage(null)
+        events.onLink(if (outdated) LinkState.Outdated else LinkState.Searching)
         if (avoidMs > 0) radio.avoidLast(avoidMs)
         later(700) { search() }
     }
@@ -195,7 +230,14 @@ class Link(
             val out: OutputStream = file.outputStream()
             var bytes = 0L
             var failed = false
+            @Volatile var unwanted = false
             var reportedAt = 0L
+
+            fun fail() {
+                failed = true
+                runCatching { out.close() }
+                file.delete()
+            }
         }
 
         private val incoming = ConcurrentHashMap<Long, Incoming>()
@@ -265,14 +307,13 @@ class Link(
             val id = data.long
             val f = incoming.getOrPut(id) { Incoming(File(disk.inbox, "$id.part")) }
             if (f.failed) return
+            if (f.unwanted) return f.fail()
             f.bytes += data.remaining()
             try {
                 f.out.write(data.array(), data.arrayOffset() + data.position(), data.remaining())
             } catch (_: java.io.IOException) {
                 // Most likely out of space. Keep reading, so the rest of the batch isn't lost too.
-                f.failed = true
-                runCatching { f.out.close() }
-                f.file.delete()
+                f.fail()
             }
             val t = now()
             if (t - f.reportedAt > REPORT_MS) {
@@ -313,6 +354,11 @@ class Link(
                         peers.rename(it, name)
                         showReady()
                     }
+                    STAGE -> events.onPeerStage(decodeStage(data))
+                    PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
+                    DRAG -> if (data.size == 4) {
+                        ByteBuffer.wrap(data).float.takeIf { it.isFinite() }?.let { events.onPeerDrag(it.coerceIn(-3000f, 3000f)) }
+                    }
                     WIFI_INVITE -> onInvite(data)
                     WIFI_FAILED -> {
                         // The other phone can be a step ahead, so catch up with it.
@@ -342,6 +388,7 @@ class Link(
                 Trust.WAITING_FOR_PEER -> events.onLink(LinkState.Code(keys.code, waiting = true))
                 Trust.TRUSTED -> {
                     trusted = true
+                    outdated = false
                     control.post(NAME, peers.myName.toByteArray())
                     showReady()
                     // The session is still settling in, so don't get ahead of it.
@@ -362,6 +409,13 @@ class Link(
         override fun onProgress(progress: Progress) {
             events.onProgress(progress)
             if (progress.finished) main { if (conn === this) useBest() }
+        }
+
+        override fun onUnsent(unsent: List<OutFile>) = events.onUnsent(unsent)
+
+        override fun onOutdated() {
+            outdated = true
+            drop(this, avoidMs = 10_000)
         }
 
         private fun useBest() {
@@ -444,8 +498,23 @@ class Link(
 
         override fun send(bytes: ByteArray) = control.post(SESSION, bytes)
 
+        /** Goes up to stop the file that is on its way. */
+        private val stops = AtomicInteger()
+
+        override fun stopSending() {
+            stops.incrementAndGet()
+        }
+
+        override fun stopReceiving() {
+            // The rest of a file can still be on its way. It is read and thrown away.
+            incoming.values.forEach { it.unwanted = true }
+        }
+
+        override fun room() = disk.room
+
         override fun sendFile(id: Long, file: OutFile) {
             val pipe = control
+            val stop = stops.get()
             val head = ByteBuffer.allocate(8).putLong(id).array()
             sender.execute {
                 var total = 0L
@@ -456,6 +525,7 @@ class Link(
                         while (true) {
                             val n = input.read(buffer)
                             if (n < 0) break
+                            if (stops.get() != stop) throw java.io.IOException("cancelled")
                             pipe.write(CHUNK, head, buffer, n)
                             total += n
                             val t = now()
@@ -497,26 +567,49 @@ class Link(
     private fun encode(i: Invite) = JSONObject().put("a", i.attempt).put("n", i.network).put("p", i.password)
         .put("o", i.port).put("k", i.key).toString().toByteArray()
 
+    private fun encode(s: Stage) = JSONObject().put("c", s.count).put("b", s.bytes).put(
+        "i",
+        JSONArray(s.items.take(MAX_ITEMS).map { JSONObject().put("n", it.name.take(60)).put("m", it.mime.take(80)) }),
+    ).put("g", JSONArray(s.glow)).toString().toByteArray()
+
+    private fun decodeStage(b: ByteArray) = runCatching {
+        val j = JSONObject(String(b))
+        val items = j.getJSONArray("i")
+        Stage(
+            j.getInt("c").coerceIn(1, 100_000), j.getLong("b").coerceAtLeast(0),
+            List(items.length().coerceAtMost(MAX_ITEMS)) { n ->
+                items.getJSONObject(n).let { Stage.Item(Protocol.safeName(it.getString("n")), it.getString("m")) }
+            },
+            j.optJSONArray("g")?.takeIf { it.length() == 4 }?.let { g -> List(4) { g.getInt(it) } }.orEmpty(),
+        )
+    }.getOrNull()
+
     private fun decode(b: ByteArray) = runCatching {
         val j = JSONObject(String(b))
         Invite(j.getInt("a"), j.getString("n"), j.getString("p"), j.getInt("o"), j.getString("k"))
             .takeIf { it.attempt in 0 until WIFI_ATTEMPTS && it.port in 1..65535 && it.key.length == 64 }
     }.getOrNull()
 
-    private companion object {
-        const val INTRO = 1
-        const val SESSION = 2
-        const val NAME = 3
-        const val WIFI_INVITE = 4
-        const val WIFI_FAILED = 5
-        const val WIFI_AGAIN = 6
-        const val CHUNK = 7
-        const val END = 8
+    companion object {
+        /** How many files are shown as cards. */
+        const val MAX_ITEMS = 5
+        private const val MAX_PREVIEW = 200_000
+        private const val STAGE = 9
+        private const val PREVIEW = 10
+        private const val DRAG = 11
+        private const val INTRO = 1
+        private const val SESSION = 2
+        private const val NAME = 3
+        private const val WIFI_INVITE = 4
+        private const val WIFI_FAILED = 5
+        private const val WIFI_AGAIN = 6
+        private const val CHUNK = 7
+        private const val END = 8
 
-        const val BLUETOOTH_CHUNK = 4 * 1024
-        const val WIFI_CHUNK = 256 * 1024
-        const val WIFI_ATTEMPTS = 4
-        const val WIFI_PATIENCE_MS = 45_000L
-        const val REPORT_MS = 80L
+        private const val BLUETOOTH_CHUNK = 4 * 1024
+        private const val WIFI_CHUNK = 256 * 1024
+        private const val WIFI_ATTEMPTS = 4
+        private const val WIFI_PATIENCE_MS = 45_000L
+        private const val REPORT_MS = 80L
     }
 }

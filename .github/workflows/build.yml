@@ -40,6 +40,22 @@ jobs:
           ./gradlew --console=plain testDebugUnitTest assembleRelease
           cp app/build/outputs/apk/release/app-release.apk Filex.apk
 
+      # Fails rather than hand out an app that can't update the one already installed.
+      - name: Check who signed it
+        env:
+          EXPECTED: 11e9c326746967cb03bfb61d6b3af0b768929489028003cbe2d1cb17e642da4a
+        run: |
+          signer=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs Filex.apk \
+            | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          if [ "$signer" = "$EXPECTED" ]; then
+            echo "::notice title=Signature::Signed with the permanent Filex key"
+          elif [ -n "$FILEX_KEYSTORE" ]; then
+            echo "::error title=Signature::Signed with an unexpected key: $signer"
+            exit 1
+          else
+            echo "::warning title=Signature::No key in the secrets, so this build has a temporary one"
+          fi
+
       - name: Keep test results and pictures of the screens
         if: always()
         uses: actions/upload-artifact@v4
@@ -62,6 +78,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.$GITHUB_RUN_NUMBER" Filex.apk \
-            --target "$GITHUB_SHA" --title "Filex 0.1.$GITHUB_RUN_NUMBER" \
+          gh release create "v0.2.$GITHUB_RUN_NUMBER" Filex.apk \
+            --target "$GITHUB_SHA" --title "Filex 0.2.$GITHUB_RUN_NUMBER" \
             --notes "Download Filex.apk on both phones and open it to install."

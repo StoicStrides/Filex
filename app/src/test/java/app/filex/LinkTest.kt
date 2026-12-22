@@ -7,11 +7,13 @@ import app.filex.core.Keys
 import app.filex.core.Link
 import app.filex.core.LinkState
 import app.filex.core.Msg
+import app.filex.core.Outcome
 import app.filex.core.OutFile
 import app.filex.core.Peers
 import app.filex.core.Pipe
 import app.filex.core.Progress
 import app.filex.core.Radio
+import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Wifi
 import org.junit.After
@@ -82,6 +84,15 @@ class LinkTest {
         override fun rename(id: String, name: String) { names[id] = name }
 
         override val inbox = tmp.newFolder()
+        override var room = 10_000_000_000L
+        @Volatile var stage: Stage? = null
+        val previews = ConcurrentHashMap<Int, ByteArray>()
+        @Volatile var drag = 0f
+        @Volatile var unsent: List<OutFile>? = null
+        override fun onUnsent(unsent: List<OutFile>) { this.unsent = unsent }
+        override fun onPeerStage(stage: Stage?) { this.stage = stage }
+        override fun onPeerPreview(index: Int, image: ByteArray) { previews[index] = image }
+        override fun onPeerDrag(position: Float) { drag = position }
         val saved = ConcurrentHashMap<String, ByteArray>()
         @Volatile var slowReading = false
         override fun open(ref: Any) = (ref as? ByteArray)?.let {
@@ -224,7 +235,8 @@ class LinkTest {
         a.on { link.session!!.send(listOf(file("big.mp4", 60_000_000))) }
         until("moving") { (b.progress?.doneBytes ?: 0) > 1_000_000 }
         (a.air.sockets + a.wifiSockets + b.wifiSockets).forEach { it.close() }
-        until("failed") { a.progress!!.failedFiles == 1 && b.progress!!.failedFiles == 1 }
+        until("failed") { a.progress!!.outcome == Outcome.LOST && b.progress!!.outcome == Outcome.LOST }
+        assertEquals(1, a.unsent!!.size)
         assertTrue(b.saved.isEmpty())
         until("back without a code") { a.ready(true) && b.ready(true) }
         until("clean") { b.inbox.list()!!.isEmpty() }
@@ -239,6 +251,39 @@ class LinkTest {
         a.wifiSockets.forEach { it.close() }
         until("second network") { a.hosted.get() == 2 && a.ready(true) && b.ready(true) }
         assertEquals(2, a.air.sockets.size)
+    }
+
+    @Test fun `the other phone sees the previews and follows the swipe`() {
+        val (a, b) = paired()
+        val stage = Stage(7, 9_000, listOf(Stage.Item("a.jpg", "image/jpeg"), Stage.Item("b.flac", "audio/flac")), listOf(-1, 2, 3, 4))
+        val image = Random.nextBytes(30_000)
+        a.on { link.stage(stage); link.preview(1, image); link.drag(300f); link.drag(-42.5f) }
+        until("swipe") { b.drag == -42.5f }
+        assertEquals(stage, b.stage)
+        assertArrayEquals(image, b.previews[1])
+        a.on { link.stage(null) }
+        until("gone") { b.stage == null }
+    }
+
+    @Test fun `cancelling a big file stops both phones quickly and leaves nothing behind`() {
+        for (receiver in listOf(true, false)) {
+            val (a, b) = paired()
+            a.slowReading = true
+            a.on { link.session!!.send(listOf(file("big.mp4", 80_000_000), file("next.jpg", 9))) }
+            until("moving") { (b.progress?.doneBytes ?: 0) > 1_000_000 }
+            (if (receiver) b else a).on { link.session!!.cancel() }
+            until("cancelled", 2) { a.progress!!.outcome == Outcome.CANCELLED && b.progress!!.outcome == Outcome.CANCELLED }
+            assertEquals(2, a.unsent!!.size)
+            until("clean", 3) { b.inbox.list()!!.isEmpty() }
+            assertTrue(a.ready(true) && b.ready(true))
+            a.slowReading = false
+            val f = file("after.jpg", 70_000)
+            a.on { assertTrue(link.session!!.send(listOf(f))) }
+            until("sent") { b.progress!!.outcome == Outcome.DONE && a.progress!!.outcome == Outcome.DONE }
+            assertEquals(setOf("after.jpg"), b.saved.keys.toSet())
+            listOf(a, b).forEach { it.on { link.stop() } }
+            phones.clear()
+        }
     }
 
     @Test fun `a file that can't be read fails alone`() {

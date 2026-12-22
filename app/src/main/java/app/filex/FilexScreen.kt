@@ -1,13 +1,35 @@
 package app.filex
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,248 +37,390 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.filex.core.BumpDetector
 import app.filex.core.LinkState
-import app.filex.core.Progress
-
-private val Ink = Color(0xFF1B1526)
-private val Paper = Color(0xFFE7E4EE)
-private val Coral = Color(0xFFFF7352)
-
-private val Headline = TextStyle(
-    fontSize = 40.sp, lineHeight = 43.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.2).sp, color = Ink,
-)
-private val Body = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, color = Ink)
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class Actions(
     val allow: () -> Unit = {},
     val pickMedia: () -> Unit = {},
     val pickFiles: () -> Unit = {},
     val clearFiles: () -> Unit = {},
+    /** Shows the files on both phones, ready to swipe, without a bump. */
+    val arm: () -> Unit = {},
+    val disarm: () -> Unit = {},
+    /** How far the middle of the pile is below the top of the screen, in dp. */
+    val drag: (Float) -> Unit = {},
     val send: () -> Unit = {},
+    val cancel: () -> Unit = {},
+    val finish: () -> Unit = {},
     val answerCode: (Boolean) -> Unit = {},
     val pairNew: () -> Unit = {},
     val forgetAll: () -> Unit = {},
     val setThreshold: (Float) -> Unit = {},
+    val setLook: (Look) -> Unit = {},
+    val addTile: () -> Unit = {},
     val open: (Received) -> Unit = {},
+    val feel: Feel = object : Feel {},
 )
 
-/**
- * The top edge is where the phones touch, so everything happens from there: the colour pours out
- * through the top of the phone that sends and into the top of the phone that receives.
- */
 @Composable
-fun FilexScreen(s: UiState, act: Actions) {
-    MaterialTheme(lightColorScheme(primary = Ink, onPrimary = Color.White, surface = Paper, onSurface = Ink)) {
-        val moving = s.progress?.takeIf { !it.finished }
-        val fill by animateFloatAsState(
-            when {
-                moving != null -> if (moving.sending) 1f - moving.share() else moving.share()
-                s.progress?.finished == true && !s.progress.sending && s.received.isNotEmpty() -> 1f
-                s.link is LinkState.Ready && s.files.isNotEmpty() -> 1f
-                else -> 0f
-            },
-            tween(450), label = "fill",
-        )
-        val ripple = remember { Animatable(1f) }
-        LaunchedEffect(s.bumps) {
-            if (s.bumps > 0) {
-                ripple.snapTo(0f)
-                ripple.animateTo(1f, tween(900, easing = LinearEasing))
-            }
-        }
-        var settings by rememberSaveable { mutableStateOf(false) }
-
-        Column(
-            Modifier.fillMaxSize().background(Paper)
-                .drawBehind { pour(fill, s.link is LinkState.Ready, ripple.value) }
-                .safeDrawingPadding().padding(horizontal = 24.dp),
-        ) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween) {
-                Text(linkLine(s), Modifier.weight(1f).padding(vertical = 12.dp), style = Body.copy(fontSize = 15.sp))
-                if (s.allowed) TextButton({ settings = true }) { Text("Settings", color = Ink, fontSize = 15.sp) }
-            }
-            Spacer(Modifier.weight(1f))
-            Middle(s, act)
-            Spacer(Modifier.weight(1f))
-            Bottom(s, act)
-            Spacer(Modifier.height(16.dp))
-        }
-        if (settings) Settings(s, act) { settings = false }
+fun FilexScreen(s: UiState, act: Actions, peerDrag: () -> Float = { 1000f }) {
+    val dark = when (s.look.mode) {
+        Mode.AUTO -> isSystemInDarkTheme()
+        Mode.LIGHT -> false
+        Mode.DARK -> true
     }
+    val tone = if (dark) Dark else Light
+    val scheme = if (dark) {
+        darkColorScheme(primary = tone.ink, onPrimary = tone.back, surface = tone.back, onSurface = tone.ink)
+    } else {
+        lightColorScheme(primary = tone.ink, onPrimary = tone.back, surface = tone.back, onSurface = tone.ink)
+    }
+    MaterialTheme(scheme) { CompositionLocalProvider(LocalTone provides tone) { Stage(s, act, peerDrag) } }
 }
 
-private fun Progress.share() = if (totalBytes > 0) (doneBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+@Composable
+private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
+    val tone = LocalTone.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val scene = s.scene
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val theirs = scene == Scene.PEER_ARMED || scene == Scene.GETTING || scene == Scene.GOT
+    // The sender's colours flow into the phone that receives.
+    val colors = if (theirs && s.peerGlow.size == 4) s.peerGlow.map { Color(it) } else s.look.colors
+    val corner = LocalView.current.rootWindowInsets
+        ?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 0f
+    val back by animateColorAsState(tone.back, label = "back")
 
-private fun DrawScope.pour(fill: Float, ready: Boolean, ripple: Float) {
-    drawRect(Coral, size = Size(size.width, size.height * fill))
-    val contact = Offset(size.width / 2, 0f)
-    // The spot to bump, ready once the phones are connected.
-    if (ready) drawCircle(if (fill > 0.05f) Ink else Coral, 26.dp.toPx(), contact)
-    if (ripple < 1f) for (i in 0..2) {
-        val r = ripple - i * 0.12f
-        if (r > 0) drawCircle(Ink.copy(alpha = (1 - r) * 0.7f), r * size.height * 0.6f, contact, style = Stroke(6.dp.toPx()))
+    BoxWithConstraints(Modifier.fillMaxSize().background(back)) {
+        val tall = maxHeight
+        val high = constraints.maxHeight.toFloat()
+        val fit = (maxHeight.value / 880f).coerceIn(0.6f, 1.1f)
+        val rest = high * 0.385f
+        val off = with(density) { -(CardHeight.toPx() * 0.72f * fit) }
+        val y = remember { Animatable(rest) }
+        val scale = remember { Animatable(0f) }
+        var ringing by remember { mutableStateOf(0) }
+
+        LaunchedEffect(scene, s.cards.isEmpty()) {
+            val bouncy = spring<Float>(0.62f, 260f)
+            when (scene) {
+                Scene.ARMED -> {
+                    if (scale.value < 0.1f) y.snapTo(rest)
+                    // Let the glow get going first.
+                    if (s.bumps > ringing) delay(280)
+                    ringing = s.bumps
+                    launch { scale.animateTo(fit, bouncy) }
+                    y.animateTo(rest, bouncy)
+                }
+                Scene.PEER_ARMED -> {
+                    scale.snapTo(fit)
+                    y.snapTo(off)
+                    // The phones are top to top, so what goes above their screen comes in under ours.
+                    snapshotFlow { peerDrag() }.collect { y.snapTo(with(density) { (-it).dp.toPx() }.coerceIn(off, rest)) }
+                }
+                Scene.GETTING -> {
+                    if (scale.value < 0.1f || y.value < off) {
+                        scale.snapTo(fit)
+                        y.snapTo(off)
+                    }
+                    launch { scale.animateTo(fit, bouncy) }
+                    y.animateTo(rest, spring(0.6f, 200f))
+                }
+                Scene.GOT -> {
+                    launch { scale.animateTo(fit * 0.8f, bouncy) }
+                    y.animateTo(high * 0.31f, bouncy)
+                }
+                Scene.SENDING -> if (y.value > off) y.animateTo(off, tween(260, easing = CubicBezierEasing(0.5f, 0f, 0.9f, 0.6f)))
+                Scene.SENT, Scene.CODE, Scene.PERMISSION -> scale.animateTo(0f, tween(150))
+                else -> if (s.cards.isEmpty()) {
+                    scale.animateTo(0f, tween(150))
+                } else {
+                    if (y.value < 0f) {
+                        // Comes back after something went wrong.
+                        scale.snapTo(0.2f)
+                        y.snapTo(rest)
+                    }
+                    launch { scale.animateTo(fit * 0.7f, bouncy) }
+                    y.animateTo(rest * 0.98f, bouncy)
+                }
+            }
+        }
+
+        // The other phone follows the swipe while it happens.
+        LaunchedEffect(scene == Scene.ARMED) {
+            if (scene == Scene.ARMED) snapshotFlow { y.value }.collect { act.drag(it / density.density) }
+        }
+
+        val launchFiles: (Float) -> Unit = { speed ->
+            scope.launch {
+                act.feel.launch()
+                y.animateTo(off, spring(1f, 420f, 4f), speed.coerceAtMost(-600f))
+                act.send()
+            }
+        }
+        var step by remember { mutableFloatStateOf(0f) }
+        var past by remember { mutableStateOf(false) }
+        val enough = high * 0.17f
+        val drag = rememberDraggableState { dy ->
+            val pull = if (dy > 0 && y.value >= rest) dy * 0.25f else dy
+            val to = y.value + pull
+            scope.launch { y.snapTo(to) }
+            val up = rest - to
+            if (kotlin.math.abs(up - step) > high * 0.022f) {
+                step = up
+                act.feel.tick((up / enough).coerceIn(0f, 1f))
+            }
+            if (up > enough != past) {
+                past = up > enough
+                if (past) act.feel.edge()
+            }
+        }
+        Glow(
+            scene, s.bumps, s.progress?.share ?: 0f, colors, s.look.thickness, corner, tone.dark,
+            Modifier.fillMaxSize(),
+            lift = {
+                when (scene) {
+                    Scene.ARMED -> ((rest - y.value) / (rest - off)).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+            },
+        )
+        Box(
+            Modifier.fillMaxSize().draggable(
+                drag, Orientation.Vertical, enabled = scene == Scene.ARMED,
+                onDragStarted = { step = 0f; past = false },
+                onDragStopped = { speed ->
+                    if (rest - y.value > enough || speed < -high * 1.1f) {
+                        launchFiles(speed)
+                    } else {
+                        y.animateTo(rest, spring(0.5f, 300f), speed)
+                    }
+                },
+            ),
+        ) {
+            if (scene == Scene.SENDING || scene == Scene.GETTING) {
+                Stream(scene == Scene.SENDING, colors, Modifier.fillMaxWidth().height(tall * 0.56f))
+            }
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text(
+                        linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 2,
+                        lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                    )
+                    if (s.allowed) Quiet("Settings", act.feel) { settings = true }
+                }
+                Spacer(Modifier.weight(1f))
+                Words(s, scene)
+                if (scene == Scene.GOT) Arrived(s, act)
+                Spacer(Modifier.height(22.dp))
+                Controls(s, scene, act) { launchFiles(-high) }
+                Spacer(Modifier.height(14.dp))
+            }
+            val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
+            when {
+                scene == Scene.SENT -> Tick(colors, art)
+                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED) ->
+                    Hero(scene == Scene.IDLE || scene == Scene.PEER_ARMED, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
+            }
+            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE) key(s.cardsKey) {
+                Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
+            }
+        }
     }
+    BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else act.finish() }
+    if (settings) Settings(s, act) { settings = false }
 }
 
 private fun linkLine(s: UiState) = when (val l = s.link) {
-    is LinkState.Ready -> l.name + if (l.fast) ", on fast Wi-Fi" else ", on Bluetooth (slow)"
+    is LinkState.Ready -> l.name + if (l.fast) "\nFast Wi-Fi" else "\nBluetooth (slow)"
     LinkState.Connecting -> "Connecting"
     else -> "Filex"
 }
 
 @Composable
-private fun Middle(s: UiState, act: Actions) {
-    val link = s.link
-    val p = s.progress
-    val (title, detail) = when {
-        !s.allowed -> "Let Filex find the other phone" to
-            "It needs Android's Nearby devices permission to connect two phones directly. Nothing goes through the internet."
-        link is LinkState.Code -> "${link.code.take(3)} ${link.code.drop(3)}" to
-            if (link.waiting) "Now tap Yes on the other phone." else "Does the other phone show the same code?"
-        p != null && !p.finished ->
-            (if (p.sending) "Sending ${files(p.count)}" else "Getting ${files(p.count)}") to
-                "${size(p.doneBytes)} of ${size(p.totalBytes)}. Keep Filex open on both phones."
-        link is LinkState.Problem -> "Can't connect yet" to link.text
-        link !is LinkState.Ready && s.pairing -> "Pair your phones" to
-            "Open Filex on the other phone and hold them close together. You only do this once."
-        link !is LinkState.Ready -> "Looking for your other phone" to "Open Filex on it too, and keep it nearby."
-        p != null && p.failedFiles > 0 -> "${files(p.failedFiles)} didn't make it" to
-            if (p.sending) "Bump again to try once more." else "Ask the other phone to send again."
-        s.files.isNotEmpty() -> "Bump to send ${files(s.files.size)}" to
-            "Tap the top edges of the phones together."
-        p != null && p.sending -> "Sent" to "${files(p.count)} arrived on ${link.name}."
-        s.received.isNotEmpty() -> "Got ${files(s.received.size)}" to "Saved in the Filex folder."
-        else -> "Ready to bump" to "Choose something to send, or wait for ${link.name} to bump you."
+private fun Words(s: UiState, scene: Scene) {
+    val tone = LocalTone.current
+    if (scene == Scene.SENDING || scene == Scene.GETTING) {
+        val share by animateFloatAsState(s.progress?.share ?: 0f, tween(350, easing = LinearEasing), label = "share")
+        Text(
+            "${(share * 100).toInt()}%", color = tone.ink, fontSize = 92.sp, lineHeight = 92.sp, fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum", letterSpacing = (-4).sp),
+        )
+        Text(s.words().second, color = tone.ink, fontSize = 17.sp, lineHeight = 25.sp, textAlign = TextAlign.Center)
+        return
     }
-    Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-        Text(title, style = if (link is LinkState.Code && s.allowed) Headline.copy(fontSize = 76.sp, lineHeight = 80.sp, letterSpacing = (-2).sp) else Headline)
-        Text(detail, Modifier.padding(top = 12.dp), style = Body)
-        s.notice?.let { Text(it, Modifier.padding(top = 12.dp), style = Body.copy(fontWeight = FontWeight.SemiBold)) }
-    }
-    if (s.adding) Text("Opening files", Modifier.padding(top = 20.dp), style = Body)
-    val names = if (s.files.isNotEmpty()) s.files.map { it.name } else s.received.map { it.name }
-    if (s.allowed && link !is LinkState.Code && names.isNotEmpty()) {
-        Column(
-            Modifier.padding(top = 20.dp).fillMaxWidth().heightIn(max = 190.dp)
-                .clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.55f))
-                .verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
-        ) {
-            names.forEachIndexed { i, name ->
-                val row = Modifier.fillMaxWidth()
-                val tap = if (s.files.isEmpty()) row.clickable(onClickLabel = "Open") { act.open(s.received[i]) } else row
-                Row(tap.padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.SpaceBetween) {
-                    Text(name, Modifier.weight(1f), style = Body.copy(fontSize = 16.sp), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                    if (s.files.isEmpty()) Text("Open", Modifier.padding(start = 12.dp), style = Body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
-                }
+    AnimatedContent(
+        s.words(), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        transitionSpec = {
+            (slideInVertically(spring(0.75f, 300f)) { it / 3 } + fadeIn(tween(220)) + scaleIn(initialScale = 0.96f)) togetherWith
+                (slideOutVertically(tween(160)) { -it / 5 } + fadeOut(tween(120)))
+        },
+        contentAlignment = Alignment.BottomCenter, label = "words",
+    ) { (title, detail) ->
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                title, color = tone.ink, fontSize = if (scene == Scene.CODE) 72.sp else 34.sp,
+                lineHeight = if (scene == Scene.CODE) 76.sp else 39.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = (-1).sp, textAlign = TextAlign.Center,
+            )
+            Text(
+                detail, Modifier.padding(top = 10.dp), color = tone.soft, fontSize = 17.sp, lineHeight = 24.sp,
+                textAlign = TextAlign.Center,
+            )
+            s.notice?.let {
+                Text(
+                    it, Modifier.padding(top = 10.dp), color = tone.ink, fontSize = 15.sp, lineHeight = 21.sp,
+                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun Bottom(s: UiState, act: Actions) {
-    val link = s.link
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        when {
-            !s.allowed -> Main("Allow", act.allow)
-            link is LinkState.Code -> {
-                if (!link.waiting) Main("Yes, same code") { act.answerCode(true) }
-                Second(if (link.waiting) "Cancel" else "No") { act.answerCode(false) }
+private fun Arrived(s: UiState, act: Actions) {
+    val tone = LocalTone.current
+    Column(
+        Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 168.dp).clip(RoundedCornerShape(22.dp))
+            .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+    ) {
+        s.received.forEach { file ->
+            Row(
+                Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { act.feel.press(); act.open(file) }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+            ) {
+                Text(file.name, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Text("Open", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
-            s.progress?.finished == false -> Unit
+        }
+    }
+}
+
+@Composable
+private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> Unit) {
+    val feel = act.feel
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+        when (scene) {
+            Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
+            Scene.CODE -> {
+                val waiting = (s.link as LinkState.Code).waiting
+                if (!waiting) Big("Yes, same code", feel) { act.answerCode(true) }
+                Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
+            }
+            Scene.ARMED -> {
+                SwipeHint(feel, launchFiles)
+                Quiet("Not now", feel, act.disarm)
+            }
+            Scene.PEER_ARMED -> Spacer(Modifier.height(58.dp))
+            Scene.SENDING, Scene.GETTING -> Big("Cancel", feel, main = false, onClick = act.cancel)
+            Scene.SENT, Scene.GOT -> Big("Done", feel, onClick = act.finish)
             else -> {
                 if (s.files.isNotEmpty()) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                    TextButton(act.clearFiles) { Text("Clear", color = Ink, fontSize = 16.sp) }
-                    if (link is LinkState.Ready) TextButton(act.send) { Text("Send without bumping", color = Ink, fontSize = 16.sp) }
+                    Quiet("Clear", feel, act.clearFiles)
+                    if (s.link is LinkState.Ready) Quiet("Skip the bump", feel, act.arm)
                 }
-                Main("Photos and videos", act.pickMedia)
-                Second("Documents and other files", act.pickFiles)
+                Big(if (s.files.isEmpty()) "Photos and videos" else "Add photos and videos", feel, main = s.files.isEmpty(), onClick = act.pickMedia)
+                Big(if (s.files.isEmpty()) "Music, documents and more" else "Add other files", feel, main = false, onClick = act.pickFiles)
             }
         }
     }
 }
 
+/** Arrows that rise again and again. Tapping works too, for anyone who can't swipe. */
 @Composable
-private fun Main(text: String, onClick: () -> Unit) =
-    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 58.dp), shape = RoundedCornerShape(18.dp)) {
-        Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-    }
-
-@Composable
-private fun Second(text: String, onClick: () -> Unit) =
-    Button(
-        onClick, Modifier.fillMaxWidth().heightIn(min = 58.dp), shape = RoundedCornerShape(18.dp),
-        colors = ButtonDefaults.buttonColors(Color.White.copy(alpha = 0.7f), Ink),
-    ) { Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Settings(s: UiState, act: Actions, close: () -> Unit) {
-    ModalBottomSheet(close, containerColor = Paper) {
-        Column(Modifier.padding(horizontal = 24.dp).navigationBarsPadding(), Arrangement.spacedBy(10.dp)) {
-            Text("How hard to bump", style = Body.copy(fontWeight = FontWeight.SemiBold))
-            Text("Pick Gentle if bumps get missed. Set it on both phones.", style = Body.copy(fontSize = 15.sp))
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                listOf("Gentle" to BumpDetector.GENTLE, "Normal" to BumpDetector.NORMAL, "Firm" to BumpDetector.FIRM)
-                    .forEach { (label, value) ->
-                        val on = s.threshold == value
-                        Button(
-                            { act.setThreshold(value) }, Modifier.weight(1f).heightIn(min = 50.dp)
-                                .semantics { stateDescription = if (on) "Selected" else "Not selected" },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(if (on) Ink else Color.White, if (on) Color.White else Ink),
-                        ) { Text(label, maxLines = 1) }
-                    }
+private fun SwipeHint(feel: Feel, launchFiles: () -> Unit) {
+    val tone = LocalTone.current
+    val t by rememberInfiniteTransition("hint").animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), "hint")
+    Column(
+        Modifier.clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { feel.press(); launchFiles() }
+            .padding(horizontal = 26.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Canvas(Modifier.size(44.dp, 54.dp)) {
+            for (i in 0..2) {
+                val p = (t + i / 3f) % 1f
+                val top = size.height * (0.75f - 0.72f * p)
+                val ink = tone.ink.copy(alpha = kotlin.math.sin(p * Math.PI).toFloat())
+                val w = 13.dp.toPx()
+                val tip = Offset(center.x, top)
+                drawLine(ink, tip, tip + Offset(-w, w * 0.75f), 4.dp.toPx(), StrokeCap.Round)
+                drawLine(ink, tip, tip + Offset(w, w * 0.75f), 4.dp.toPx(), StrokeCap.Round)
             }
-            Spacer(Modifier.height(8.dp))
-            Second("Pair another phone") { act.pairNew(); close() }
-            TextButton({ act.forgetAll(); close() }, Modifier.fillMaxWidth()) { Text("Forget all paired phones", color = Ink) }
-            Spacer(Modifier.height(12.dp))
         }
+        Text("Swipe up to send", Modifier.padding(top = 4.dp), color = tone.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
-private fun size(bytes: Long) = when {
-    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
-    bytes >= 1_000_000 -> "%.0f MB".format(bytes / 1e6)
-    else -> "%.0f KB".format(bytes / 1e3)
+/** Gives way a little under the finger. */
+@Composable
+fun Big(text: String, feel: Feel, main: Boolean = true, onClick: () -> Unit) {
+    val tone = LocalTone.current
+    val touch = remember { MutableInteractionSource() }
+    val pressed by touch.collectIsPressedAsState()
+    val size by animateFloatAsState(if (pressed) 0.955f else 1f, spring(0.45f, 700f), label = "press")
+    LaunchedEffect(pressed) { if (pressed) feel.press() }
+    Box(
+        Modifier.fillMaxWidth().graphicsLayer { scaleX = size; scaleY = size }.clip(RoundedCornerShape(22.dp))
+            .background(if (main) tone.ink else tone.card).clickable(touch, null, role = Role.Button, onClick = onClick)
+            .heightIn(min = 60.dp).padding(horizontal = 16.dp),
+        Alignment.Center,
+    ) {
+        Text(text, color = if (main) tone.back else tone.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun Quiet(text: String, feel: Feel, onClick: () -> Unit) {
+    val tone = LocalTone.current
+    Text(
+        text,
+        Modifier.clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { feel.press(); onClick() }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+    )
 }

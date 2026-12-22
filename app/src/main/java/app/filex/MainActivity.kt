@@ -1,10 +1,13 @@
 package app.filex
 
 import android.Manifest
+import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
@@ -17,6 +20,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -25,9 +30,9 @@ class MainActivity : ComponentActivity() {
     private val vm: FilexViewModel by viewModels()
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
-        if (r.values.all { it }) {
+        if (NEEDED.all { r[it] ?: (checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED) }) {
             vm.onVisible(true)
-        } else if (PERMISSIONS.none(::shouldShowRequestPermissionRationale)) {
+        } else if (NEEDED.none(::shouldShowRequestPermissionRationale)) {
             // Android won't ask again, so the only way left is the settings page.
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }
@@ -39,27 +44,43 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val bars = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-        enableEdgeToEdge(bars, bars)
+        enableEdgeToEdge()
         // A sleeping screen would cut the connection.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
+            val dark = when (state.look.mode) {
+                Mode.AUTO -> isSystemInDarkTheme()
+                Mode.LIGHT -> false
+                Mode.DARK -> true
+            }
+            LaunchedEffect(dark) {
+                val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(bars, bars)
+            }
             FilexScreen(
                 state,
                 Actions(
-                    allow = { askPermissions.launch(PERMISSIONS) },
+                    allow = { askPermissions.launch(NEEDED + Manifest.permission.POST_NOTIFICATIONS) },
                     pickMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
                     clearFiles = vm::clearFiles,
+                    arm = vm::arm,
+                    disarm = vm::disarm,
+                    drag = vm::drag,
                     send = vm::send,
+                    cancel = vm::cancel,
+                    finish = vm::finish,
                     answerCode = vm::answerCode,
                     pairNew = vm::pairNew,
                     forgetAll = vm::forgetAll,
                     setThreshold = vm::setThreshold,
+                    setLook = vm::setLook,
+                    addTile = ::addTile,
                     open = ::open,
+                    feel = vm.haptics,
                 ),
-            )
+            ) { vm.peerDrag.floatValue }
         }
         // After onStart, which would otherwise replace the message shown for unsupported content.
         if (savedInstanceState == null) window.decorView.post { takeShared(intent) }
@@ -72,7 +93,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        vm.onVisible(PERMISSIONS.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED })
+        vm.onVisible(NEEDED.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED })
         val wifi = getSystemService(WifiManager::class.java)?.isWifiEnabled == true
         vm.notice(if (wifi) null else "Turn on Wi-Fi for fast sending. You don't need to be connected to a network.")
     }
@@ -94,6 +115,14 @@ class MainActivity : ComponentActivity() {
         if (uris.isEmpty()) vm.notice("Filex can send files, but not text or links yet") else vm.add(uris)
     }
 
+    private fun addTile() {
+        getSystemService(StatusBarManager::class.java).requestAddTileService(
+            ComponentName(this, FilexTile::class.java), "Filex", Icon.createWithResource(this, R.drawable.ic_filex), mainExecutor,
+        ) { result ->
+            if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) vm.notice("Filex is already in Quick Settings")
+        }
+    }
+
     private fun open(file: Received) {
         try {
             startActivity(
@@ -106,7 +135,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        val PERMISSIONS = arrayOf(
+        /** Filex also asks for notifications, but works without them. */
+        val NEEDED = arrayOf(
             Manifest.permission.BLUETOOTH_ADVERTISE,
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_SCAN,

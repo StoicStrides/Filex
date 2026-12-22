@@ -5,17 +5,19 @@ No ads, no account, no internet, no telemetry. Needs Android 13 or newer.
 
 ## Install
 
-On both phones, open [the latest release](../../releases/latest), download `Filex.apk` and open it.
-Android asks once whether to allow installs from your browser.
+Open the latest run under **Actions**, download **Filex-apk** and install the `Filex.apk` inside it on
+both phones. Both need the same version.
 
 ## Use
 
 1. Open Filex on both phones. The first time, check that both show the same code and tap **Yes**.
 2. Choose files, or share them to Filex from any other app.
-3. Bump the top edges together.
+3. Bump the top edges together. The glow runs around both screens and your files fan out.
+4. Swipe up. The files leave through the top of your phone and arrive through the top of the other.
 
-Photos go to `Pictures/Filex`, videos to `Movies/Filex` and everything else to `Download/Filex`.
-Turn Wi-Fi on for speed; it doesn't have to be connected to anything.
+Files are copied byte for byte. Photos go to `Pictures/Filex`, videos to `Movies/Filex`, music to
+`Music/Filex` and everything else to `Download/Filex`. Turn Wi-Fi on for speed; it doesn't have to be
+connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
 ## Privacy
 
@@ -35,13 +37,17 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything.
 - `Handshake` and `Pipe` agree on keys and encrypt (P-256 key exchange, AES-256-GCM).
 - `BumpDetector` spots the jolt in the motion sensor. `BumpMatcher` checks that both phones felt it
   within 0.3 seconds, allowing for their clocks being different.
-- `Session` checks that the other phone is the one you paired with, then sends the files.
+- `Session` checks that the other phone is the one you paired with, checks that there's room, sends the
+  files, and knows which ones still need another try.
+- `Glow` draws the light around the screen with a shader. `Stack` is the pile of cards, and while you
+  swipe it, its position goes to the other phone so that the two screens move as one.
+- `TransferService` keeps a transfer going when you leave the app.
 
 Every push to `main` is tested and built by GitHub Actions. To publish a new release, open **Actions**,
 choose **Build APK** and press **Run workflow**.
 
 ## Signing
 
-Without a signing key each build gets a throwaway one, and you have to uninstall Filex before
-installing a newer build. To avoid that, add the repository secrets `FILEX_KEYSTORE_BASE64` (a keystore
-with a key called `filex`) and `FILEX_KEYSTORE_PASSWORD`.
+Builds are signed with a key kept in the repository secrets `FILEX_KEYSTORE_BASE64` and
+`FILEX_KEYSTORE_PASSWORD`, so each one installs over the last. The build checks that the right key was used.
+Never put the key itself in this repository.

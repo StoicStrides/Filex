@@ -23,6 +23,22 @@ class Prefs(context: Context) : Peers {
         get() = p.getFloat("threshold", BumpDetector.NORMAL)
         set(v) = p.edit { putFloat("threshold", v) }
 
+    var look: Look
+        get() {
+            val d = Look()
+            return Look(
+                p.getString("glow", d.glow)!!, p.getFloat("hue", d.hue), p.getFloat("thickness", d.thickness),
+                p.getInt("haptics", d.haptics), Mode.entries.getOrElse(p.getInt("mode", 0)) { Mode.AUTO },
+            )
+        }
+        set(v) = p.edit {
+            putString("glow", v.glow)
+            putFloat("hue", v.hue)
+            putFloat("thickness", v.thickness)
+            putInt("haptics", v.haptics)
+            putInt("mode", v.mode.ordinal)
+        }
+
     override val hasPeers: Boolean get() = p.all.keys.any { it.startsWith(PEER) }
 
     override fun secret(id: String): ByteArray? = p.getString(PEER + id, null)?.let(Protocol::unhex)
