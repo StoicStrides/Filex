@@ -17,21 +17,24 @@ dependencies {
     implementation("org.json:json:20250517")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
     testImplementation("junit:junit:4.13.2")
+    @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+    testImplementation(compose.desktop.uiTestJUnit4)
 }
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
 }
+tasks.test { jvmArgs("--enable-native-access=ALL-UNNAMED") }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 compose.desktop.application {
     mainClass = "app.filex.desktop.MainKt"
-    jvmArgs("-Djava.net.preferIPv4Stack=true", "-Xmx1g", "-Dfilex.version=0.3.$number")
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Djava.net.preferIPv4Stack=true", "-Xmx1g", "-Dfilex.version=0.4.$number")
     nativeDistributions {
         targetFormats(TargetFormat.Msi)
         packageName = "Filex"
-        packageVersion = "0.3.$number"
+        packageVersion = "0.4.$number"
         description = "Swap files with your phone"
         vendor = "Filex"
         modules("java.desktop", "java.logging", "jdk.unsupported", "jdk.crypto.ec")

@@ -106,6 +106,8 @@ class DeskActions(
     val setLook: (Look) -> Unit = {},
     val pickFolder: () -> Unit = {},
     val setStaysOpen: (Boolean) -> Unit = {},
+    val setSharesClips: (Boolean) -> Unit = {},
+    val setStartsWithWindows: (Boolean) -> Unit = {},
     val open: (File) -> Unit = {},
     val showFolder: () -> Unit = {},
 )
@@ -232,7 +234,8 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             Spacer(Modifier.height(28.dp))
         }
         Box(
-            Modifier.fillMaxWidth().height(tall * 0.62f).draggable(
+            // Starts below the top line: anything here gets the clicks instead of what's underneath.
+            Modifier.padding(top = 72.dp).fillMaxWidth().height(tall * 0.62f - 72.dp).draggable(
                 rememberDraggableState { dy ->
                     val pull = if (dy < 0 && y.value <= rest) dy * 0.25f else dy
                     val to = y.value + pull
@@ -242,7 +245,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                 onDragStopped = { speed ->
                     if (y.value - rest > high * 0.17f || speed > high * 1.1f) launchFiles(speed) else y.animateTo(rest, spring(0.5f, 300f), speed)
                 },
-            ).padding(top = 60.dp),
+            ),
         )
         val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.37f - 165.dp).size(300.dp, 330.dp)
         when {
@@ -374,6 +377,16 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             Heading("Save files in")
             Text(s.folder.path, color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Big("Change folder", Still, main = false, onClick = act.pickFolder)
+            Heading("When you copy something here")
+            Choice(listOf("Keep it here" to false, "Send it to my phone" to true), s.sharesClips, Still, act.setSharesClips)
+            Text(
+                "Text only, and only to the phone that's connected. Filex skips what password managers mark as private, but not all of them do that.",
+                color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
+            )
+            s.startsWithWindows?.let {
+                Heading("When Windows starts")
+                Choice(listOf("Do nothing" to false, "Start Filex" to true), it, Still, act.setStartsWithWindows)
+            }
             Heading("When you close the window")
             Choice(listOf("Keep running" to true, "Quit" to false), s.staysOpen, Still, act.setStaysOpen)
             Text("Your phone can only reach this computer while Filex is running.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)

@@ -34,6 +34,8 @@ val picked = listOf("IMG_2026.jpg" to "image/jpeg", "Holocene.flac" to "audio/fl
 val stage = Stage(3, 12_000_000, picked.map { Stage.Item(it.name, it.mime) }, Glows.getValue("Ocean").map { it.value.shr(32).toInt() })
 private val running = Progress(true, 3, 12_000_000, 1, 0, 5_000_000)
 
+val desks = listOf(Computer(1, LinkState.Ready("Desktop", true)), Computer(2, LinkState.Ready("Laptop", true)))
+
 val states = mapOf(
     "01-permission" to UiState(allowed = false),
     "02-pairing" to UiState(link = LinkState.Searching, pairing = true),
@@ -51,8 +53,8 @@ val states = mapOf(
     ),
     "12-lost" to UiState(link = ready, files = picked, progress = running.copy(outcome = Outcome.LOST)),
     "14-pair-computer" to UiState(link = ready, pairingPc = true, address = "192.168.1.23"),
-    "15-computer-only" to UiState(pc = LinkState.Ready("DESKTOP-7Q2K", true), hasPc = true),
-    "16-both" to UiState(link = ready, pc = LinkState.Ready("DESKTOP-7Q2K", true), hasPc = true, files = picked),
+    "15-computers" to UiState(pcs = desks, hasPc = true),
+    "16-everyone" to UiState(link = ready, pcs = desks, hasPc = true, files = picked),
     "13-full" to UiState(link = ready, files = picked, progress = running.copy(outcome = Outcome.NO_ROOM, needed = 3_200_000_000)),
 )
 

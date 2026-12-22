@@ -28,6 +28,15 @@ connected to anything. Glow colour, thickness, haptics and theme are in **Settin
 Drop files on the window to send them to the phone, or choose files on the phone and swipe up.
 They arrive in `Downloads\Filex`. Closing the window keeps Filex by the clock, so the phone can reach it.
 
+A phone can be connected to several computers at once, and picks which one to send to.
+
+**Without opening Filex:** in Settings on the phone, set **When Filex is closed** to **Stay connected**. On the
+PC, Filex can start along with Windows.
+
+**Copied text:** in Settings on the PC, choose **Send it to my phone**. From the phone it takes one tap,
+because Android doesn't let apps read the clipboard in the background: use the **Send clipboard** tile, or
+select text and choose **Send to PC**. What password managers mark as private is never sent from the PC.
+
 ## Privacy
 
 - Files go straight from one phone to the other. There is no server, analytics or crash reporting.
@@ -39,6 +48,7 @@ They arrive in `Downloads\Filex`. Closing the window keeps Filex by the clock, s
   random number that changes each time Filex starts.
 
 - A phone only listens for a computer after you've paired one, and only on the home network.
+- Copied text goes straight to the paired device, encrypted, and is never stored or logged.
 
 ## How it works
 
@@ -57,7 +67,9 @@ is Windows.
   swipe it, its position goes to the other phone so that the two screens move as one.
 - `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.
   That way round, Windows Firewall doesn't have to let anything in.
-- `TransferService` keeps a transfer going when you leave the app.
+- `Hub` looks after the connections to computers. When the phone is out of sight they check on each other
+  once a minute, and the phone only answers, so it can sleep in between.
+- `LinkService` keeps a transfer or a connection going when you leave the app.
 
 Every push to `main` is tested and built by GitHub Actions. To publish a new release, open **Actions**,
 choose **Build Filex** and press **Run workflow**.

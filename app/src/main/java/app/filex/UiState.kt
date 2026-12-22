@@ -10,18 +10,29 @@ import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
 
+/** One of the computers, with its connection's number. */
+data class Computer(val id: Int, val link: LinkState) {
+    val name get() = (link as? LinkState.Ready)?.name.orEmpty()
+}
+
+/** "Desktop", "Desktop and Laptop", or "Desktop, Laptop and Work". */
+fun List<String>.list() = if (size < 2) firstOrNull().orEmpty() else dropLast(1).joinToString(", ") + " and " + last()
+
 data class Received(val uri: Uri, val name: String, val mime: String)
 
 data class UiState(
     val allowed: Boolean = true,
     /** The other phone. */
     val link: LinkState = LinkState.Off,
-    /** The computer. */
-    val pc: LinkState = LinkState.Off,
+    val pcs: List<Computer> = emptyList(),
     val hasPc: Boolean = false,
     val pairingPc: Boolean = false,
-    /** Whether the files on the screen are going to the computer, or come from it. */
-    val viaPc: Boolean = false,
+    /** Who the files on the screen are for, or from: a computer's number, or [Engine.PHONE]. */
+    val via: Int = Engine.PHONE,
+    /** Whether computers can reach this phone while Filex is closed. */
+    val background: Boolean = false,
+    /** Whether what's copied on a computer ends up on this phone's clipboard. */
+    val takesClips: Boolean = true,
     /** Where this phone is on the home network, for typing in on a computer that can't find it. */
     val address: String? = null,
     val pairing: Boolean = false,
@@ -47,7 +58,7 @@ data class UiState(
     val scene: Scene
         get() = when {
             !allowed -> Scene.PERMISSION
-            link is LinkState.Code || pc is LinkState.Code -> Scene.CODE
+            code != null -> Scene.CODE
             progress != null -> when {
                 !progress.finished -> if (progress.sending) Scene.SENDING else Scene.GETTING
                 progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0 -> Scene.SENT
@@ -57,18 +68,21 @@ data class UiState(
             pairingPc -> Scene.PAIR_PC
             armed -> Scene.ARMED
             peer != null -> Scene.PEER_ARMED
-            pc is LinkState.Outdated || !hasPc() && link is LinkState.Outdated -> Scene.PROBLEM
-            !hasPc() && link is LinkState.Problem -> Scene.PROBLEM
-            !hasPc() && link !is LinkState.Ready -> Scene.SEARCHING
+            oldPc || computers.isEmpty() && (link is LinkState.Outdated || link is LinkState.Problem) -> Scene.PROBLEM
+            computers.isEmpty() && link !is LinkState.Ready -> Scene.SEARCHING
             files.isNotEmpty() -> Scene.CHOSEN
             else -> Scene.IDLE
         }
 
-    private fun hasPc() = pc is LinkState.Ready
-
-    val code get() = (pc as? LinkState.Code) ?: (link as? LinkState.Code)
+    /** The computers that are connected. */
+    val computers get() = pcs.filter { it.link is LinkState.Ready }
+    private val oldPc get() = pcs.any { it.link is LinkState.Outdated }
+    private val pcCode get() = pcs.firstNotNullOfOrNull { it.link as? LinkState.Code }
+    val code get() = pcCode ?: (link as? LinkState.Code)
     val phoneName get() = (link as? LinkState.Ready)?.name
-    val pcName get() = (pc as? LinkState.Ready)?.name
+
+    /** What to call whoever the files are for, or from. */
+    val other get() = if (via == Engine.PHONE) phoneName ?: "the other phone" else computers.firstOrNull { it.id == via }?.name ?: "your computer"
 
     private val theirs get() = scene == Scene.PEER_ARMED || scene == Scene.GETTING || scene == Scene.GOT
 
@@ -95,7 +109,7 @@ data class UiState(
 
     /** What the screen says: a headline, and a line below it. */
     fun words(): Pair<String, String> {
-        val other = if (viaPc) pcName ?: "your computer" else phoneName ?: "the other phone"
+        val names = computers.map { it.name }.list()
         val p = progress
         return when (scene) {
             Scene.PERMISSION -> "Let Filex find the other phone" to
@@ -105,7 +119,7 @@ data class UiState(
             } else {
                 "Open Filex on it, on the same Wi-Fi. If it can't find this phone, type in $address there."
             }
-            Scene.PROBLEM -> if (pc is LinkState.Outdated) {
+            Scene.PROBLEM -> if (oldPc) {
                 "Update your computer" to "It has a different version of Filex. Install the same one on both."
             } else if (link is LinkState.Outdated) {
                 "Update the other phone" to "It has a different version of Filex. Install the same one on both phones."
@@ -114,7 +128,7 @@ data class UiState(
             }
             Scene.CODE -> code!!.let {
                 "${it.code.take(3)} ${it.code.drop(3)}" to
-                    if (pc is LinkState.Code) {
+                    if (pcCode != null) {
                         if (it.waiting) "Now click Yes on the computer." else "Does the computer show the same code?"
                     } else {
                         if (it.waiting) "Now tap Yes on the other phone." else "Does the other phone show the same code?"
@@ -127,14 +141,14 @@ data class UiState(
             }
             Scene.IDLE -> when {
                 adding -> "Opening your files" to "This takes a moment for big ones."
-                waitingForFiles -> "Connected" to "Now choose what to send to $other."
-                phoneName == null -> "Connected to $pcName" to "Choose something to send, or drop files on Filex there."
+                waitingForFiles -> "Connected" to "Now choose what to send to $phoneName."
+                phoneName == null -> "Connected to $names" to "Choose something to send, or drop files on Filex there."
                 else -> "Ready to bump" to "Choose something to send, or wait for $phoneName to bump you."
             }
             Scene.CHOSEN -> if (phoneName == null) {
-                "Ready to send" to "They're going to $pcName."
+                "Ready to send" to if (computers.size == 1) "They're going to $names." else "Pick where to."
             } else {
-                "Bump to send" to "Touch the top edges of the phones together" + if (pcName != null) ", or pick your computer." else "."
+                "Bump to send" to "Touch the top edges of the phones together" + if (computers.isNotEmpty()) ", or pick a computer." else "."
             }
             Scene.ARMED -> "To $other" to if (files.size == 1) files[0].name else "All ${files.size} go in one swipe."
             Scene.PEER_ARMED -> "Something's coming" to "$other has ${files(peer?.count ?: 0)} for you."

@@ -82,6 +82,21 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         )
         Text("Set this on both phones. Pick Gentle if bumps get missed.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(Modifier.height(6.dp))
+        if (s.hasPc) {
+            Heading("When Filex is closed")
+            Choice(listOf("Disconnect" to false, "Stay connected" to true), s.background, act.feel, act.setBackground)
+            Text(
+                "Staying connected lets your computers send files and copied text at any time. Android shows a notification while it does.",
+                color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
+            )
+            Heading("Text copied on a computer")
+            Choice(listOf("Ignore" to false, "Copy it here too" to true), s.takesClips, act.feel, act.setTakesClips)
+            Text(
+                "This has to be on in Filex on the computer as well. To send text from here, copy it and tap the Send clipboard tile, or select it and choose Send to PC.",
+                color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
+            )
+            Big("Add the Send clipboard tile", act.feel, main = false, onClick = act.addClipTile)
+        }
         Big(if (s.hasPc) "Pair another computer" else "Pair a computer", act.feel, main = false) { act.pairPc(); close() }
         Big("Add to Quick Settings", act.feel, main = false, onClick = act.addTile)
         Big("Pair another phone", act.feel, main = false) { act.pairNew(); close() }

@@ -58,17 +58,32 @@ class LanDoor(
     private val linkPort: Int = Lan.LINK_PORT,
     /** Android needs asking before it lets calls to the whole network through. */
     private val listening: (Boolean) -> Unit = {},
+    /** Keeps taking connections after the first, for a phone with several computers. */
+    private val stays: Boolean = false,
     private val onStreams: (Streams, first: Boolean) -> Unit,
 ) : Radio {
     @Volatile private var round = 0
     private val open = HashSet<AutoCloseable>()
     private val avoid = ConcurrentHashMap<InetAddress, Long>()
-    private var last: InetAddress? = null
+
+    /** Where the latest connection came from. */
+    var last: InetAddress? = null
+        private set
+
+    /** Out of sight: only computers that already know the address get through, which saves battery. */
+    @Volatile private var calm = false
+    private var searching = false
+
+    fun calm(on: Boolean) {
+        calm = on
+        if (searching) listening(!on)
+    }
 
     override fun search() {
         rest()
         val mine = round
-        listening(true)
+        searching = true
+        listening(!calm)
         thread(name = "filex-door", isDaemon = true) {
             val me = Protocol.hex(Handshake.random(8))
             var known: List<InetAddress>? = null
@@ -106,7 +121,7 @@ class LanDoor(
                 main {
                     if (mine == round) {
                         last = from
-                        rest()
+                        if (!stays) rest()
                         onStreams(Lan.streams(socket), false)
                     } else {
                         runCatching { socket.close() }
@@ -119,7 +134,7 @@ class LanDoor(
 
     private fun answer(call: DatagramSocket, me: String, doors: List<ServerSocket>, mine: Int) {
         val buffer = ByteArray(200)
-        val until = System.nanoTime() + 6_000_000_000L
+        val until = System.nanoTime() + (if (calm) 30 else 6) * 1_000_000_000L
         while (mine == round && System.nanoTime() < until) {
             val packet = DatagramPacket(buffer, buffer.size)
             try {
@@ -155,13 +170,21 @@ class LanDoor(
             round++
             open.toList().also { open.clear() }
         }
+        searching = false
         listening(false)
         if (old.isNotEmpty()) thread(isDaemon = true) { old.forEach { runCatching { it.close() } } }
     }
 
     override fun avoidLast(ms: Long) {
-        last?.let { avoid[it] = System.currentTimeMillis() + ms }
+        last?.let { avoid(it, ms) }
     }
+
+    fun avoid(who: InetAddress, ms: Long) {
+        avoid[who] = System.currentTimeMillis() + ms
+    }
+
+    /** Gives everyone another chance, for example because the person wants to pair. */
+    fun forgive() = avoid.clear()
 }
 
 /** The computer's side: calls out until a phone answers, then connects to it. */

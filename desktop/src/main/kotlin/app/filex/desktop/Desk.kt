@@ -27,6 +27,7 @@ import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 data class DeskState(
     val link: LinkState = LinkState.Off,
@@ -44,6 +45,9 @@ data class DeskState(
     val look: Look = Look(),
     val folder: File = File("."),
     val staysOpen: Boolean = true,
+    val sharesClips: Boolean = false,
+    /** Null where that isn't possible. */
+    val startsWithWindows: Boolean? = null,
     val notice: String? = null,
 ) {
     val phone get() = (link as? LinkState.Ready)?.name
@@ -140,8 +144,15 @@ class Desk(
     private val main: (() -> Unit) -> Unit,
     callPort: Int = Lan.CALL_PORT,
     linkPort: Int = Lan.LINK_PORT,
+    private val clips: Clips? = null,
+    private val startup: Startup = Startup(),
 ) : Link.Events {
-    var state by mutableStateOf(DeskState(look = store.look, folder = store.folder, staysOpen = store.staysOpen))
+    var state by mutableStateOf(
+        DeskState(
+            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips,
+            startsWithWindows = if (startup.possible) startup.on else null,
+        ),
+    )
         private set
 
     /** How far the phone's pile is below the top of the phone, in dp. Changes with every frame. */
@@ -158,15 +169,40 @@ class Desk(
     private val previews = HashMap<Any, ByteArray>()
     private var batch: List<OutFile> = emptyList()
     private var tidyRound = 0
+
+    @Volatile private var running = false
+    @Volatile private var fromPhone: String? = null
     private var draggedAt = 0L
 
     fun start() {
         caller.known = listOfNotNull(store.address)
         link.start()
         state = state.copy(pairing = link.pairing)
+        if (clips != null && !running) {
+            running = true
+            thread(name = "filex-clips", isDaemon = true) { watch(clips) }
+        }
     }
 
-    fun stop() = link.stop()
+    fun stop() {
+        running = false
+        link.stop()
+    }
+
+    private fun watch(clips: Clips) {
+        var seen = clips.number()
+        while (running) {
+            Thread.sleep(400)
+            val number = clips.number()
+            if (number == seen) continue
+            seen = number
+            val s = state
+            if (!s.sharesClips || s.link !is LinkState.Ready) continue
+            val text = clips.read()?.replace("\r\n", "\n") ?: continue
+            // What just came from the phone doesn't need to go back.
+            if (text != fromPhone) main { link.clip(text) }
+        }
+    }
 
     // --- What the person does --------------------------------------------------------------
 
@@ -276,6 +312,19 @@ class Desk(
         state = state.copy(staysOpen = stays)
     }
 
+    fun setSharesClips(shares: Boolean) {
+        store.sharesClips = shares
+        state = state.copy(sharesClips = shares)
+    }
+
+    fun setStartsWithWindows(starts: Boolean) {
+        work.execute {
+            startup.set(starts)
+            val now = startup.on
+            main { state = state.copy(startsWithWindows = now) }
+        }
+    }
+
     /** Tries an address that the person typed in. Returns false when it can't be a phone at home. */
     fun tryAddress(text: String): Boolean {
         // Only plain numbers: a name would have to be looked up on the internet.
@@ -326,12 +375,22 @@ class Desk(
         peerDrag.floatValue = position
     }
 
+    override fun onPeerClip(text: String) {
+        // The person tapped something on the phone to send this, so it doesn't depend on the setting.
+        fromPhone = text.replace("\r\n", "\n")
+        work.execute { clips?.put(text) }
+        state = state.copy(notice = "Copied from ${state.phone ?: "your phone"}. Paste it anywhere.")
+        val round = ++noticeRound
+        timer.schedule({ main { if (round == noticeRound) state = state.copy(notice = null) } }, 5, TimeUnit.SECONDS)
+    }
+
     override fun onUnsent(unsent: List<OutFile>) {
         // What didn't arrive stays, so that sending again sends only that.
         val files = unsent + state.files.filter { it !in batch }
         state = state.copy(files = files, images = state.images.filterKeys { ref -> files.any { it.ref == ref } })
     }
 
+    private var noticeRound = 0
     private val pace = ArrayDeque<Pair<Long, Long>>()
     private var shownAt = 0L
 

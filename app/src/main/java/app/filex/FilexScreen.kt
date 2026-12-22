@@ -90,8 +90,11 @@ class Actions(
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
     val arm: () -> Unit = {},
-    /** The same for the computer. */
-    val armPc: () -> Unit = {},
+    /** The same for a computer, by its number. */
+    val armPc: (Int) -> Unit = {},
+    val setBackground: (Boolean) -> Unit = {},
+    val setTakesClips: (Boolean) -> Unit = {},
+    val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},
     val stopPairingPc: () -> Unit = {},
     val forgetPcs: () -> Unit = {},
@@ -283,7 +286,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
 
 private fun linkLine(s: UiState): String {
     val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) ", fast Wi-Fi" else ", Bluetooth (slow)" }
-    return listOfNotNull(phone, s.pcName).joinToString("\n").ifEmpty { "Filex" }
+    return (listOfNotNull(phone) + s.computers.map { it.name }.list()).filter(String::isNotEmpty).joinToString("\n").ifEmpty { "Filex" }
 }
 
 @Composable
@@ -369,9 +372,16 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                     Quiet("Clear", feel, act.clearFiles)
                     if (s.link is LinkState.Ready) Quiet("Skip the bump", feel, act.arm)
                 }
-                if (s.files.isNotEmpty() && s.pcName != null) Big("Send to ${s.pcName}", feel, onClick = act.armPc)
-                Big(if (s.files.isEmpty()) "Photos and videos" else "Add photos and videos", feel, main = s.files.isEmpty(), onClick = act.pickMedia)
-                Big(if (s.files.isEmpty()) "Music, documents and more" else "Add other files", feel, main = false, onClick = act.pickFiles)
+                if (s.files.isEmpty()) {
+                    Big("Photos and videos", feel, onClick = act.pickMedia)
+                    Big("Music, documents and more", feel, main = false, onClick = act.pickFiles)
+                } else {
+                    s.computers.forEach { pc -> Big("Send to ${pc.name}", feel) { act.armPc(pc.id) } }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.weight(1f)) { Big("Add photos", feel, main = false, onClick = act.pickMedia) }
+                        Box(Modifier.weight(1f)) { Big("Add files", feel, main = false, onClick = act.pickFiles) }
+                    }
+                }
             }
         }
     }

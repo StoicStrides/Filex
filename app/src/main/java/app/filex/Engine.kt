@@ -1,6 +1,8 @@
 package app.filex
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -11,24 +13,25 @@ import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import app.filex.core.BumpDetector
+import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
 import app.filex.core.LinkState
-import app.filex.core.NoWifi
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,35 +39,45 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListener {
+/** Holds the engine, which goes on when the screen is closed so that computers can stay connected. */
+class FilexApp : Application() {
+    val engine by lazy { Engine(this) }
+}
+
+/** Everything that Filex does, apart from drawing it. Runs on the main thread. */
+class Engine(private val app: Application) : SensorEventListener {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
     private val storage = Storage(app) { file -> _state.update { it.copy(received = it.received + file) } }
     private val handler = Handler(Looper.getMainLooper())
     private val radio = BleRadio(app, { s, first -> link.attach(s, first) }, { link.onProblem(it) })
     private val link: Link = Link(
-        prefs, storage, radio, WifiDirect(app), { handler.post(it) }, SystemClock::elapsedRealtime, Side(pc = false),
-        free = { !pcLink.busy },
+        prefs, storage, radio, WifiDirect(app), { handler.post(it) }, SystemClock::elapsedRealtime, Side(PHONE),
+        free = { !hub.busy },
     )
 
-    // The computer has a connection of its own, so that it never keeps the other phone out.
+    // Computers have connections of their own, so that they never keep the other phone out.
     private val pcs = Prefs(app, computers = true)
     private val calls = app.getSystemService(WifiManager::class.java).createMulticastLock("filex").apply { setReferenceCounted(false) }
     private val door = LanDoor(
-        { handler.post(it) }, listening = { on -> runCatching { if (on) calls.acquire() else calls.release() } },
-    ) { s, first -> pcLink.attach(s, first) }
-    private val pcLink: Link = Link(
-        pcs, storage.inboxFor("pc"), door, NoWifi, { handler.post(it) }, SystemClock::elapsedRealtime, Side(pc = true),
-        direct = true, pairsByItself = false, free = { !link.busy },
+        { handler.post(it) }, listening = { on -> runCatching { if (on) calls.acquire() else calls.release() } }, stays = true,
+    ) { s, first -> hub.attach(s, first) }
+    private val hub: Hub = Hub(
+        pcs, door, { handler.post(it) }, SystemClock::elapsedRealtime,
+        disk = { id -> storage.inboxFor("pc$id") },
+        free = { id -> !link.busy && hub.ready.none { it.id != id && it.link.busy } },
+        events = { id -> Side(id) },
     )
-    private val active get() = if (_state.value.viaPc) pcLink else link
-    private val busy get() = link.busy || pcLink.busy
+    private val active get() = _state.value.via.let { if (it == PHONE) link else hub[it] }
+    private val busy get() = link.busy || hub.busy
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val detector = BumpDetector(prefs.threshold)
     val haptics = Haptics(app).apply { level = prefs.look.haptics }
 
     private val _state = MutableStateFlow(
         UiState(
-            threshold = prefs.threshold, look = prefs.look, hasPc = Prefs(app, computers = true).hasPeers,
+            threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
+            background = prefs.background, takesClips = prefs.takesClips,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
     )
@@ -86,8 +99,12 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
     private var batch: List<OutFile> = emptyList()
     private var draggedAt = 0L
 
+    /** Something copied while no computer was connected, kept for a moment in case one turns up. */
+    private var clipWaiting: String? = null
+
     init {
-        TransferService.onCancel = ::cancel
+        LinkService.onCancel = ::cancel
+        storage.clearInboxes()
     }
 
     // --- Lifecycle -------------------------------------------------------------------------
@@ -100,14 +117,16 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
         if (_state.value.link == LinkState.Off) radio.renew()
         link.start()
         link.retryWifi()
-        if (pcs.hasPeers) pcLink.start()
+        if (pcs.hasPeers) hub.start()
+        hub.rest(false)
+        keepConnected()
         _state.update { it.copy(pairing = link.pairing) }
         sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             // 200 readings a second. The jolt of a bump is over in a few milliseconds.
             sensors.registerListener(this, it, 5_000)
         }
         sync?.cancel()
-        sync = viewModelScope.launch {
+        sync = scope.launch {
             while (true) {
                 delay(60_000)
                 if (!link.busy) link.session?.syncClocks()
@@ -120,21 +139,44 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
         sensors.unregisterListener(this)
         sync?.cancel()
         // Choosing photos hides the app for a moment, so keep the connection for a while. A transfer
-        // carries on for as long as it takes, with TransferService keeping the phone awake.
-        stopping = viewModelScope.launch {
+        // carries on for as long as it takes, with LinkService keeping the phone awake.
+        stopping = scope.launch {
             do delay(60_000) while (busy)
             link.stop()
             stopPairingPc()
-            pcLink.stop()
+            if (prefs.background) hub.rest(true) else hub.stop()
         }
     }
 
-    override fun onCleared() {
-        sensors.unregisterListener(this)
-        link.stop()
-        pcLink.stop()
-        TransferService.note.value = null
-        TransferService.onCancel = {}
+    /** Called when Android starts Filex by itself, after a restart or an update. */
+    fun onWokenUp() {
+        if (visible || !prefs.background || !pcs.hasPeers) return
+        hub.start()
+        hub.rest(true)
+        keepConnected()
+    }
+
+    /** Has the service stay for as long as computers should be able to reach this phone. */
+    private fun keepConnected() {
+        val names = _state.value.computers.map { it.name }
+        val before = LinkService.standby.value
+        LinkService.standby.value = if (!prefs.background || !pcs.hasPeers) null else {
+            LinkService.Standby(if (names.isEmpty()) "Ready for your computer" else "Connected to ${names.list()}", names.isNotEmpty())
+        }
+        if (before == null && LinkService.standby.value != null) LinkService.start(app)
+    }
+
+    fun setBackground(on: Boolean) {
+        prefs.background = on
+        _state.update { it.copy(background = on) }
+        keepConnected()
+    }
+
+    /** The screen is gone for good, and with it Android's permission to read the files that were chosen. */
+    fun onClosed() {
+        if (busy) return
+        clearFiles()
+        finish()
     }
 
     // --- Bumps -----------------------------------------------------------------------------
@@ -149,13 +191,13 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
 
     private fun onBump() {
         if (busy) return
-        if (_state.value.armed && _state.value.viaPc) pcLink.stage(null)
+        if (_state.value.armed && _state.value.via != PHONE) active?.stage(null)
         haptics.bump()
         tidy?.cancel()
         _state.update { s ->
             s.tidied().let { it.copy(
                 bumps = it.bumps + 1, progress = null, received = emptyList(), notice = null, pairingPc = false,
-                viaPc = false, waitingForFiles = it.files.isEmpty() && it.peer == null,
+                via = PHONE, waitingForFiles = it.files.isEmpty() && it.peer == null,
             ) }
         }
         if (_state.value.files.isNotEmpty()) show() else later(120_000) { it.copy(waitingForFiles = false) }
@@ -165,7 +207,7 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
 
     fun add(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        scope.launch {
             _state.update { it.tidied().copy(adding = true) }
             val files = withContext(Dispatchers.IO) { uris.distinct().map(storage::describe) }
             val missing = files.count { it == null }
@@ -179,8 +221,8 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
             loadImages()
             val now = _state.value
             if (now.files.isEmpty() || now.armed) return@launch
-            // With only the computer around, there's nothing to bump, so go straight on.
-            if (now.waitingForFiles) arm() else if (now.phoneName == null && now.pcName != null) armPc()
+            // With only one computer around, there's nothing to bump or choose, so go straight on.
+            if (now.waitingForFiles) arm() else if (now.phoneName == null) now.computers.singleOrNull()?.let { arm(it.id) }
         }
     }
 
@@ -198,12 +240,12 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
     }
 
     /** Whether whoever the files are going to is on a fast connection. */
-    private val fast get() = _state.value.let { (if (it.viaPc) it.pc else it.link) as? LinkState.Ready }?.fast == true
+    private val fast get() = _state.value.let { it.via != PHONE || (it.link as? LinkState.Ready)?.fast == true }
 
     private fun sendPreview(index: Int) {
         val f = _state.value.files.getOrNull(index) ?: return
         // Over Bluetooth, more pictures would hold up the files.
-        if (index < if (fast) Link.MAX_ITEMS else 2) previews[f.ref]?.let { active.preview(index, it) }
+        if (index < if (fast) Link.MAX_ITEMS else 2) previews[f.ref]?.let { active?.preview(index, it) }
     }
 
     fun clearFiles() {
@@ -211,23 +253,24 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
         disarm()
         previews.clear()
         _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null) }
-        viewModelScope.launch(Dispatchers.IO) { storage.clearOutbox() }
+        scope.launch(Dispatchers.IO) { storage.clearOutbox() }
     }
 
     /** Gets the files ready to swipe, with the glow but without a bump. */
-    fun arm() = arm(pc = false)
-    fun armPc() = arm(pc = true)
+    fun arm() = arm(PHONE)
 
-    private fun arm(pc: Boolean) {
-        if (busy || (if (pc) _state.value.pc else _state.value.link) !is LinkState.Ready) return
+    /** The same for [to], which is a computer's number or [PHONE]. */
+    fun arm(to: Int) {
+        val s = _state.value
+        if (busy || if (to == PHONE) s.phoneName == null else s.computers.none { it.id == to }) return
         haptics.launch()
-        _state.update { it.copy(bumps = it.bumps + 1, viaPc = pc) }
+        _state.update { it.copy(bumps = it.bumps + 1, via = to) }
         show()
     }
 
     private fun show() {
         val s = _state.value
-        active.stage(
+        active?.stage(
             Stage(
                 s.files.size, s.files.sumOf { it.size.coerceAtLeast(0) },
                 s.files.take(Link.MAX_ITEMS).map { Stage.Item(it.name, it.mime) }, s.look.colors.map { it.toArgb() },
@@ -236,7 +279,7 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
         repeat(Link.MAX_ITEMS, ::sendPreview)
         _state.update { it.copy(armed = true, waitingForFiles = false, progress = null) }
         tidy?.cancel()
-        tidy = viewModelScope.launch {
+        tidy = scope.launch {
             delay(120_000)
             disarm()
         }
@@ -245,7 +288,7 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
     fun disarm() {
         if (!_state.value.armed) return
         tidy?.cancel()
-        active.stage(null)
+        active?.stage(null)
         _state.update { it.copy(armed = false) }
     }
 
@@ -255,21 +298,21 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
         // The last position matters most: the pile has to be all the way across.
         if (now - draggedAt < gap && position > -150f) return
         draggedAt = now
-        active.drag(position)
+        active?.drag(position)
     }
 
     fun send() {
         val files = _state.value.files
         tidy?.cancel()
         batch = files
-        val going = active.session?.send(files) == true
-        if (!going) active.stage(null)
+        val going = active?.session?.send(files) == true
+        if (!going) active?.stage(null)
         _state.update { it.copy(armed = false, notice = if (going) null else "The connection dropped. Try again in a moment.") }
     }
 
     fun cancel() {
         link.session?.cancel()
-        pcLink.session?.cancel()
+        hub.cancel()
     }
 
     /** Puts away what the last transfer left on the screen. */
@@ -282,25 +325,60 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
         copy(progress = null, received = emptyList(), peer = null, peerImages = emptyMap(), notice = null)
     }
 
-    fun answerCode(same: Boolean) = (if (_state.value.pc is LinkState.Code) pcLink else link).answerCode(same)
+    fun answerCode(same: Boolean) {
+        val asking = _state.value.pcs.firstOrNull { it.link is LinkState.Code }
+        (if (asking != null) hub[asking.id] else link)?.answerCode(same)
+    }
 
     fun pairPc() {
-        pcLink.pairNew()
+        hub.pair(true)
         _state.update { it.tidied().copy(pairingPc = true, address = Lan.addresses().firstOrNull()?.address?.hostAddress) }
     }
 
     fun stopPairingPc() {
         if (!_state.value.pairingPc) return
         _state.update { it.copy(pairingPc = false) }
-        pcLink.stop()
-        if (pcs.hasPeers) pcLink.start()
+        hub.pair(false)
+        if (!pcs.hasPeers) hub.stop()
     }
 
     fun forgetPcs() {
         pcs.forgetAll()
-        pcLink.stop()
-        _state.update { it.copy(hasPc = false, pairingPc = false) }
+        hub.stop()
+        _state.update { it.copy(hasPc = false, pairingPc = false, pcs = emptyList()) }
+        keepConnected()
     }
+
+    // --- What gets copied ------------------------------------------------------------------
+
+    /** Puts [text] on the clipboard of every computer. Needs a tap: Android lets no app do it alone. */
+    fun sendClip(text: String) {
+        if (text.isBlank()) return say("There's no text to send")
+        if (text.length > 300_000) return say("That's too long to send as text")
+        val names = hub.clip(text)
+        if (names.isNotEmpty()) return say("Copied to ${names.list()}")
+        if (!pcs.hasPeers) return say("Pair a computer in Filex first")
+        // Filex may have been closed, so give the computers a moment to find it.
+        clipWaiting = text
+        hub.start()
+        if (!visible) hub.rest(false)
+        scope.launch {
+            delay(9_000)
+            if (clipWaiting == text) {
+                clipWaiting = null
+                say("No computer is connected right now")
+            }
+            delay(3_000)
+            if (!visible && !busy) if (prefs.background) hub.rest(true) else hub.stop()
+        }
+    }
+
+    fun setTakesClips(takes: Boolean) {
+        prefs.takesClips = takes
+        _state.update { it.copy(takesClips = takes) }
+    }
+
+    private fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
 
     fun pairNew() {
         radio.renew()
@@ -329,7 +407,7 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
 
     private fun later(ms: Long, change: (UiState) -> UiState) {
         tidy?.cancel()
-        tidy = viewModelScope.launch {
+        tidy = scope.launch {
             delay(ms)
             _state.update(change)
         }
@@ -338,8 +416,9 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
     // --- News from the connections --------------------------------------------------------
 
     /** What each connection has to say, with which one it is. */
-    private inner class Side(private val pc: Boolean) : Link.Events {
-        private val mine get() = _state.value.viaPc == pc
+    private inner class Side(private val id: Int) : Link.Events {
+        private val pc = id != PHONE
+        private val mine get() = _state.value.via == id
 
         override fun onLink(state: LinkState) {
             val gone = mine && _state.value.armed && state !is LinkState.Ready
@@ -347,16 +426,33 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
             _state.update {
                 val s = if (gone) it.copy(armed = false) else it
                 if (pc) {
-                    val paired = state is LinkState.Ready
-                    s.copy(pc = state, hasPc = pcs.hasPeers, pairingPc = s.pairingPc && !paired)
+                    val others = s.pcs.filter { p -> p.id != id }
+                    val there = state is LinkState.Ready || state is LinkState.Code || state is LinkState.Outdated
+                    s.copy(
+                        pcs = if (there) (others + Computer(id, state)).sortedBy(Computer::name) else others,
+                        hasPc = pcs.hasPeers, pairingPc = s.pairingPc && hub.pairing,
+                    )
                 } else {
                     s.copy(link = state, pairing = link.pairing)
                 }
             }
+            if (!pc) return
+            keepConnected()
+            // Its connection is still settling in, so let that finish first.
+            if (state is LinkState.Ready) handler.post {
+                val text = clipWaiting ?: return@post
+                clipWaiting = null
+                sendClip(text)
+            }
+        }
+
+        override fun onPeerClip(text: String) {
+            if (!pc || !prefs.takesClips) return
+            app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("From your computer", text))
         }
 
         override fun onBump() {
-            if (!pc) this@FilexViewModel.onBump()
+            if (!pc) this@Engine.onBump()
         }
 
         override fun onPeerStage(stage: Stage?) {
@@ -366,7 +462,7 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
                 peerDrag.floatValue = FAR
                 _state.update {
                     it.copy(
-                        viaPc = pc, peer = stage, peerImages = emptyMap(), waitingForFiles = false,
+                        via = id, peer = stage, peerImages = emptyMap(), waitingForFiles = false,
                         progress = it.progress?.takeIf { p -> !p.finished },
                     )
                 }
@@ -384,21 +480,21 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
             if (mine) peerDrag.floatValue = position
         }
 
-        override fun onUnsent(unsent: List<OutFile>) = this@FilexViewModel.onUnsent(unsent)
+        override fun onUnsent(unsent: List<OutFile>) = this@Engine.onUnsent(unsent)
 
         override fun onProgress(progress: Progress) {
             if (!mine) {
                 // The end of something that has already left the screen.
                 if (progress.finished) return
-                _state.update { it.copy(viaPc = pc, peer = null, peerImages = emptyMap()) }
+                _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }
             }
-            this@FilexViewModel.onProgress(progress)
+            this@Engine.onProgress(progress)
         }
     }
 
     private fun showPreview(index: Int, image: ByteArray) {
         if (_state.value.peer == null || index !in 0 until Link.MAX_ITEMS) return
-        viewModelScope.launch {
+        scope.launch {
             val picture: ImageBitmap = withContext(Dispatchers.Default) {
                 val shape = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(image, 0, image.size, shape)
@@ -451,26 +547,29 @@ class FilexViewModel(app: Application) : AndroidViewModel(app), SensorEventListe
     }
 
     private fun ended(p: Progress) {
-        TransferService.note.value = null
+        LinkService.note.value = null
         val good = p.outcome == Outcome.DONE && p.failedFiles == 0
         if (good) haptics.done() else haptics.trouble()
-        if (!visible) _state.value.words().let { (title, detail) -> TransferService.tell(getApplication(), title, detail) }
+        if (!visible) _state.value.words().let { (title, detail) -> LinkService.tell(app, title, detail) }
         // "Sent" has nothing left to do, so it goes by itself.
         if (good && p.sending) later(6_000) { it.tidied() }
     }
 
     private fun showOutside(p: Progress) {
         val s = _state.value
-        val other = if (s.viaPc) s.pcName ?: "your computer" else s.phoneName ?: "the other phone"
+        val other = s.other
         val title = if (p.sending) "Sending ${files(p.count)} to $other" else "Getting ${files(p.count)} from $other"
-        val note = TransferService.Note(title, s.words().second.substringBefore('\n'), (p.share * 100).toInt())
-        val start = TransferService.note.value == null
-        TransferService.note.value = note
-        if (start) TransferService.start(getApplication())
+        val note = LinkService.Note(title, s.words().second.substringBefore('\n'), (p.share * 100).toInt())
+        val start = LinkService.note.value == null
+        LinkService.note.value = note
+        if (start) LinkService.start(app)
     }
 
-    private companion object {
+    companion object {
+        /** The other phone, among the numbers that computers have. */
+        const val PHONE = 0
+
         /** Well below the top edge of the other screen, which is out of sight on this one. */
-        const val FAR = 1000f
+        private const val FAR = 1000f
     }
 }

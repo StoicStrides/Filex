@@ -99,6 +99,8 @@ class Link(
         fun onPeerPreview(index: Int, image: ByteArray)
         /** How far the middle of their files is below the top of their screen, in dp. */
         fun onPeerDrag(position: Float)
+        /** Something that was copied on the other device. */
+        fun onPeerClip(text: String) = Unit
     }
 
     private var conn: Conn? = null
@@ -107,6 +109,12 @@ class Link(
     var pairing = false
         private set
     val session get() = conn?.session
+
+    /** Who is connected, once they've said so. */
+    val peerId get() = conn?.peerId
+
+    /** On a [direct] connection: whether this phone is out of sight and should be left to sleep. */
+    private var resting = false
     val busy get() = session?.busy == true
 
     fun start() {
@@ -125,6 +133,30 @@ class Link(
         conn?.let(::drop)
         radio.rest()
         events.onLink(LinkState.Off)
+    }
+
+    /** Lets the next connection be someone new, without disturbing anything. */
+    fun allowPairing(allow: Boolean) {
+        pairing = allow
+    }
+
+    /** Ends this connection, and goes back to waiting for one. */
+    fun disconnect() {
+        conn?.let(::drop)
+    }
+
+    fun rest(on: Boolean) {
+        resting = on
+        conn?.settle()
+    }
+
+    /** Hands over something that was copied. False when nobody is connected, or it's far too long. */
+    fun clip(text: String): Boolean {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return false
+        val bytes = text.toByteArray()
+        if (bytes.isEmpty() || bytes.size > MAX_CLIP) return false
+        c.control.post(CLIP, bytes)
+        return true
     }
 
     /** Lets a phone that isn't paired yet connect. */
@@ -213,7 +245,7 @@ class Link(
     private inner class Conn(streams: Streams, private val keys: Keys, private val first: Boolean) :
         Pipe.Handler, Session.Listener, Transport {
 
-        private val bluetooth = Pipe(streams, keys, if (direct) WIFI_CHUNK else BLUETOOTH_CHUNK, this, quietMs)
+        private val bluetooth = Pipe(streams, keys, if (direct) WIFI_CHUNK else BLUETOOTH_CHUNK, this, quietMs, answers = direct && !first)
         private var bluetoothUp = true
         private var fast: Pipe? = null
         private var fastUp = false
@@ -223,7 +255,8 @@ class Link(
             private set
         var session: Session? = null
             private set
-        private var peerId: String? = null
+        var peerId: String? = null
+            private set
         private var name = "Other phone"
 
         @Volatile private var trusted = false
@@ -256,6 +289,13 @@ class Link(
             bluetooth.start()
             bluetooth.post(INTRO, peers.myId.toByteArray())
             later(10_000) { if (session == null) drop(this, avoidMs = 15_000) }
+        }
+
+        /** Tells the computer how lightly to tread, and expects to hear from it just as often. */
+        fun settle() {
+            if (!direct || first || !trusted) return
+            bluetooth.post(RESTING, byteArrayOf(if (resting) 1 else 0))
+            if (resting) bluetooth.pace(REST_BEAT_MS, REST_QUIET_MS * 3 / 2) else bluetooth.pace(quietMs / 5, quietMs * 3 / 2)
         }
 
         fun end() {
@@ -365,6 +405,10 @@ class Link(
                     DRAG -> if (data.size == 4) {
                         ByteBuffer.wrap(data).float.takeIf { it.isFinite() }?.let { events.onPeerDrag(it.coerceIn(-3000f, 3000f)) }
                     }
+                    CLIP -> events.onPeerClip(String(data))
+                    RESTING -> if (direct && first && data.size == 1) {
+                        if (data[0].toInt() == 1) bluetooth.pace(REST_BEAT_MS, REST_QUIET_MS) else bluetooth.pace(quietMs / 5, quietMs)
+                    }
                     WIFI_INVITE -> if (!direct) onInvite(data)
                     WIFI_FAILED -> {
                         // The other phone can be a step ahead, so catch up with it.
@@ -397,6 +441,7 @@ class Link(
                     outdated = false
                     control.post(NAME, peers.myName.toByteArray())
                     showReady()
+                    settle()
                     // The session is still settling in, so don't get ahead of it.
                     main { if (!direct && conn === this && attempt < 0) startWifi(0) }
                 }
@@ -603,6 +648,13 @@ class Link(
         private const val STAGE = 9
         private const val PREVIEW = 10
         private const val DRAG = 11
+        private const val CLIP = 12
+        private const val RESTING = 13
+        private const val MAX_CLIP = 900_000
+
+        /** Once a minute is enough to notice that a phone has gone, and lets it sleep in between. */
+        private const val REST_BEAT_MS = 60_000L
+        private const val REST_QUIET_MS = 150_000L
         private const val INTRO = 1
         private const val SESSION = 2
         private const val NAME = 3

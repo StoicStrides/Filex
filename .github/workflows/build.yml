@@ -142,6 +142,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.3.$GITHUB_RUN_NUMBER" built/Filex-apk/Filex.apk built/Filex-Windows/Filex-Setup.msi \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Filex 0.3.$GITHUB_RUN_NUMBER" \
+          gh release create "v0.4.$GITHUB_RUN_NUMBER" built/Filex-apk/Filex.apk built/Filex-Windows/Filex-Setup.msi \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Filex 0.4.$GITHUB_RUN_NUMBER" \
             --notes "Filex.apk is for phones, and Filex-Setup.msi is for Windows."

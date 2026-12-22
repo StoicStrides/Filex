@@ -16,6 +16,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
@@ -116,7 +117,12 @@ class Pipe(
     /** How much of a file goes in one frame. */
     val chunk: Int,
     private val handler: Handler,
-    private val quietMs: Long = 20_000,
+    quietMs: Long = 20_000,
+    /**
+     * Only answers heartbeats instead of sending its own. A sleeping phone can do that, because the
+     * question wakes it up, but it can't be relied on to wake up by itself.
+     */
+    private val answers: Boolean = false,
 ) {
     /** Called on the pipe's own thread. */
     interface Handler {
@@ -140,20 +146,35 @@ class Pipe(
     private var sentFrames = 0L
 
     @Volatile private var heardAt = System.nanoTime()
+    @Volatile private var beatMs = quietMs / 5
+    @Volatile private var quietMs = quietMs
+    private val rhythm = AtomicInteger()
 
     fun start() {
         thread(name = "filex-read", isDaemon = true, block = ::read)
-        beat()
+        beat(rhythm.get())
     }
 
-    private fun beat() {
-        if (closed.get()) return
+    /** Changes how often the two ends check on each other, and how long a silence may last. */
+    fun pace(beatMs: Long, quietMs: Long) {
+        this.beatMs = beatMs
+        this.quietMs = quietMs
+        heardAt = System.nanoTime()
+        beat(rhythm.incrementAndGet())
+    }
+
+    private fun beat(mine: Int) {
+        if (closed.get() || mine != rhythm.get()) return
         if (System.nanoTime() - heardAt > quietMs * 1_000_000) {
             thread(isDaemon = true) { close() }
             return
         }
+        if (!answers) sendBeat()
+        timer.schedule({ beat(mine) }, beatMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun sendBeat() {
         if (beatWaiting.compareAndSet(false, true)) post(BEAT, ByteArray(0)) { beatWaiting.set(false) }
-        timer.schedule(::beat, quietMs / 5, TimeUnit.MILLISECONDS)
     }
 
     /** Queues a small message, and returns straight away. Messages keep their order. */
@@ -209,7 +230,11 @@ class Pipe(
                 heardAt = System.nanoTime()
                 if (frames == 1L) handler.onUp(this)
                 val type = plain[0].toInt()
-                if (type != BEAT) handler.onFrame(this, type, ByteBuffer.wrap(plain, 1, n - 1).slice())
+                if (type == BEAT) {
+                    if (answers) sendBeat()
+                    continue
+                }
+                handler.onFrame(this, type, ByteBuffer.wrap(plain, 1, n - 1).slice())
             }
         } catch (_: Exception) {
             // Whatever went wrong, this connection can't be trusted to continue.

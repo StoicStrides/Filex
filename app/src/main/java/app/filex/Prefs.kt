@@ -56,6 +56,16 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getBoolean("askedToNotify", false)
         set(v) = p.edit { putBoolean("askedToNotify", v) }
 
+    /** Whether computers can reach this phone while Filex is closed. Off until the person wants it. */
+    var background: Boolean
+        get() = p.getBoolean("background", false)
+        set(v) = p.edit { putBoolean("background", v) }
+
+    /** Whether to take over what's copied on a computer. The computer only sends it if that's on there too. */
+    var takesClips: Boolean
+        get() = p.getBoolean("takesClips", true)
+        set(v) = p.edit { putBoolean("takesClips", v) }
+
     private val peer get() = if (computers) "computer:" else "peer:"
     private val names get() = if (computers) "computerName:" else "name:"
 }

@@ -70,6 +70,11 @@ class Store(private val home: File) : Peers {
         get() = text("staysOpen") != "false"
         set(v) = save { setProperty("staysOpen", v.toString()) }
 
+    /** Whether what's copied here goes to the phone. Off until the person wants it. */
+    var sharesClips: Boolean
+        get() = text("sharesClips") == "true"
+        set(v) = save { setProperty("sharesClips", v.toString()) }
+
     var saidItStays: Boolean
         get() = text("saidItStays") == "true"
         set(v) = save { setProperty("saidItStays", v.toString()) }

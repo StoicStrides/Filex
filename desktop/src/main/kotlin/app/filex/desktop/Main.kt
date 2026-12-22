@@ -67,19 +67,21 @@ fun main(args: Array<String>) {
     }
     show.delete()
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
-    val desk = Desk(Store(home), home, { SwingUtilities.invokeLater(it) })
+    val clips = if (onWindows) runCatching { WindowsClips() }.getOrNull() else null
+    val desk = Desk(Store(home), home, { SwingUtilities.invokeLater(it) }, clips = clips)
     SwingUtilities.invokeLater(desk::start)
-    run(desk, show)
+    // Started along with Windows, it waits by the clock instead of opening a window.
+    run(desk, show, quiet = "--quiet" in args)
     // Keeps hold of the lock for as long as the window lives.
     lock.release()
     exitProcess(0)
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
-private fun run(desk: Desk, show: File) = application {
+private fun run(desk: Desk, show: File, quiet: Boolean) = application {
     val icon = remember { BitmapPainter(picture("filex.png").toComposeImageBitmap()) }
     val tray = rememberTrayState()
-    var visible by remember { mutableStateOf(true) }
+    var visible by remember { mutableStateOf(!quiet) }
     var wanted by remember { mutableStateOf(0) }
     val room = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
     val place = rememberWindowState(
@@ -158,6 +160,7 @@ private fun run(desk: Desk, show: File) = application {
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = desk::pairNew, forgetAll = desk::forgetAll,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
+                setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder)?.let(desk::setFolder) },
                 open = { f -> runCatching { Desktop.getDesktop().open(f) } },
                 showFolder = { showInFolder(desk.state.received.lastOrNull() ?: desk.state.folder) },
@@ -206,6 +209,7 @@ fun check(): Int = runCatching {
     other.join()
     check(mine == code && mine.length == 6)
     check(picture("filex.png").width == 256)
+    if (onWindows) check(WindowsClips().number() >= 0)
     // On the same thread as in real life: drawing from another one can lock up.
     SwingUtilities.invokeAndWait(::checkDrawing)
     0

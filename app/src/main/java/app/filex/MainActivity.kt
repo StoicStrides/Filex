@@ -1,6 +1,7 @@
 package app.filex
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -11,7 +12,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.service.quicksettings.TileService
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,7 +22,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +29,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
-    private val vm: FilexViewModel by viewModels()
+    private val vm get() = (application as FilexApp).engine
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         if (NEEDED.all { r[it] ?: (checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED) }) {
@@ -66,8 +68,8 @@ class MainActivity : ComponentActivity() {
                     pickMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
                     clearFiles = vm::clearFiles,
-                    arm = vm::arm,
-                    armPc = vm::armPc,
+                    arm = { vm.arm() },
+                    armPc = { vm.arm(it) },
                     pairPc = vm::pairPc,
                     stopPairingPc = vm::stopPairingPc,
                     forgetPcs = vm::forgetPcs,
@@ -81,7 +83,10 @@ class MainActivity : ComponentActivity() {
                     forgetAll = vm::forgetAll,
                     setThreshold = vm::setThreshold,
                     setLook = vm::setLook,
-                    addTile = ::addTile,
+                    setBackground = ::setBackground,
+                    setTakesClips = vm::setTakesClips,
+                    addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },
+                    addClipTile = { addTile(ClipTile::class.java, "Send clipboard", R.drawable.ic_clip) },
                     open = ::open,
                     feel = vm.haptics,
                 ),
@@ -112,6 +117,11 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) vm.onHidden()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) vm.onClosed()
+    }
+
     /** Files sent here from another app's share button. */
     private fun takeShared(intent: Intent) {
         val uris = when (intent.action) {
@@ -121,14 +131,34 @@ class MainActivity : ComponentActivity() {
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> return
         }
-        if (uris.isEmpty()) vm.notice("Filex can send files, but not text or links yet") else vm.add(uris)
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        when {
+            uris.isNotEmpty() -> vm.add(uris)
+            !text.isNullOrBlank() && vm.state.value.hasPc -> vm.sendClip(text)
+            else -> vm.notice("Text and links can only go to a computer. You can pair one in Settings.")
+        }
     }
 
-    private fun addTile() {
+    private fun setBackground(on: Boolean) {
+        vm.setBackground(on)
+        if (!on) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        // Otherwise the phone would shut Filex down soon after the screen goes off.
+        val power = getSystemService(PowerManager::class.java)
+        if (!power.isIgnoringBatteryOptimizations(packageName)) {
+            @SuppressLint("BatteryLife") // Its whole purpose is to stay reachable, and the person just asked for that.
+            val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null))
+            runCatching { startActivity(ask) }
+        }
+    }
+
+    private fun addTile(tile: Class<out TileService>, name: String, icon: Int) {
         getSystemService(StatusBarManager::class.java).requestAddTileService(
-            ComponentName(this, FilexTile::class.java), "Filex", Icon.createWithResource(this, R.drawable.ic_filex), mainExecutor,
+            ComponentName(this, tile), name, Icon.createWithResource(this, icon), mainExecutor,
         ) { result ->
-            if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) vm.notice("Filex is already in Quick Settings")
+            if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) vm.notice("$name is already in Quick Settings")
         }
     }
 
