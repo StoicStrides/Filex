@@ -58,20 +58,24 @@ class Place(private val docs: Docs, private val root: String) {
     private val folders = HashMap<String, String>()
     private val names = HashMap<String, HashSet<String>>()
 
+    /** Why something couldn't be saved here. */
+    var problem: Throwable? = null
+        private set
+
     /** Saves a file in [dir] inside this folder, never over another one. Null when that didn't work. */
     @Synchronized
     fun put(name: String, dir: String, size: Long, open: () -> InputStream): Doc? = runCatching {
         val folder = folder(dir) ?: return null
         val taken = names(folder)
         val doc = docs.create(folder, free(name, taken), ANY) ?: return null
-        val written = runCatching { open().use { docs.write(doc, it) } }.getOrNull()
+        val written = runCatching { open().use { docs.write(doc, it) } }.onFailure { problem = it }.getOrNull()
         if (written == null || size >= 0 && written != size) {
             runCatching { docs.delete(doc) }
             return null
         }
         taken += doc.name.lowercase()
         doc
-    }.getOrNull()
+    }.onFailure { problem = it }.getOrNull()
 
     /** Finds the way to [dir], and makes the folders that aren't there yet. An album that is there gets the rest. */
     private fun folder(dir: String): String? {

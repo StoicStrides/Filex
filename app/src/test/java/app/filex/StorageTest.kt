@@ -20,6 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 
 /** Stands in for the part of Android that lets apps into a folder that the person picked. */
@@ -91,6 +92,21 @@ class StorageTest {
         assertEquals(21L, files[0].size)
     }
 
+    /** What Android had to say, for when something here fails. */
+    private fun log() = ShadowLog.getLogs().filter { it.type >= android.util.Log.WARN }.takeLast(5)
+        .joinToString("\n") { "${it.tag}: ${it.msg} ${it.throwable?.stackTraceToString().orEmpty().take(900)}" }
+
+    @Test fun `folders and files can be made in a picked folder`() {
+        File(FakeStorage.home, "Music").mkdirs()
+        val docs = TreeDocs(app.contentResolver, tree("Music"))
+        val folder = docs.create(docs.root, "Live", Document.MIME_TYPE_DIR) ?: throw AssertionError("no folder. ${log()}")
+        val song = docs.create(folder.id, "1.flac", "application/octet-stream") ?: throw AssertionError("no file. ${log()}")
+        assertEquals(4L, docs.write(song, "song".byteInputStream()))
+        assertEquals("song", File(FakeStorage.home, "Music/Live/1.flac").readText())
+        docs.delete(song)
+        assertEquals(emptyList<String>(), all("Music"))
+    }
+
     @Test fun `an album goes to the chosen music folder, cover and all, and can be moved on`() {
         file("Music/Albums/Other/a.flac")
         File(FakeStorage.home, "SD").mkdirs()
@@ -99,7 +115,7 @@ class StorageTest {
             val f = tmp.newFile().apply { writeText(name) }
             assertTrue(storage.save(f, Msg.Meta(1, name, mime, f.length(), "Holocene", true)))
         }
-        assertEquals(listOf("Holocene/1.flac", "Holocene/cover.jpg", "Other/a.flac"), all("Music/Albums"))
+        assertEquals(log(), listOf("Holocene/1.flac", "Holocene/cover.jpg", "Other/a.flac"), all("Music/Albums"))
         assertEquals(setOf("Music/Albums"), received.map { it.where }.toSet())
 
         val steps = ArrayList<Int>()

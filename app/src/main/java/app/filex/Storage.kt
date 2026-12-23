@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
 import android.util.Size
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
@@ -139,7 +140,10 @@ class Storage(
 
     private fun put(tree: Uri, name: String, mime: String, dir: String, kind: Kind, size: Long, open: () -> InputStream): Received? =
         runCatching {
-            place(tree).put(name, dir, size, open)?.let { Received(TreeDocs(resolver, tree).uri(it.id), it.name, mime, dir, TreeDocs.label(tree), kind) }
+            val place = place(tree)
+            val saved = place.put(name, dir, size, open)
+            if (saved == null) Log.w("Filex", "Can't save in the chosen folder", place.problem)
+            saved?.let { Received(TreeDocs(resolver, tree).uri(it.id), it.name, mime, dir, TreeDocs.label(tree), kind) }
         }.getOrNull()
 
     /**
