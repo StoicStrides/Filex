@@ -10,6 +10,7 @@ import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Size
@@ -23,9 +24,15 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /** Reads the files being sent and stores the ones that arrive. Call these off the main thread. */
-class Storage(private val context: Context, private val onReceived: (Received) -> Unit) : Disk {
+class Storage(
+    private val context: Context,
+    /** The folder that the person picked for something, if they did. */
+    private val chosen: (Kind) -> Uri?,
+    private val onReceived: (Received) -> Unit,
+) : Disk {
     private val resolver get() = context.contentResolver
     private val outbox get() = File(context.cacheDir, "outbox")
     override val room get() = context.cacheDir.usableSpace
@@ -104,26 +111,61 @@ class Storage(private val context: Context, private val onReceived: (Received) -
         outbox.deleteRecursively()
     }
 
-    /** Copies an arrived file to the gallery or Downloads. */
+    // --- Folders to send -------------------------------------------------------------------
+
+    /** Everything in a folder that the person picked. */
+    fun readFolder(tree: Uri): List<OutFile> = runCatching {
+        val docs = TreeDocs(resolver, tree)
+        docs.files(docs.root, docs.name().orEmpty().ifBlank { "Folder" }, MOST + 1).mapNotNull { (d, dir) ->
+            if (d.size >= 0) OutFile(docs.uri(d.id), d.name, d.mime, d.size, dir) else describe(docs.uri(d.id))?.copy(dir = dir)
+        }
+    }.getOrDefault(emptyList())
+
+    // --- Saving ----------------------------------------------------------------------------
+
+    private val known = ConcurrentHashMap<Uri, Place>()
+    private fun place(tree: Uri) = known.computeIfAbsent(tree) { TreeDocs(resolver, it).let { docs -> Place(docs, docs.root) } }
+
+    /** Has a fresh look at the folders that were picked, as other apps can change them. */
+    fun lookAgain() = known.clear()
+
+    /** Moves an arrived file to the folder chosen for its kind, or else to the usual one. */
     override fun save(file: File, meta: Msg.Meta): Boolean {
-        val top = meta.mime.substringBefore('/')
-        val result = when (top) {
-            "image" -> store(file, meta, MediaStore.Images.Media.getContentUri(VOLUME), Environment.DIRECTORY_PICTURES)
-            "video" -> store(file, meta, MediaStore.Video.Media.getContentUri(VOLUME), Environment.DIRECTORY_MOVIES)
-            "audio" -> store(file, meta, MediaStore.Audio.Media.getContentUri(VOLUME), Environment.DIRECTORY_MUSIC)
-            else -> null
-        } ?: store(file, meta, MediaStore.Downloads.getContentUri(VOLUME), Environment.DIRECTORY_DOWNLOADS)
+        val kind = Kind.of(meta)
+        val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, file::inputStream) } ?: usual(file, meta, kind)
         result?.let(onReceived)
         return result != null
     }
 
-    private fun store(source: File, meta: Msg.Meta, collection: Uri, folder: String): Received? {
+    private fun put(tree: Uri, name: String, mime: String, dir: String, kind: Kind, size: Long, open: () -> InputStream): Received? =
+        runCatching {
+            place(tree).put(name, dir, size, open)?.let { Received(TreeDocs(resolver, tree).uri(it.id), it.name, mime, dir, TreeDocs.label(tree), kind) }
+        }.getOrNull()
+
+    /**
+     * Android sorts what apps save by type, so an album's cover can't be with its songs in Music. It
+     * goes in Downloads, in a folder with the same name. A folder that isn't music stays in one piece.
+     */
+    private fun usual(file: File, meta: Msg.Meta, kind: Kind): Received? {
+        val type = meta.mime.substringBefore('/')
+        val sorted = when {
+            type == "audio" && (meta.dir.isEmpty() || meta.album) ->
+                store(file, meta, kind, MediaStore.Audio.Media.getContentUri(VOLUME), Environment.DIRECTORY_MUSIC)
+            meta.dir.isNotEmpty() -> null
+            type == "image" -> store(file, meta, kind, MediaStore.Images.Media.getContentUri(VOLUME), Environment.DIRECTORY_PICTURES)
+            type == "video" -> store(file, meta, kind, MediaStore.Video.Media.getContentUri(VOLUME), Environment.DIRECTORY_MOVIES)
+            else -> null
+        }
+        return sorted ?: store(file, meta, kind, MediaStore.Downloads.getContentUri(VOLUME), Environment.DIRECTORY_DOWNLOADS)
+    }
+
+    private fun store(source: File, meta: Msg.Meta, kind: Kind, collection: Uri, folder: String): Received? {
         var target: Uri? = null
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, Protocol.safeName(meta.name))
                 put(MediaStore.MediaColumns.MIME_TYPE, meta.mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/Filex")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, listOf(folder, "Filex", meta.dir).filter(String::isNotEmpty).joinToString("/"))
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = resolver.insert(collection, values) ?: throw IOException("no entry")
@@ -133,15 +175,47 @@ class Storage(private val context: Context, private val onReceived: (Received) -
             }
             if (meta.size >= 0 && copied != meta.size) throw IOException("size differs")
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            Received(uri, meta.name, meta.mime)
+            Received(uri, meta.name, meta.mime, meta.dir, "$folder/Filex", kind)
         } catch (e: Exception) {
             target?.let { runCatching { resolver.delete(it, null, null) } }
             null
         }
     }
 
-    private companion object {
-        const val SIDE = 640
-        const val VOLUME = MediaStore.VOLUME_EXTERNAL_PRIMARY
+    /**
+     * Moves what arrived to a folder that the person picked. A file is only deleted from where it was
+     * once all of it is in the new place, so whatever goes wrong, it's still somewhere.
+     */
+    fun move(files: List<Received>, tree: Uri, onDone: (Int) -> Unit): List<Received> {
+        lookAgain()
+        return files.mapIndexed { i, f ->
+            val size = runCatching { resolver.openFileDescriptor(f.uri, "r")!!.use { it.statSize } }.getOrDefault(-1)
+            val moved = if (size < 0) null else {
+                put(tree, f.name, f.mime, f.dir, f.kind, size) { resolver.openInputStream(f.uri) ?: throw IOException("gone") }
+            }
+            if (moved != null) remove(f)
+            onDone(i + 1)
+            moved ?: f
+        }
+    }
+
+    private fun remove(f: Received) {
+        runCatching {
+            if (f.uri.authority != MediaStore.AUTHORITY) {
+                DocumentsContract.deleteDocument(resolver, f.uri)
+            } else {
+                resolver.delete(f.uri, null, null)
+                // Leaves no empty folders behind. Deleting one only works when there's nothing in it.
+                var dir = f.dir
+                while (dir.isNotEmpty() && File(Environment.getExternalStorageDirectory(), "${f.where}/$dir").delete()) dir = dir.substringBeforeLast('/', "")
+            }
+        }
+    }
+
+    companion object {
+        /** How many files can go at once from a folder. */
+        const val MOST = 5_000
+        private const val SIDE = 640
+        private const val VOLUME = MediaStore.VOLUME_EXTERNAL_PRIMARY
     }
 }

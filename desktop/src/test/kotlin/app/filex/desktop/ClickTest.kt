@@ -31,7 +31,7 @@ class ClickTest {
     private val ready = LinkState.Ready("Find X9 Ultra", true)
     private val file = OutFile(File("a.txt"), "a.txt", "text/plain", 4_000)
     private val act = DeskActions(
-        choose = { done += "choose" }, clear = { done += "clear" }, send = { done += "send" }, cancel = { done += "cancel" },
+        choose = { done += "choose" }, chooseFolder = { done += "folder in" }, clear = { done += "clear" }, send = { done += "send" }, cancel = { done += "cancel" },
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
@@ -75,15 +75,17 @@ class ClickTest {
         }
         state = DeskState(link = ready)
         expect("choose", "Choose files")
+        expect("folder in", "Choose a folder")
         state = DeskState(link = ready, files = listOf(file))
         expect("send", "Send")
         expect("clear", "Clear")
-        expect("choose", "Add more")
+        expect("choose", "Add files")
+        expect("folder in", "Add folder")
         state = DeskState(link = ready, files = listOf(file), progress = Progress(true, 1, 4_000))
         expect("cancel", "Cancel")
         state = DeskState(link = ready, progress = Progress(true, 1, 4_000, 1, outcome = Outcome.DONE))
         expect("finish", "Done")
-        state = DeskState(link = ready, received = listOf(File("b.txt")), progress = Progress(false, 1, 4_000, 1, outcome = Outcome.DONE))
+        state = DeskState(link = ready, received = listOf(Arrival(File("b.txt"))), progress = Progress(false, 1, 4_000, 1, outcome = Outcome.DONE))
         expect("open b.txt", "Open")
         expect("show", "Show in folder")
         expect("finish", "Done")

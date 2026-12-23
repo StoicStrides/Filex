@@ -38,7 +38,7 @@ class WindowPictures {
         "6-sending" to DeskState(link = ready, files = picked, progress = running, speed = 48_000_000),
         "7-getting" to DeskState(link = ready, peer = stage, progress = running.copy(sending = false), speed = 48_000_000),
         "8-got" to DeskState(
-            link = ready, peer = stage, received = picked.map { File(it.name) }, folder = folder,
+            link = ready, peer = stage, received = picked.map { Arrival(File(it.name)) }, folder = folder,
             progress = running.copy(sending = false, outcome = Outcome.DONE, doneFiles = 3, doneBytes = 12_000_000),
         ),
     )

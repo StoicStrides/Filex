@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -51,7 +52,8 @@ import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-data class Card(val name: String, val mime: String, val image: ImageBitmap?)
+/** [count] is how many files are inside, when it's a folder. */
+data class Card(val name: String, val mime: String, val image: ImageBitmap?, val count: Int = 0)
 
 val CardWidth = 196.dp
 val CardHeight = 252.dp
@@ -175,6 +177,14 @@ private fun Face(card: Card, colour: Color) {
                         .padding(horizontal = 18.dp, vertical = 12.dp),
                     color = Color.White, fontSize = 22.sp,
                 )
+                // A cover doesn't show that it's a whole folder, so say so.
+                if (card.count > 0) Column(
+                    Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                        .padding(start = 18.dp, end = 18.dp, top = 15.dp, bottom = 34.dp),
+                ) {
+                    Text(card.name, color = Color.White, fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(files(card.count), color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+                }
             }
         } else {
             Column(
@@ -193,6 +203,7 @@ private fun Face(card: Card, colour: Color) {
 }
 
 private fun kind(card: Card): String {
+    if (card.count > 0) return files(card.count)
     val end = card.name.substringAfterLast('.', "")
     return if (end.length in 1..5) end.uppercase() else when (card.mime.substringBefore('/')) {
         "image" -> "Photo"

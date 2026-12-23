@@ -19,7 +19,11 @@ sealed interface Msg {
     /** There isn't enough room. [needed] is how much space would be. */
     data class Refuse(val first: Long, val needed: Long) : Msg
     data class Cancel(val first: Long, val bySender: Boolean) : Msg
-    data class Meta(val id: Long, val name: String, val mime: String, val size: Long) : Msg
+    data class Meta(
+        val id: Long, val name: String, val mime: String, val size: Long,
+        /** The folder that it belongs in, and whether that's music. Older versions leave these out, and ignore them. */
+        val dir: String = "", val album: Boolean = false,
+    ) : Msg
     data class Saved(val id: Long, val ok: Boolean) : Msg
 }
 
@@ -41,7 +45,7 @@ object Protocol {
             is Msg.Refuse -> j.put("t", "refuse").put("f", msg.first).put("n", msg.needed)
             is Msg.Cancel -> j.put("t", "cancel").put("f", msg.first).put("s", msg.bySender)
             is Msg.Meta -> j.put("t", "meta").put("id", msg.id).put("n", msg.name)
-                .put("m", msg.mime).put("z", msg.size)
+                .put("m", msg.mime).put("z", msg.size).apply { if (msg.dir.isNotEmpty()) put("d", msg.dir).put("al", msg.album) }
             is Msg.Saved -> j.put("t", "saved").put("id", msg.id).put("ok", msg.ok)
         }
         return j.toString().toByteArray()
@@ -60,7 +64,7 @@ object Protocol {
             "accept" -> Msg.Accept(j.getLong("f"))
             "refuse" -> Msg.Refuse(j.getLong("f"), j.getLong("n"))
             "cancel" -> Msg.Cancel(j.getLong("f"), j.getBoolean("s"))
-            "meta" -> Msg.Meta(j.getLong("id"), j.getString("n"), j.getString("m"), j.getLong("z"))
+            "meta" -> Msg.Meta(j.getLong("id"), j.getString("n"), j.getString("m"), j.getLong("z"), j.optString("d"), j.optBoolean("al"))
             "saved" -> Msg.Saved(j.getLong("id"), j.getBoolean("ok"))
             else -> null
         }
@@ -87,6 +91,10 @@ object Protocol {
 
     fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    /** The same for a folder: every step of the path has to be a plain name, so none can lead out of it. */
+    fun safePath(raw: String): String =
+        raw.split('/').filter { it.isNotBlank() && it != "." }.take(12).joinToString("/", transform = ::safeName)
 
     /** A name from the other phone must never be able to point at another folder. */
     fun safeName(raw: String): String {

@@ -35,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -43,6 +44,7 @@ class LinkTest {
     @get:Rule val tmp = TemporaryFolder()
     private val loop = InetAddress.getLoopbackAddress()
     private val phones = ArrayList<Phone>()
+    private var hold = 12_000L
 
     @After fun stop() = phones.forEach { it.on { link.stop() } }
 
@@ -56,6 +58,11 @@ class LinkTest {
     private inner class Air {
         private val waiting = ArrayList<Phone>()
         val sockets = CopyOnWriteArrayList<Socket>()
+        /** How much has gone over Bluetooth. */
+        val bytes = AtomicLong()
+        private fun counted(s: Streams) = Streams(s.input, object : java.io.FilterOutputStream(s.output) {
+            override fun write(b: ByteArray, off: Int, len: Int) { bytes.addAndGet(len.toLong()); out.write(b, off, len) }
+        }, s.close)
         @Synchronized fun search(p: Phone) {
             if (p !in waiting) waiting += p
             if (waiting.size < 2) return
@@ -63,8 +70,8 @@ class LinkTest {
             waiting.clear()
             val (x, y) = sockets()
             sockets += listOf(x, y)
-            a.main { a.link.attach(x.streams(), true) }
-            b.main { b.link.attach(y.streams(), false) }
+            a.main { a.link.attach(counted(x.streams()), true) }
+            b.main { b.link.attach(counted(y.streams()), false) }
         }
         @Synchronized fun rest(p: Phone) { waiting -= p }
     }
@@ -110,6 +117,8 @@ class LinkTest {
         override fun avoidLast(ms: Long) = Unit
 
         @Volatile var wifiWorks = true
+        /** How long Android takes to open a network. */
+        @Volatile var wifiDelay = 0L
         val hosted = AtomicInteger()
         private var server: ServerSocket? = null
         val wifiSockets = CopyOnWriteArrayList<Socket>()
@@ -117,8 +126,9 @@ class LinkTest {
             hosted.incrementAndGet()
             if (!wifiWorks) return onFail()
             val s = ServerSocket(0, 1, loop).also { server = it }
-            onOpen("DIRECT-fx", "password", s.localPort)
             thread(isDaemon = true) {
+                Thread.sleep(wifiDelay)
+                main { if (server === s) onOpen("DIRECT-fx", "password", s.localPort) }
                 runCatching { s.accept() }.onSuccess { c -> wifiSockets += c; main { onJoined(c.streams()) } }
             }
         }
@@ -145,7 +155,7 @@ class LinkTest {
 
         val skew = Random.nextLong(1_000_000)
         fun now() = System.nanoTime() / 1_000_000 + skew
-        val link = Link(this, this, this, this, main, ::now, this, quietMs = 3_000)
+        val link = Link(this, this, this, this, main, ::now, this, quietMs = 3_000, holdMs = hold)
         init { phones += this }
         fun bump() = on { link.session!!.onLocalBump(now()) }
     }
@@ -204,6 +214,106 @@ class LinkTest {
         listOf(a, b).forEach { it.wifiWorks = true }
         a.on { link.retryWifi() }
         until("fast") { a.ready(true) && b.ready(true) }
+    }
+
+    @Test fun `files wait for Wi-Fi that is on its way, rather than starting on Bluetooth`() {
+        val (a, b) = paired(false) { wifiDelay = 2_500 }
+        val before = a.air.bytes.get()
+        val movie = Random.nextBytes(20_000_000)
+        a.on { link.session!!.send(listOf(OutFile(movie, "a.mp4", "video/mp4", movie.size.toLong()))) }
+        until("sent") { a.progress?.outcome == Outcome.DONE }
+        assertArrayEquals(movie, b.saved["a.mp4"])
+        assertTrue("Bluetooth carried ${a.air.bytes.get() - before}", a.air.bytes.get() - before < 100_000)
+        assertTrue(a.ready(true) && b.ready(true))
+    }
+
+    @Test fun `a file that had to start on Bluetooth moves to Wi-Fi halfway`() {
+        hold = 200
+        val (a, b) = paired(false) { wifiDelay = 2_500; slowReading = true }
+        for ((from, to) in listOf(a to b)) {
+            val before = from.air.bytes.get()
+            val movie = Random.nextBytes(20_000_000)
+            from.on { link.session!!.send(listOf(OutFile(movie, "a.mp4", "video/mp4", movie.size.toLong()), file("b.jpg", 900_000))) }
+            until("sent", 25) { from.progress?.finished == true && to.progress?.finished == true }
+            assertEquals(Outcome.DONE, from.progress!!.outcome)
+            assertArrayEquals(movie, to.saved["a.mp4"])
+            assertEquals(900_000, to.saved["b.jpg"]!!.size)
+            val slow = from.air.bytes.get() - before
+            assertTrue("Bluetooth carried $slow", slow in 200_000..8_000_000)
+        }
+        // Bumps still work afterwards.
+        Thread.sleep(500)
+        a.bump(); b.bump()
+        until("bump") { a.bumps.get() == 1 && b.bumps.get() == 1 }
+    }
+
+    /** What a phone with an earlier version says it can do: nothing. */
+    private fun Phone.forgetWhatTheOtherCan() {
+        val conn = Link::class.java.getDeclaredField("conn").apply { isAccessible = true }.get(link)!!
+        conn.javaClass.getDeclaredField("canFollow").apply { isAccessible = true }.setBoolean(conn, false)
+    }
+
+    @Test fun `with an earlier version on the other phone, the next file moves to Wi-Fi`() {
+        hold = 200
+        val (a, b) = paired(false) { wifiDelay = 2_000; slowReading = true }
+        Thread.sleep(300)
+        a.on { forgetWhatTheOtherCan() }
+        val before = a.air.bytes.get()
+        val files = listOf(file("1.jpg", 3_000_000), file("2.jpg", 9_000_000), file("3.jpg", 9_000_000))
+        a.on { link.session!!.send(files) }
+        until("sent", 25) { a.progress?.finished == true && b.progress?.finished == true }
+        files.forEach { assertArrayEquals(it.ref as ByteArray, b.saved[it.name]) }
+        val slow = a.air.bytes.get() - before
+        assertTrue("Bluetooth carried $slow", slow in 3_000_000..4_000_000)
+    }
+
+    @Test fun `Wi-Fi that comes back during a long transfer over Bluetooth is used`() {
+        hold = 200
+        val (a, b) = paired(false) { wifiWorks = false; slowReading = true }
+        until("both tried") { a.hosted.get() == 2 && b.hosted.get() == 2 }
+        val f = file("long.mov", 60_000_000)
+        a.on { link.session!!.send(listOf(f)) }
+        listOf(a, b).forEach { it.wifiWorks = true }
+        until("sent", 45) { a.progress?.finished == true }
+        assertArrayEquals(f.ref as ByteArray, b.saved["long.mov"])
+        assertTrue(a.ready(true) && b.ready(true))
+    }
+
+    @Test fun `losing Bluetooth while files move to Wi-Fi never leaves a phone hanging`() {
+        hold = 100
+        var arrived = 0
+        for (round in 0 until 10) {
+            val (a, b) = paired(false) { wifiDelay = 700; slowReading = true }
+            val f = file("a.mp4", 6_000_000)
+            a.on { link.session!!.send(listOf(f, file("b.jpg", 700_000))) }
+            until("Wi-Fi") { a.ready(true) || b.ready(true) }
+            Thread.sleep(round * 12L)
+            a.air.sockets.toList().forEach { it.close() }
+            until("both know how it ended, round $round", 20) { a.progress?.finished == true && b.progress?.finished == true }
+            if (a.progress!!.outcome == Outcome.DONE) {
+                arrived++
+                assertArrayEquals(f.ref as ByteArray, b.saved["a.mp4"])
+            } else {
+                assertEquals(Outcome.LOST, a.progress!!.outcome)
+                assertTrue(a.unsent!!.isNotEmpty())
+            }
+            listOf(a, b).forEach { it.on { link.stop() } }
+            phones.clear()
+        }
+        println("arrived in $arrived of 10 rounds")
+    }
+
+    @Test fun `files can be cancelled while they wait for Wi-Fi`() {
+        val (a, b) = paired(false) { wifiDelay = 3_000 }
+        a.on { link.session!!.send(listOf(file("a.mp4", 5_000_000))) }
+        until("asked") { b.progress != null }
+        Thread.sleep(300)
+        a.on { link.session!!.cancel() }
+        until("cancelled", 2) { a.progress!!.outcome == Outcome.CANCELLED && b.progress!!.outcome == Outcome.CANCELLED }
+        until("fast") { a.ready(true) && b.ready(true) }
+        a.on { assertTrue(link.session!!.send(listOf(file("b.mp4", 5_000_000)))) }
+        until("sent") { b.saved["b.mp4"]?.size == 5_000_000 && a.progress!!.outcome == Outcome.DONE }
+        assertEquals(setOf("b.mp4"), b.saved.keys.toSet())
     }
 
     @Test fun `if only one phone can open a network, that one does`() {

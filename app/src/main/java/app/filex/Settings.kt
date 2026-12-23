@@ -75,6 +75,22 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Arrangement.spacedBy(12.dp),
     ) {
         LookSettings(look, act.feel, haptics = true, act.setLook)
+        Heading("Where to save")
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+            for (kind in Kind.entries) Row(
+                Modifier.fillMaxWidth().clickable(onClickLabel = "Pick a folder", role = Role.Button) { act.feel.press(); act.pickPlace(kind) }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(kind.title, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text(s.places[kind] ?: kind.usual, color = tone.soft, fontSize = 14.sp)
+                }
+                if (kind in s.places) Quiet("Reset", act.feel) { act.resetPlace(kind) }
+                else Text("Change", color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Heading("How hard to bump")
         Choice(
             listOf("Gentle" to BumpDetector.GENTLE, "Normal" to BumpDetector.NORMAL, "Firm" to BumpDetector.FIRM),

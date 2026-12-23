@@ -16,8 +16,11 @@ both phones. Both need the same version.
 4. Swipe up. The files leave through the top of your phone and arrive through the top of the other.
 
 Files are copied byte for byte. Photos go to `Pictures/Filex`, videos to `Movies/Filex`, music to
-`Music/Filex` and everything else to `Download/Filex`. Turn Wi-Fi on for speed; it doesn't have to be
-connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
+`Music/Filex` and everything else to `Download/Filex`. Whole folders arrive with everything in its
+place. An album goes with the music, and any other folder to `Download/Filex`. After something
+arrives it can be moved to another folder, and **Settings** has a place to save for each kind.
+
+Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
 ## With a Windows PC
 
@@ -56,8 +59,9 @@ select text and choose **Send to PC**. What password managers mark as private is
 is Windows.
 
 - `BleRadio` finds the other phone over Bluetooth and connects to it.
-- `WifiDirect` then opens a private Wi-Fi network between the two, for speed. If that isn't possible,
-  files go over Bluetooth, which is much slower.
+- `WifiDirect` then opens a private Wi-Fi network between the two, for speed. Files wait a
+  few seconds for it, and move over halfway if it takes longer. If it isn't possible, they go over
+  Bluetooth, which is much slower.
 - `Handshake` and `Pipe` agree on keys and encrypt (P-256 key exchange, AES-256-GCM).
 - `BumpDetector` spots the jolt in the motion sensor. `BumpMatcher` checks that both phones felt it
   within 0.3 seconds, allowing for their clocks being different.

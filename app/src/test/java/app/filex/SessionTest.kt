@@ -289,6 +289,11 @@ class SessionTest {
         assertEquals("file", Protocol.safeName(".."))
         assertTrue(Protocol.safeName("x".repeat(400) + ".jpg").let { it.length <= 120 && it.endsWith(".jpg") })
         assertNull(Protocol.decode("nonsense".toByteArray()))
+        assertEquals("file/file/etc/a_b", Protocol.safePath("/../..//etc/./a\\b/"))
+        assertEquals(12, Protocol.safePath("a/".repeat(50)).split('/').size)
+        // The first versions don't know about folders, and leave them out.
+        val old = Protocol.decode("""{"t":"meta","id":1,"n":"a.jpg","m":"image/jpeg","z":5}""".toByteArray())
+        assertEquals(Msg.Meta(1, "a.jpg", "image/jpeg", 5), old)
     }
 
     @Test fun `a sharp knock counts and slow movement doesn't`() {

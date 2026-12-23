@@ -157,13 +157,14 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
                     val pick = FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
                     desk.add(pick.files.toList())
                 },
+                chooseFolder = { pickFolder(window, desk.state.folder, "Choose a folder to send", "Send this folder")?.let { desk.add(listOf(it)) } },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = desk::pairNew, forgetAll = desk::forgetAll,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
-                pickFolder = { pickFolder(window, desk.state.folder)?.let(desk::setFolder) },
+                pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
                 open = { f -> runCatching { Desktop.getDesktop().open(f) } },
-                showFolder = { showInFolder(desk.state.received.lastOrNull() ?: desk.state.folder) },
+                showFolder = { showInFolder(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }
         Box(Modifier.fillMaxSize().dragAndDropTarget({ e -> e.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }, drop)) {
@@ -176,15 +177,15 @@ private fun filesIn(t: Transferable?): List<File> =
     if (t?.isDataFlavorSupported(DataFlavor.javaFileListFlavor) != true) emptyList()
     else (t.getTransferData(DataFlavor.javaFileListFlavor) as List<*>).filterIsInstance<File>()
 
-private fun pickFolder(window: Frame, now: File): File? = JFileChooser(generateSequence(now) { it.parentFile }.firstOrNull(File::isDirectory)).run {
+private fun pickFolder(window: Frame, now: File, title: String, yes: String): File? = JFileChooser(generateSequence(now) { it.parentFile }.firstOrNull(File::isDirectory)).run {
     fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-    dialogTitle = "Save files in"
-    if (showDialog(window, "Use this folder") == JFileChooser.APPROVE_OPTION) selectedFile else null
+    dialogTitle = title
+    if (showDialog(window, yes) == JFileChooser.APPROVE_OPTION) selectedFile else null
 }
 
 private fun showInFolder(f: File) {
     runCatching {
-        if (System.getProperty("os.name").startsWith("Windows") && f.isFile) {
+        if (System.getProperty("os.name").startsWith("Windows") && f.exists()) {
             ProcessBuilder("explorer.exe", "/select,${f.absolutePath}").start()
         } else {
             Desktop.getDesktop().open(if (f.isDirectory) f else f.parentFile)

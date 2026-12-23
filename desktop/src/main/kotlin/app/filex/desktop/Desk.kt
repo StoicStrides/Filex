@@ -19,6 +19,9 @@ import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
+import app.filex.core.NOT_WORTH_SENDING
+import app.filex.core.asFolder
+import app.filex.core.bundles
 import app.filex.files
 import app.filex.size
 import app.filex.time
@@ -39,7 +42,7 @@ data class DeskState(
     val speed: Long = 0,
     val peer: Stage? = null,
     val peerImages: Map<Int, ImageBitmap> = emptyMap(),
-    val received: List<File> = emptyList(),
+    val received: List<Arrival> = emptyList(),
     /** Goes up to play the glow all the way around. */
     val flashes: Int = 0,
     val look: Look = Look(),
@@ -51,6 +54,9 @@ data class DeskState(
     val notice: String? = null,
 ) {
     val phone get() = (link as? LinkState.Ready)?.name
+
+    /** The files that were chosen, with those from the same folder together. */
+    val bundles by lazy { files.bundles() }
 
     val scene: Scene
         get() = when {
@@ -71,8 +77,8 @@ data class DeskState(
 
     val cards: List<Card>
         get() = when {
-            !theirs -> files.take(Link.MAX_ITEMS).map { Card(it.name, it.mime, images[it.ref]) }
-            peer != null && peer.items.isNotEmpty() -> peer.items.mapIndexed { i, f -> Card(f.name, f.mime, peerImages[i]) }
+            !theirs -> bundles.take(Link.MAX_ITEMS).map { Card(it.name, it.mime, images[it.face.ref], it.item.count) }
+            peer != null && peer.items.isNotEmpty() -> peer.items.mapIndexed { i, f -> Card(f.name, f.mime, peerImages[i], f.count) }
             else -> List((progress?.count ?: 1).coerceAtMost(3)) { Card("File", "", null) }
         }
 
@@ -94,7 +100,7 @@ data class DeskState(
                 "${it.code.take(3)} ${it.code.drop(3)}" to if (it.waiting) "Now tap Yes on the phone." else "Does the phone show the same code?"
             }
             Scene.PROBLEM -> "Update your phone" to "It has a different version of Filex. Install the same one on both."
-            Scene.ARMED -> "To $other" to if (files.size == 1) files[0].name else "All ${files.size} go together."
+            Scene.ARMED -> "To $other" to (bundles.singleOrNull()?.name ?: "All ${files.size} files go together.")
             Scene.CHOSEN -> "Waiting for your phone" to "Open Filex on it and these are ready to go."
             Scene.PEER_ARMED -> "Something's coming" to "Swipe up on $other to send ${if (peer?.count == 1) "it" else "them"} here."
             Scene.SENDING, Scene.GETTING -> {
@@ -127,7 +133,7 @@ data class DeskState(
             }
             else -> when {
                 adding -> "Opening your files" to "This takes a moment for big ones."
-                scene == Scene.IDLE -> "Drop files here" to "They'll go to $other. To send from the phone, choose files there and swipe up."
+                scene == Scene.IDLE -> "Drop files here" to "Or whole folders. They'll go to $other. To send from the phone, choose files there and swipe up."
                 pairing -> "Pair your phone" to "On your phone, open Filex, then Settings, and tap Pair a computer. $same"
                 else -> "Looking for your phone" to "Open Filex on it. $same"
             }
@@ -210,28 +216,41 @@ class Desk(
         if (dropped.isEmpty() || link.busy) return
         state = state.tidied().copy(adding = true)
         work.execute {
-            // A folder means everything in it.
-            val all = dropped.flatMap { f -> if (f.isDirectory) f.walkTopDown().filter(File::isFile).take(MOST).toList() else listOf(f) }
-                .filter { it.isFile && it.canRead() }.take(MOST)
-                .map { OutFile(it.absoluteFile, it.name, Pictures.mime(it), it.length()) }
+            val read = dropped.map(::read)
             main {
-                val files = (state.files + all).distinctBy(OutFile::ref)
-                state = state.copy(adding = false, files = files, notice = if (all.isEmpty()) "Nothing in there could be opened" else null)
+                var files = state.files
+                for (part in read) files = (files + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(files)).distinctBy(OutFile::ref)
+                val many = files.size > MOST
+                state = state.copy(
+                    adding = false, files = files.take(MOST),
+                    notice = if (read.all { it.isEmpty() }) "Nothing in there could be opened" else if (many) "That's a lot, so only the first $MOST files are here" else null,
+                )
                 loadImages()
                 show()
             }
         }
     }
 
+    /** One thing that was dropped: a file, or a folder with everything in it. */
+    private fun read(f: File): List<OutFile> {
+        if (!f.isDirectory) return if (f.isFile && f.canRead()) listOf(OutFile(f.absoluteFile, f.name, Pictures.mime(f), f.length())) else emptyList()
+        val root = f.absoluteFile
+        val name = root.name.ifEmpty { "Drive ${root.path.take(1)}" }
+        return root.walkTopDown().filter { it.isFile && it.canRead() && it.name.lowercase() !in NOT_WORTH_SENDING }.take(MOST + 1).map {
+            val inside = it.parentFile.relativeTo(root).invariantSeparatorsPath
+            OutFile(it, it.name, Pictures.mime(it), it.length(), if (inside.isEmpty()) name else "$name/$inside")
+        }.sortedWith(compareBy({ it.dir.lowercase() }, { it.name.lowercase() })).toList()
+    }
+
     private fun loadImages() {
-        for (f in state.files.take(Link.MAX_ITEMS)) if (f.ref !in state.images) work.execute {
+        for (f in state.bundles.take(Link.MAX_ITEMS).map { it.face }) if (f.ref !in state.images) work.execute {
             val image = Pictures.of(f.ref as File) ?: return@execute
             val small = Pictures.small(image)
             val bitmap = image.toComposeImageBitmap()
             main {
                 if (small != null) previews[f.ref] = small
                 state = state.copy(images = state.images + (f.ref to bitmap))
-                val at = state.files.indexOf(f)
+                val at = state.bundles.indexOfFirst { it.face == f }
                 if (small != null && at in 0 until Link.MAX_ITEMS && state.scene == Scene.ARMED) link.preview(at, small)
             }
         }
@@ -243,11 +262,11 @@ class Desk(
         if (s.files.isEmpty() || s.link !is LinkState.Ready || link.busy) return
         link.stage(
             Stage(
-                s.files.size, s.files.sumOf { it.size }, s.files.take(Link.MAX_ITEMS).map { Stage.Item(it.name, it.mime) },
+                s.files.size, s.files.sumOf { it.size }, s.bundles.take(Link.MAX_ITEMS).map { it.item },
                 s.look.colors.map { it.toArgb() },
             ),
         )
-        s.files.take(Link.MAX_ITEMS).forEachIndexed { i, f -> previews[f.ref]?.let { link.preview(i, it) } }
+        s.bundles.take(Link.MAX_ITEMS).forEachIndexed { i, b -> previews[b.face.ref]?.let { link.preview(i, it) } }
         state = state.copy(flashes = s.flashes + 1)
     }
 
@@ -386,8 +405,10 @@ class Desk(
 
     override fun onUnsent(unsent: List<OutFile>) {
         // What didn't arrive stays, so that sending again sends only that.
-        val files = unsent + state.files.filter { it !in batch }
-        state = state.copy(files = files, images = state.images.filterKeys { ref -> files.any { it.ref == ref } })
+        val gone = batch.toHashSet()
+        val files = unsent + state.files.filter { it !in gone }
+        val kept = files.mapTo(HashSet(), OutFile::ref)
+        state = state.copy(files = files, images = state.images.filterKeys { it in kept })
     }
 
     private var noticeRound = 0

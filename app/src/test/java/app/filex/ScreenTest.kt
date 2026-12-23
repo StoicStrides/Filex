@@ -12,7 +12,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import app.filex.core.FOLDER
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
@@ -36,6 +38,11 @@ private val running = Progress(true, 3, 12_000_000, 1, 0, 5_000_000)
 
 val desks = listOf(Computer(1, LinkState.Ready("Desktop", true)), Computer(2, LinkState.Ready("Laptop", true)))
 
+val album = List(12) { OutFile("song$it", "$it.flac", "audio/flac", 34_000_000, "Holocene", true) }
+val trip = List(48) { OutFile("trip$it", "IMG_$it.jpg", "image/jpeg", 6_000_000, "Lake District") }
+private val arrived = album.map { Received(Uri.EMPTY, it.name, it.mime, it.dir, "Music/Filex", Kind.MUSIC) }
+private val albumDone = Progress(false, 12, 412_000_000, 12, 0, 412_000_000, Outcome.DONE)
+
 val states = mapOf(
     "01-permission" to UiState(allowed = false),
     "02-pairing" to UiState(link = LinkState.Searching, pairing = true),
@@ -56,6 +63,12 @@ val states = mapOf(
     "15-computers" to UiState(pcs = desks, hasPc = true),
     "16-everyone" to UiState(link = ready, pcs = desks, hasPc = true, files = picked),
     "13-full" to UiState(link = ready, files = picked, progress = running.copy(outcome = Outcome.NO_ROOM, needed = 3_200_000_000)),
+    "17-folders" to UiState(link = ready, files = album + trip),
+    "18-album" to UiState(link = ready, files = album, armed = true),
+    "19-album-coming" to UiState(link = ready, peer = Stage(12, 412_000_000, listOf(Stage.Item("Holocene", FOLDER, 12)), stage.glow)),
+    "20-album-here" to UiState(link = ready, peer = Stage(12, 412_000_000, listOf(Stage.Item("Holocene", FOLDER, 12)), stage.glow), received = arrived, progress = albumDone),
+    "21-album-moved" to UiState(link = ready, received = arrived, moved = Moved(Uri.EMPTY, "Music/Albums", Kind.MUSIC), progress = albumDone),
+    "22-connecting-wifi" to UiState(link = LinkState.Ready("Galaxy S25 FE", fast = false, joining = true), files = picked, progress = running.copy(doneFiles = 0, doneBytes = 0)),
 )
 
 /** Draws every state of the screen into app/build/screens, and checks the main gestures. */
@@ -105,6 +118,37 @@ class ScreenTest {
         rule.setContent { FilexScreen(states.getValue("11-got").copy(received = listOf(app)), Actions(open = { opened += it.name })) }
         rule.onNodeWithText("Install").performClick()
         assertEquals(listOf("Filex.apk"), opened)
+    }
+
+    @Test fun `an album that arrived can be moved, and the next ones follow by themselves`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(states.getValue("20-album-here"))
+        rule.setContent { FilexScreen(state, Actions(move = { done += "move" }, alwaysThere = { done += "always" }, open = { done += it.name }, finish = { done += "finish" })) }
+        rule.onNodeWithText("Saved in Music/Filex.").assertExists()
+        rule.onNodeWithText("Show").performClick()
+        rule.onNodeWithText("Hide").assertExists()
+        rule.onNodeWithText("Move to another folder").performClick()
+        state = states.getValue("21-album-moved")
+        rule.onNodeWithText("Always save music there").performClick()
+        state = state.copy(moved = state.moved!!.copy(always = true))
+        rule.onNodeWithText("Always save music there").assertDoesNotExist()
+        rule.onNodeWithText("Done").performClick()
+        assertEquals(listOf("move", "always", "finish"), done)
+    }
+
+    @Test fun `folders can be chosen for sending and for saving`() {
+        val done = ArrayList<String>()
+        var settings by mutableStateOf(false)
+        val act = Actions(pickFolder = { done += "send" }, pickPlace = { done += "$it" }, resetPlace = { done += "reset $it" })
+        rule.setContent {
+            if (settings) SettingsContent(UiState(places = mapOf(Kind.MUSIC to "Music/Albums")), act) else FilexScreen(UiState(link = ready), act)
+        }
+        rule.onNodeWithText("Folder").performClick()
+        settings = true
+        rule.onNodeWithText("Music/Albums").performScrollTo().performClick()
+        rule.onNodeWithText("Reset").performScrollTo().performClick()
+        rule.onNodeWithText("Files and folders").performScrollTo().performClick()
+        assertEquals(listOf("send", "MUSIC", "reset MUSIC", "FILES"), done)
     }
 
     @Test fun `the code buttons answer`() {

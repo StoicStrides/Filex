@@ -84,8 +84,11 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 }
 
+/** A file that arrived, and the folder that it came in, if any. */
+data class Arrival(val file: File, val folder: File? = null)
+
 /** Opens the files being sent and keeps the ones that arrive. */
-class FolderDisk(private val store: Store, home: File, private val onReceived: (File) -> Unit) : Disk {
+class FolderDisk(private val store: Store, home: File, private val onReceived: (Arrival) -> Unit) : Disk {
     override val inbox = File(home, "inbox")
     override val room: Long
         get() {
@@ -99,7 +102,9 @@ class FolderDisk(private val store: Store, home: File, private val onReceived: (
 
     override fun save(file: File, meta: Msg.Meta): Boolean {
         if (meta.size >= 0 && file.length() != meta.size) return false
-        val folder = store.folder.apply { mkdirs() }
+        val steps = meta.dir.split('/').filter(String::isNotEmpty).map(::windowsName)
+        val folder = steps.fold(store.folder) { at, step -> File(at, step) }.apply { mkdirs() }
+        val top = steps.firstOrNull()?.let { File(store.folder, it) }
         val name = windowsName(meta.name)
         val end = name.substringAfterLast('.', "").let { if (it.isEmpty() || it.length == name.length) "" else ".$it" }
         val start = name.removeSuffix(end)
@@ -108,7 +113,7 @@ class FolderDisk(private val store: Store, home: File, private val onReceived: (
             try {
                 // Never writes over something that's already there.
                 Files.move(file.toPath(), target.toPath())
-                onReceived(target)
+                onReceived(Arrival(target, top))
                 return true
             } catch (_: FileAlreadyExistsException) {
                 continue

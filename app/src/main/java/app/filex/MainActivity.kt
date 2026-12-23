@@ -44,10 +44,16 @@ class MainActivity : ComponentActivity() {
     private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(), ::add)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
 
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addFolder) }
+    private val pickMove = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::move) }
+    private var placeFor = Kind.MUSIC
+    private val pickPlace = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { folder -> vm.setPlace(placeFor, folder) } }
+
     private fun add(uris: List<Uri>) = vm.add(uris)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        placeFor = Kind.entries.getOrElse(savedInstanceState?.getInt("placeFor") ?: 0) { Kind.MUSIC }
         enableEdgeToEdge()
         // A sleeping screen would cut the connection.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -68,6 +74,14 @@ class MainActivity : ComponentActivity() {
                     allow = { askPermissions.launch(NEEDED + Manifest.permission.POST_NOTIFICATIONS) },
                     pickMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
+                    pickFolder = { pickFolder.launch(null) },
+                    move = { pickMove.launch(TreeDocs.start((vm.state.value.received.firstOrNull()?.kind ?: Kind.FILES).start)) },
+                    alwaysThere = vm::alwaysThere,
+                    pickPlace = { kind ->
+                        placeFor = kind
+                        pickPlace.launch(TreeDocs.start(kind.start))
+                    },
+                    resetPlace = { vm.setPlace(it, null) },
                     clearFiles = vm::clearFiles,
                     arm = { vm.arm() },
                     armPc = { vm.arm(it) },
@@ -95,6 +109,11 @@ class MainActivity : ComponentActivity() {
         }
         // After onStart, which would otherwise replace the message shown for unsupported content.
         if (savedInstanceState == null) window.decorView.post { takeShared(intent) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("placeFor", placeFor.ordinal)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -170,7 +189,7 @@ class MainActivity : ComponentActivity() {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
             )
         } catch (_: ActivityNotFoundException) {
-            vm.notice("No app on this phone opens ${file.name}. It's saved in the Filex folder.")
+            vm.notice("No app on this phone opens ${file.name}. It's saved in ${file.where.ifEmpty { "the Filex folder" }}.")
         }
     }
 

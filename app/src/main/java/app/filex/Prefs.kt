@@ -1,6 +1,7 @@
 package app.filex
 
 import android.content.Context
+import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.edit
 import app.filex.core.BumpDetector
@@ -65,6 +66,11 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     var takesClips: Boolean
         get() = p.getBoolean("takesClips", true)
         set(v) = p.edit { putBoolean("takesClips", v) }
+
+    /** The folder that was picked for saving something in, or null for the usual one. */
+    fun place(kind: Kind): Uri? = p.getString("place:$kind", null)?.let(Uri::parse)
+
+    fun setPlace(kind: Kind, folder: Uri?) = p.edit { putString("place:$kind", folder?.toString()) }
 
     private val peer get() = if (computers) "computer:" else "peer:"
     private val names get() = if (computers) "computerName:" else "name:"

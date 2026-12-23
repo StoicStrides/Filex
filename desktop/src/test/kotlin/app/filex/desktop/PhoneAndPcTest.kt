@@ -2,6 +2,7 @@ package app.filex.desktop
 
 import app.filex.Scene
 import app.filex.core.Disk
+import app.filex.core.FOLDER
 import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanDoor
@@ -58,7 +59,8 @@ class PhoneAndPcTest {
         override val room = 10_000_000_000L
         override fun open(ref: Any) = (ref as ByteArray).inputStream()
         val saved = ConcurrentHashMap<String, ByteArray>()
-        override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
+        val metas = ConcurrentHashMap<String, Msg.Meta>()
+        override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); metas[meta.name] = meta; return true }
         @Volatile var state: LinkState = LinkState.Off
         @Volatile var progress: Progress? = null
         @Volatile var stage: Stage? = null
@@ -215,6 +217,41 @@ class PhoneAndPcTest {
         assertArrayEquals(song, phone.saved["one.flac"])
         assertArrayEquals("the picture itself is untouched", picture, phone.saved["cover.png"])
         assertTrue(pc.state.files.isEmpty())
+        assertEquals("one card for the folder", listOf(Stage.Item("Album", FOLDER, 2)), phone.stage!!.items)
+        assertEquals("Album", phone.metas["cover.png"]!!.dir)
+        assertEquals("Album/disc 1", phone.metas["one.flac"]!!.dir)
+        assertTrue(phone.metas.values.all { it.album })
+    }
+
+    @Test fun `folders arrive whole on the computer, and can't get out of theirs`() {
+        val (phone, pc) = paired()
+        fun song(name: String, dir: String) = OutFile(name.toByteArray(), name, "audio/flac", name.length.toLong(), dir, true)
+        phone.on { link.session!!.send(listOf(song("1.flac", "Holocene/Disc 1"), song("1.flac", "Holocene/Disc 2"), song("x.flac", "../../../out/con"), song("loose.flac", ""))) }
+        until("arrived") { pc.state.scene == Scene.GOT && pc.state.received.size == 4 }
+        val home = pc.store.folder
+        assertEquals("1.flac", File(home, "Holocene/Disc 1/1.flac").readText())
+        assertEquals("1.flac", File(home, "Holocene/Disc 2/1.flac").readText())
+        assertTrue(File(home, "loose.flac").exists())
+        assertTrue("everything stays inside", pc.state.received.all { it.file.canonicalPath.startsWith(home.canonicalPath + File.separator) })
+        assertEquals(1, home.walkTopDown().count { it.name == "x.flac" && it.parentFile.name == "_con" })
+        assertEquals("a row for each folder", 3, pc.state.received.map { it.folder ?: it.file }.distinct().size)
+        // The rest of an album that was cut short joins the first half.
+        phone.on { link.session!!.send(listOf(song("2.flac", "Holocene/Disc 1"))) }
+        until("joined") { File(home, "Holocene/Disc 1/2.flac").exists() }
+    }
+
+    @Test fun `folders with the same name don't end up as one`() {
+        val (phone, pc) = paired()
+        val a = tmp.newFolder("artist a", "Live").apply { File(this, "a.flac").writeText("a") }
+        val b = tmp.newFolder("artist b", "Live").apply { File(this, "b.flac").writeText("b"); File(this, "desktop.ini").writeText("junk") }
+        val mixed = tmp.newFolder("Trip").apply { File(this, "clip.mp4").writeText("v"); File(this, "song.flac").writeText("s") }
+        pc.on { add(listOf(a, b, mixed)) }
+        until("chosen") { phone.stage?.count == 4 }
+        assertEquals(listOf("Live", "Live (2)", "Trip"), phone.stage!!.items.map { it.name })
+        pc.on { send() }
+        until("arrived") { phone.saved.size == 4 }
+        assertEquals("Live (2)", phone.metas["b.flac"]!!.dir)
+        assertTrue(phone.metas["a.flac"]!!.album && !phone.metas["song.flac"]!!.album)
     }
 
     @Test fun `they find each other again without a code, also by address alone`() {

@@ -3,7 +3,16 @@ package app.filex.core
 import java.security.SecureRandom
 
 /** A file waiting to be sent. [ref] is whatever the transport needs to open it. */
-data class OutFile(val ref: Any, val name: String, val mime: String, val size: Long)
+data class OutFile(
+    val ref: Any,
+    val name: String,
+    val mime: String,
+    val size: Long,
+    /** The folder that it goes in, like "Holocene/Disc 1", or nothing for a file on its own. */
+    val dir: String = "",
+    /** Whether that folder is music. */
+    val album: Boolean = false,
+)
 
 /** What a session needs from the link below it. All calls and callbacks happen on one thread. */
 interface Transport {
@@ -217,7 +226,7 @@ class Session(
         val o = outgoing ?: return
         val f = o.files.getOrNull(o.next) ?: return
         val id = o.first + o.next++
-        tx(Msg.Meta(id, Protocol.safeName(f.name), f.mime, f.size))
+        tx(Msg.Meta(id, Protocol.safeName(f.name), f.mime, f.size, f.dir, f.album))
         transport.sendFile(id, f)
     }
 
@@ -306,7 +315,7 @@ class Session(
         if (id !in i.arrived) return
         val meta = i.metas.remove(id) ?: return
         i.arrived -= id
-        transport.save(id, meta.copy(name = Protocol.safeName(meta.name))) { ok ->
+        transport.save(id, meta.copy(name = Protocol.safeName(meta.name), dir = Protocol.safePath(meta.dir))) { ok ->
             if (accepting(id) === i) {
                 tx(Msg.Saved(id, ok))
                 settle(i, id, ok)

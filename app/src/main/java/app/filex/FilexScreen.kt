@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.filex.core.LinkState
+import app.filex.core.top
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -87,6 +88,13 @@ class Actions(
     val allow: () -> Unit = {},
     val pickMedia: () -> Unit = {},
     val pickFiles: () -> Unit = {},
+    val pickFolder: () -> Unit = {},
+    /** Moves what just arrived to a folder that the person picks next. */
+    val move: () -> Unit = {},
+    /** Saves the same kind of thing there from now on. */
+    val alwaysThere: () -> Unit = {},
+    val pickPlace: (Kind) -> Unit = {},
+    val resetPlace: (Kind) -> Unit = {},
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
     val arm: () -> Unit = {},
@@ -280,12 +288,12 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
             }
         }
     }
-    BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else act.finish() }
+    BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else if (s.moving == null) act.finish() }
     if (settings) Settings(s, act) { settings = false }
 }
 
 private fun linkLine(s: UiState): String {
-    val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) ", fast Wi-Fi" else ", Bluetooth (slow)" }
+    val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) ", fast Wi-Fi" else if (it.joining) ", connecting Wi-Fi" else ", Bluetooth (slow)" }
     return (listOfNotNull(phone) + s.computers.map { it.name }.list()).filter(String::isNotEmpty).joinToString("\n").ifEmpty { "Filex" }
 }
 
@@ -332,17 +340,26 @@ private fun Words(s: UiState, scene: Scene) {
 @Composable
 private fun Arrived(s: UiState, act: Actions) {
     val tone = LocalTone.current
+    var shown by remember { mutableStateOf<Any?>(null) }
+    val rows = remember(s.received) { s.received.groupBy { if (it.dir.isEmpty()) it else top(it.dir) } }
+    @Composable
+    fun line(text: String, action: String, inside: Boolean = false, onClick: () -> Unit) = Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = action) { act.feel.press(); onClick() }
+            .padding(start = if (inside) 34.dp else 18.dp, end = 18.dp, top = 14.dp, bottom = 14.dp),
+    ) {
+        Text(text, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        Text(action, Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
     Column(
         Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 168.dp).clip(RoundedCornerShape(22.dp))
             .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
-        s.received.forEach { file ->
-            Row(
-                Modifier.fillMaxWidth().clickable(onClickLabel = if (file.isApp) "Install" else "Open") { act.feel.press(); act.open(file) }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-            ) {
-                Text(file.name, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                Text(if (file.isApp) "Install" else "Open", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        rows.entries.take(100).forEach { (key, inside) ->
+            if (key is Received) {
+                line(key.name, if (key.isApp) "Install" else "Open") { act.open(key) }
+            } else {
+                line("$key, ${files(inside.size)}", if (shown == key) "Hide" else "Show") { shown = if (shown == key) null else key }
+                if (shown == key) inside.take(100).forEach { f -> line(f.name, if (f.isApp) "Install" else "Open", inside = true) { act.open(f) } }
             }
         }
     }
@@ -366,7 +383,16 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
             Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
             Scene.PEER_ARMED -> Spacer(Modifier.height(58.dp))
             Scene.SENDING, Scene.GETTING -> Big("Cancel", feel, main = false, onClick = act.cancel)
-            Scene.SENT, Scene.GOT -> Big("Done", feel, onClick = act.finish)
+            Scene.GOT -> if (s.moving != null) Spacer(Modifier.height(58.dp)) else {
+                val m = s.moved
+                if (m == null) {
+                    if (s.received.isNotEmpty()) Big("Move to another folder", feel, main = false, onClick = act.move)
+                } else if (m.kind != null && !m.always) {
+                    Big("Always save ${m.kind.noun} there", feel, main = false, onClick = act.alwaysThere)
+                }
+                Big("Done", feel, onClick = act.finish)
+            }
+            Scene.SENT -> Big("Done", feel, onClick = act.finish)
             else -> {
                 if (s.files.isNotEmpty()) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Quiet("Clear", feel, act.clearFiles)
@@ -374,12 +400,16 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 }
                 if (s.files.isEmpty()) {
                     Big("Photos and videos", feel, onClick = act.pickMedia)
-                    Big("Music, documents and more", feel, main = false, onClick = act.pickFiles)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.weight(1f)) { Big("Files", feel, main = false, onClick = act.pickFiles) }
+                        Box(Modifier.weight(1f)) { Big("Folder", feel, main = false, onClick = act.pickFolder) }
+                    }
                 } else {
                     s.computers.forEach { pc -> Big("Send to ${pc.name}", feel) { act.armPc(pc.id) } }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(Modifier.weight(1f)) { Big("Add photos", feel, main = false, onClick = act.pickMedia) }
-                        Box(Modifier.weight(1f)) { Big("Add files", feel, main = false, onClick = act.pickFiles) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) { Big("+ Photos", feel, main = false, onClick = act.pickMedia) }
+                        Box(Modifier.weight(1f)) { Big("+ Files", feel, main = false, onClick = act.pickFiles) }
+                        Box(Modifier.weight(1f)) { Big("+ Folder", feel, main = false, onClick = act.pickFolder) }
                     }
                 }
             }

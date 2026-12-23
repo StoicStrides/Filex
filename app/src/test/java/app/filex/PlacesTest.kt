@@ -1,0 +1,122 @@
+package app.filex
+
+import app.filex.core.FOLDER
+import app.filex.core.Msg
+import app.filex.core.OutFile
+import app.filex.core.Stage
+import app.filex.core.asFolder
+import app.filex.core.bundles
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+
+/** Folders going out and coming in, with real files in the place of Android's file picker. */
+class PlacesTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    /** Behaves like Android's own storage: a name that's taken gets a number at the very end. */
+    private class Real : Docs {
+        var lists = 0
+        var broken = false
+        private fun doc(f: File) = Doc(f.path, f.name, if (f.isDirectory) FOLDER else "application/octet-stream", f.length())
+        override fun list(folder: String): List<Doc> {
+            lists++
+            return File(folder).listFiles()!!.map(::doc)
+        }
+        override fun create(folder: String, name: String, mime: String): Doc? {
+            val f = generateSequence(0) { it + 1 }.map { File(folder, if (it == 0) name else "$name ($it)") }.first { !it.exists() }
+            return if (if (mime == FOLDER) f.mkdir() else f.createNewFile()) doc(f).copy(mime = mime) else null
+        }
+        override fun write(doc: Doc, from: InputStream): Long {
+            if (broken) throw IOException("card taken out")
+            return File(doc.id).outputStream().use { from.copyTo(it) }
+        }
+        override fun delete(doc: Doc) { File(doc.id).delete() }
+    }
+
+    private fun Place.put(name: String, dir: String, text: String = name) = put(name, dir, text.length.toLong()) { text.byteInputStream() }
+    private fun tree(f: File) = f.walkTopDown().filter(File::isFile).map { it.relativeTo(f).path }.sorted().toList()
+
+    @Test fun `an album joins the others, and nothing that's there is touched`() {
+        val music = tmp.newFolder("Music")
+        File(music, "Bon Iver/Holocene").mkdirs()
+        File(music, "Bon Iver/Holocene/01.flac").writeText("mine")
+        val place = Place(Real(), music.path)
+        assertEquals("01 (1).flac", place.put("01.flac", "bon iver/Holocene")!!.name)
+        place.put("02.flac", "Bon Iver/Holocene")
+        place.put("cover.jpg", "Bon Iver/Holocene/Scans")
+        place.put("loose.flac", "")
+        assertEquals("mine", File(music, "Bon Iver/Holocene/01.flac").readText())
+        assertEquals(
+            listOf("Bon Iver/Holocene/01 (1).flac", "Bon Iver/Holocene/01.flac", "Bon Iver/Holocene/02.flac", "Bon Iver/Holocene/Scans/cover.jpg", "loose.flac"),
+            tree(music),
+        )
+    }
+
+    @Test fun `a file with the folder's name isn't in the way`() {
+        val home = tmp.newFolder("Home")
+        File(home, "Trip").writeText("a file")
+        Place(Real(), home.path).put("a.jpg", "Trip")
+        assertEquals(listOf("Trip", "Trip (1)/a.jpg"), tree(home))
+    }
+
+    @Test fun `half a file doesn't stay behind`() {
+        val home = tmp.newFolder("Home")
+        val docs = Real()
+        val place = Place(docs, home.path)
+        assertNull("too short", place.put("a.jpg", "Trip", 10) { "short".byteInputStream() })
+        docs.broken = true
+        assertNull(place.put("b.jpg", "Trip"))
+        assertEquals(emptyList<String>(), tree(home))
+        File(home, "Trip").delete(); home.delete()
+        assertNull("the whole place is gone", Place(docs, home.path).put("c.jpg", "Other"))
+    }
+
+    @Test fun `a thousand files don't mean a thousand looks at the folder`() {
+        val home = tmp.newFolder("Home")
+        val docs = Real()
+        val place = Place(docs, home.path)
+        repeat(1_000) { place.put("$it.jpg", "Trip/Day 1") }
+        assertEquals(1_000, tree(home).size)
+        assertTrue("looked ${docs.lists} times", docs.lists < 10)
+    }
+
+    @Test fun `a folder is read with everything in it, in order`() {
+        val home = tmp.newFolder("Holocene")
+        for (p in listOf("B side/2.flac", "B side/1.flac", "a.flac", "Cover.jpg", "desktop.ini", "Empty/Thumbs.db")) File(home, p).apply { parentFile!!.mkdirs() }.writeText(p)
+        val found = Real().files(home.path, "Holocene", 5_000)
+        assertEquals(listOf("a.flac" to "Holocene", "Cover.jpg" to "Holocene", "1.flac" to "Holocene/B side", "2.flac" to "Holocene/B side"), found.map { (d, dir) -> d.name to dir })
+        assertEquals(2, Real().files(home.path, "Holocene", 2).size)
+    }
+
+    private fun out(name: String, mime: String, dir: String) = OutFile("$dir/$name", name, mime, 5, dir)
+
+    @Test fun `one card for each folder, with the cover on it`() {
+        val album = listOf(out("1.flac", "audio/flac", "Live"), out("back.jpg", "image/jpeg", "Live"), out("Cover.jpg", "image/jpeg", "Live/Scans"), out("rip.log", "application/octet-stream", "Live"))
+        val photo = OutFile("p", "p.jpg", "image/jpeg", 5)
+        val first = album.asFolder(listOf(photo))
+        assertTrue(first.all { it.album })
+        val second = listOf(out("x.flac", "audio/flac", "Live"), out("x.mp4", "video/mp4", "Live/In")).asFolder(listOf(photo) + first)
+        assertEquals(listOf("Live (2)", "Live (2)/In"), second.map { it.dir })
+        assertFalse(second.any { it.album })
+        val all = (listOf(photo) + first + second).bundles()
+        assertEquals(listOf(Stage.Item("p.jpg", "image/jpeg", 0), Stage.Item("Live", FOLDER, 4), Stage.Item("Live (2)", FOLDER, 2)), all.map { it.item })
+        assertEquals("Cover.jpg", all[1].face.name)
+    }
+
+    @Test fun `each thing goes where people keep it`() {
+        fun kind(mime: String, dir: String = "", album: Boolean = false) = Kind.of(Msg.Meta(1, "a", mime, 1, dir, album))
+        assertEquals(Kind.MUSIC, kind("audio/flac"))
+        assertEquals(Kind.PICTURES, kind("video/mp4"))
+        assertEquals(Kind.FILES, kind("application/pdf"))
+        assertEquals("the cover stays with its album", Kind.MUSIC, kind("image/jpeg", "Live", true))
+        assertEquals("a folder stays in one piece", Kind.FILES, kind("image/jpeg", "Trip"))
+    }
+}

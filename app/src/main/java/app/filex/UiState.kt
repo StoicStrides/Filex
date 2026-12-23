@@ -9,6 +9,7 @@ import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
+import app.filex.core.bundles
 
 /** One of the computers, with its connection's number. */
 data class Computer(val id: Int, val link: LinkState) {
@@ -18,9 +19,16 @@ data class Computer(val id: Int, val link: LinkState) {
 /** "Desktop", "Desktop and Laptop", or "Desktop, Laptop and Work". */
 fun List<String>.list() = if (size < 2) firstOrNull().orEmpty() else dropLast(1).joinToString(", ") + " and " + last()
 
-data class Received(val uri: Uri, val name: String, val mime: String) {
+/** [dir] is the folder that it came in, if any, and [where] is what people call the place it's saved in. */
+data class Received(
+    val uri: Uri, val name: String, val mime: String,
+    val dir: String = "", val where: String = "", val kind: Kind = Kind.FILES,
+) {
     val isApp get() = name.endsWith(".apk", ignoreCase = true)
 }
+
+/** Where the things that just arrived were moved to. [kind] is what they are, if they're all the same. */
+data class Moved(val folder: Uri, val name: String, val kind: Kind?, val always: Boolean = false)
 
 data class UiState(
     val allowed: Boolean = true,
@@ -50,6 +58,11 @@ data class UiState(
     val peer: Stage? = null,
     val peerImages: Map<Int, ImageBitmap> = emptyMap(),
     val received: List<Received> = emptyList(),
+    /** How many of them have been moved to another folder so far, while that goes on. */
+    val moving: Int? = null,
+    val moved: Moved? = null,
+    /** The folders that the person picked for saving things in. */
+    val places: Map<Kind, String> = emptyMap(),
     /** Goes up by one with every bump, to set off the glow. */
     val bumps: Int = 0,
     val threshold: Float = BumpDetector.NORMAL,
@@ -81,6 +94,7 @@ data class UiState(
     private val oldPc get() = pcs.any { it.link is LinkState.Outdated }
     private val pcCode get() = pcs.firstNotNullOfOrNull { it.link as? LinkState.Code }
     val code get() = pcCode ?: (link as? LinkState.Code)
+    private val connectingWifi get() = via == Engine.PHONE && (link as? LinkState.Ready)?.joining == true
     val phoneName get() = (link as? LinkState.Ready)?.name
 
     /** What to call whoever the files are for, or from. */
@@ -90,10 +104,13 @@ data class UiState(
 
     val peerGlow get() = peer?.glow.orEmpty()
 
+    /** The files that were chosen, with those from the same folder together. */
+    val bundles by lazy { files.bundles() }
+
     val cards: List<Card>
         get() = when {
-            !theirs -> files.take(Link.MAX_ITEMS).map { Card(it.name, it.mime, images[it.ref]) }
-            peer != null && peer.items.isNotEmpty() -> peer.items.mapIndexed { i, f -> Card(f.name, f.mime, peerImages[i]) }
+            !theirs -> bundles.take(Link.MAX_ITEMS).map { Card(it.name, it.mime, images[it.face.ref], it.item.count) }
+            peer != null && peer.items.isNotEmpty() -> peer.items.mapIndexed { i, f -> Card(f.name, f.mime, peerImages[i], f.count) }
             // The files came without previews.
             else -> List((progress?.count ?: 1).coerceAtMost(3)) { Card("File", "", null) }
         }
@@ -152,20 +169,24 @@ data class UiState(
             } else {
                 "Bump to send" to "Touch the top edges of the phones together" + if (computers.isNotEmpty()) ", or pick a computer." else "."
             }
-            Scene.ARMED -> "To $other" to if (files.size == 1) files[0].name else "All ${files.size} go in one swipe."
+            Scene.ARMED -> "To $other" to (bundles.singleOrNull()?.name ?: "All ${files.size} files go in one swipe.")
             Scene.PEER_ARMED -> "Something's coming" to "$other has ${files(peer?.count ?: 0)} for you."
             Scene.SENDING, Scene.GETTING -> {
                 val left = p!!.totalBytes - p.doneBytes
-                val pace = if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else "Starting"
+                val pace = if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else if (connectingWifi && p.doneBytes == 0L) "Connecting Wi-Fi first" else "Starting"
                 val which = if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file"
                 (if (p.sending) "Sending" else "Getting") to pace + which
             }
             Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}."
             Scene.GOT -> when {
+                moving != null -> "Moving" to "${files(moving)} of ${received.size}"
+                moved != null -> "Moved" to "Now in ${moved.name}." + if (moved.always && moved.kind != null) " From now on, ${moved.kind.noun} will go straight there." else ""
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it, but can be sent again."
-                else -> "All yours" to "Saved on this phone, in the Filex folder."
+                else -> "All yours" to received.map { it.where }.distinct().filter(String::isNotEmpty).let {
+                    if (it.isEmpty()) "Saved on this phone, in the Filex folder." else "Saved in ${it.list()}."
+                }
             }
             Scene.TROUBLE -> when (p!!.outcome) {
                 Outcome.NO_ROOM -> if (p.sending) {

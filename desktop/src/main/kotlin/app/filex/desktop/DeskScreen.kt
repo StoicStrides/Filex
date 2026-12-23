@@ -88,11 +88,13 @@ import app.filex.Stack
 import app.filex.Stream
 import app.filex.Tick
 import app.filex.core.LinkState
+import app.filex.files
 import kotlinx.coroutines.launch
 import java.io.File
 
 class DeskActions(
     val choose: () -> Unit = {},
+    val chooseFolder: () -> Unit = {},
     val clear: () -> Unit = {},
     /** How far the middle of the pile is above the bottom of the window, in dp. */
     val drag: (Float) -> Unit = {},
@@ -296,9 +298,9 @@ private fun Arrived(s: DeskState, act: DeskActions) {
         Modifier.padding(top = 18.dp).widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 160.dp).clip(RoundedCornerShape(22.dp))
             .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
-        s.received.forEach { f ->
+        s.received.groupBy { it.folder ?: it.file }.forEach { (f, inside) ->
             Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { act.open(f) }.padding(horizontal = 18.dp, vertical = 13.dp)) {
-                Text(f.name, Modifier.weight(1f), color = tone.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Text(if (inside[0].folder != null) "${f.name}, ${files(inside.size)}" else f.name, Modifier.weight(1f), color = tone.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 Text("Open", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -318,7 +320,8 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big("Send", Still, onClick = launchFiles)
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Quiet("Clear", Still, act.clear)
-                    Quiet("Add more", Still, act.choose)
+                    Quiet("Add files", Still, act.choose)
+                    Quiet("Add folder", Still, act.chooseFolder)
                 }
             }
             Scene.PEER_ARMED, Scene.PROBLEM -> Spacer(Modifier.height(48.dp))
@@ -331,10 +334,14 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
             Scene.TROUBLE -> Big(if (s.files.isEmpty()) "OK" else "Back to your files", Still, onClick = act.finish)
             Scene.CHOSEN -> Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Quiet("Clear", Still, act.clear)
-                Quiet("Add more", Still, act.choose)
+                Quiet("Add files", Still, act.choose)
+                Quiet("Add folder", Still, act.chooseFolder)
             }
             Scene.SEARCHING -> Address(act)
-            else -> Big("Choose files", Still, onClick = act.choose)
+            else -> {
+                Big("Choose files", Still, onClick = act.choose)
+                Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
+            }
         }
     }
 }

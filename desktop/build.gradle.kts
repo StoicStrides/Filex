@@ -30,11 +30,11 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 compose.desktop.application {
     mainClass = "app.filex.desktop.MainKt"
-    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Djava.net.preferIPv4Stack=true", "-Xmx1g", "-Dfilex.version=0.4.$number")
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Djava.net.preferIPv4Stack=true", "-Xmx1g", "-Dfilex.version=0.5.$number")
     nativeDistributions {
         targetFormats(TargetFormat.Msi)
         packageName = "Filex"
-        packageVersion = "0.4.$number"
+        packageVersion = "0.5.$number"
         description = "Swap files with your phone"
         vendor = "Filex"
         modules("java.desktop", "java.logging", "jdk.unsupported", "jdk.crypto.ec")

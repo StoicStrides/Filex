@@ -3,6 +3,7 @@ package app.filex
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -28,6 +29,7 @@ import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
+import app.filex.core.asFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,7 +50,7 @@ class FilexApp : Application() {
 class Engine(private val app: Application) : SensorEventListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
-    private val storage = Storage(app) { file -> _state.update { it.copy(received = it.received + file) } }
+    private val storage = Storage(app, { prefs.place(it) }) { file -> _state.update { it.copy(received = it.received + file) } }
     private val handler = Handler(Looper.getMainLooper())
     private val radio = BleRadio(app, { s, first -> link.attach(s, first) }, { link.onProblem(it) })
     private val link: Link = Link(
@@ -77,7 +79,7 @@ class Engine(private val app: Application) : SensorEventListener {
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips,
+            background = prefs.background, takesClips = prefs.takesClips, places = places(),
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
     )
@@ -209,16 +211,32 @@ class Engine(private val app: Application) : SensorEventListener {
     // --- What the person does --------------------------------------------------------------
 
     fun add(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+        if (uris.isNotEmpty()) add {
+            val files = uris.distinct().map(storage::describe)
+            val missing = files.count { it == null }
+            files.filterNotNull() to if (missing > 0) "${files(missing)} couldn't be opened" else null
+        }
+    }
+
+    /** A folder goes with everything in it, and arrives the same way. */
+    fun addFolder(tree: Uri) = add {
+        val files = storage.readFolder(tree)
+        files.take(Storage.MOST) to when {
+            files.isEmpty() -> "There's nothing in that folder"
+            files.size > Storage.MOST -> "That's a lot, so only the first ${Storage.MOST} files are here"
+            else -> null
+        }
+    }
+
+    /** [read] finds the files, and has something to say if that didn't go well. */
+    private fun add(read: () -> Pair<List<OutFile>, String?>) {
         scope.launch {
             _state.update { it.tidied().copy(adding = true) }
-            val files = withContext(Dispatchers.IO) { uris.distinct().map(storage::describe) }
-            val missing = files.count { it == null }
+            val (found, problem) = withContext(Dispatchers.IO) { read() }
             _state.update {
                 it.copy(
-                    adding = false,
-                    files = (it.files + files.filterNotNull()).distinctBy(OutFile::ref),
-                    notice = if (missing > 0) "${files(missing)} couldn't be opened" else it.notice,
+                    adding = false, notice = problem ?: it.notice,
+                    files = (it.files + if (found.firstOrNull()?.dir.isNullOrEmpty()) found else found.asFolder(it.files)).distinctBy(OutFile::ref),
                 )
             }
             loadImages()
@@ -231,14 +249,14 @@ class Engine(private val app: Application) : SensorEventListener {
 
     /** Pictures for the cards. The files themselves are never opened for changing. */
     private suspend fun loadImages() {
-        for (f in _state.value.files.take(Link.MAX_ITEMS)) {
+        for (f in _state.value.bundles.take(Link.MAX_ITEMS).map { it.face }) {
             if (f.ref in _state.value.images) continue
             val picture = withContext(Dispatchers.IO) {
                 storage.picture(f)?.let { it.asImageBitmap() to storage.small(it) }
             } ?: continue
             previews[f.ref] = picture.second
             _state.update { it.copy(images = it.images + (f.ref to picture.first)) }
-            if (_state.value.armed) sendPreview(_state.value.files.indexOf(f))
+            if (_state.value.armed) sendPreview(_state.value.bundles.indexOfFirst { it.face == f })
         }
     }
 
@@ -246,7 +264,7 @@ class Engine(private val app: Application) : SensorEventListener {
     private val fast get() = _state.value.let { it.via != PHONE || (it.link as? LinkState.Ready)?.fast == true }
 
     private fun sendPreview(index: Int) {
-        val f = _state.value.files.getOrNull(index) ?: return
+        val f = _state.value.bundles.getOrNull(index)?.face ?: return
         // Over Bluetooth, more pictures would hold up the files.
         if (index < if (fast) Link.MAX_ITEMS else 2) previews[f.ref]?.let { active?.preview(index, it) }
     }
@@ -276,7 +294,7 @@ class Engine(private val app: Application) : SensorEventListener {
         active?.stage(
             Stage(
                 s.files.size, s.files.sumOf { it.size.coerceAtLeast(0) },
-                s.files.take(Link.MAX_ITEMS).map { Stage.Item(it.name, it.mime) }, s.look.colors.map { it.toArgb() },
+                s.bundles.take(Link.MAX_ITEMS).map { it.item }, s.look.colors.map { it.toArgb() },
             ),
         )
         repeat(Link.MAX_ITEMS, ::sendPreview)
@@ -325,8 +343,57 @@ class Engine(private val app: Application) : SensorEventListener {
     }
 
     private fun UiState.tidied() = if (progress?.finished != true) this else {
-        copy(progress = null, received = emptyList(), peer = null, peerImages = emptyMap(), notice = null)
+        copy(progress = null, received = emptyList(), peer = null, peerImages = emptyMap(), notice = null, moved = null)
     }
+
+    // --- Where things are saved ------------------------------------------------------------
+
+    /** Moves what just arrived into [folder]. */
+    fun move(folder: Uri) {
+        val s = _state.value
+        val files = s.received
+        if (files.isEmpty() || s.moving != null) return
+        tidy?.cancel()
+        _state.update { it.copy(moving = 0, moved = null, notice = null) }
+        scope.launch {
+            val now = withContext(Dispatchers.IO) { storage.move(files, folder) { n -> _state.update { it.copy(moving = n) } } }
+            val stuck = now.zip(files).count { (a, b) -> a === b }
+            _state.update {
+                // Something new may have arrived in the meantime.
+                if (it.received !== files) it.copy(moving = null) else it.copy(
+                    moving = null, received = now,
+                    moved = if (stuck == files.size) null else Moved(folder, TreeDocs.label(folder), files.map { f -> f.kind }.distinct().singleOrNull()),
+                    notice = if (stuck > 0) "${files(stuck)} couldn't be moved, and stayed where they were" else null,
+                )
+            }
+            if (stuck == 0) haptics.done() else haptics.trouble()
+        }
+    }
+
+    /** From now on, things like what was just moved go straight to the same folder. */
+    fun alwaysThere() {
+        val m = _state.value.moved ?: return
+        if (setPlace(m.kind ?: return, m.folder)) _state.update { it.copy(moved = m.copy(always = true)) }
+    }
+
+    /** Picks the folder where [kind] is saved, or goes back to the usual one. */
+    fun setPlace(kind: Kind, folder: Uri?): Boolean {
+        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        // Without this, Android would forget about it as soon as Filex closes.
+        if (folder != null && runCatching { app.contentResolver.takePersistableUriPermission(folder, both) }.isFailure) {
+            notice("Android doesn't let Filex keep using that folder. Try another one.")
+            return false
+        }
+        val before = prefs.place(kind)
+        prefs.setPlace(kind, folder)
+        if (before != null && Kind.entries.none { prefs.place(it) == before }) {
+            runCatching { app.contentResolver.releasePersistableUriPermission(before, both) }
+        }
+        _state.update { it.copy(places = places()) }
+        return true
+    }
+
+    private fun places() = Kind.entries.mapNotNull { k -> prefs.place(k)?.let { k to TreeDocs.label(it) } }.toMap()
 
     fun answerCode(same: Boolean) {
         val asking = _state.value.pcs.firstOrNull { it.link is LinkState.Code }
@@ -510,8 +577,10 @@ class Engine(private val app: Application) : SensorEventListener {
 
     private fun onUnsent(unsent: List<OutFile>) = _state.update { s ->
         // What didn't arrive stays chosen, so that another bump sends only that.
-        val files = unsent + s.files.filter { it !in batch }
-        s.copy(files = files, images = s.images.filterKeys { ref -> files.any { it.ref == ref } })
+        val gone = batch.toHashSet()
+        val files = unsent + s.files.filter { it !in gone }
+        val kept = files.mapTo(HashSet(), OutFile::ref)
+        s.copy(files = files, images = s.images.filterKeys { it in kept })
     }
 
     private val pace = ArrayDeque<Pair<Long, Long>>()
@@ -525,6 +594,7 @@ class Engine(private val app: Application) : SensorEventListener {
             pace.clear()
             shownAt = 0
             tidy?.cancel()
+            if (!progress.sending) storage.lookAgain()
             // In a pocket, one buzz at the end is enough.
             if (visible && !progress.sending && !progress.finished) haptics.land()
         } else if (visible && progress.doneFiles > before!!.doneFiles && !progress.finished) {
@@ -544,7 +614,7 @@ class Engine(private val app: Application) : SensorEventListener {
             it.copy(
                 progress = progress, speed = if (starting) 0 else speed, notice = null,
                 armed = it.armed && progress.sending && !progress.finished,
-                received = if (starting && !progress.sending) emptyList() else it.received,
+                received = if (starting && !progress.sending) emptyList() else it.received, moved = if (starting) null else it.moved,
             )
         }
         if (progress.finished) ended(progress) else showOutside(progress)
