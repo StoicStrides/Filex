@@ -116,7 +116,7 @@ class TreeDocs(private val resolver: ContentResolver, private val tree: Uri) : D
     private fun read(uri: Uri): List<Doc> {
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
         val all = ArrayList<Doc>()
-        (resolver.query(uri, columns, null, null, null) ?: throw java.io.IOException("can't look inside")).use { c ->
+        (resolver.query(uri, columns, null, null) ?: throw java.io.IOException("can't look inside")).use { c ->
             while (c.moveToNext()) {
                 all += Doc(c.getString(0), c.getString(1) ?: continue, c.getString(2) ?: "application/octet-stream", if (c.isNull(3)) -1 else c.getLong(3))
             }
