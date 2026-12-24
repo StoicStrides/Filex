@@ -18,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 
@@ -68,7 +69,8 @@ class RealTorTest {
 
     @Test fun filesGoOutThroughTorAndComeBackIn() {
         say("Android ${android.os.Build.VERSION.SDK_INT}, which calls itself ${InetAddress.getLoopbackAddress()}")
-        val node = Shared(Tor(app))
+        val tor = Tor(app)
+        val node = Shared(tor)
         val secret = Random.nextBytes(32)
         val prefs = Prefs(app)
         val mum = FarPhone("b".repeat(16), "Mum", File(app.cacheDir, "mum"), node, quietMs = 60_000, waitMs = 4_000L..60_000L)
@@ -79,6 +81,10 @@ class RealTorTest {
         val now = { engine.state.value }
         mum.on { far.set(listOf(prefs.myId)); far.open() }
         timed("connected to Tor") { until("Tor", 240) { now().tor == 100 } }
+        // Why the first version never got through.
+        val port = Tor::class.java.getDeclaredField("port").apply { isAccessible = true }.getInt(tor)
+        say("calling Tor at ${InetAddress.getLoopbackAddress()}: ${runCatching { Socket(InetAddress.getLoopbackAddress(), port).close() }.exceptionOrNull() ?: "answers"}")
+        say("calling Tor at ${TorNode.HERE}: ${runCatching { Socket(TorNode.HERE, port).close() }.exceptionOrNull() ?: "answers"}")
         timed("found each other") { until("each other, ${now().people}", 400) { mum.ready && now().people.single().link is LinkState.Ready } }
 
         // From Mum to the real app, which asks first and then saves it where Android keeps files.

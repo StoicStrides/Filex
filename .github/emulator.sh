@@ -16,7 +16,8 @@ adb="$ANDROID_HOME/platform-tools/adb"
 timeout 300 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' || stop "It didn't start." emulator.log
 ./gradlew --console=plain :app:connectedDebugAndroidTest 2>&1 | tee gradle.log
 result=${PIPESTATUS[0]}
-"$adb" logcat -d -s FilexTest:I | sed -n 's/.*FilexTest: //p' | tail -45 | sed 's/^/::notice title=On Android::/'
+# GitHub shows ten notes at most, so it all goes in one.
+echo "::notice title=On Android::$("$adb" logcat -d -s FilexTest:I | sed -n 's/.*FilexTest: //p' | sed ":a;N;\$!ba;s/\n/%0A/g")"
 if [ "$result" != 0 ]; then
   echo "::error title=Build::$(grep -A8 "went wrong" gradle.log | tr '\n' ' ' | cut -c1-900)"
   "$adb" logcat -d -s AndroidRuntime:E | tail -25 | sed 's/^/::error title=Crash::/'
