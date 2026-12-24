@@ -15,6 +15,10 @@ import app.filex.core.Radio
 import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Trust
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.SequenceInputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -72,6 +76,7 @@ class Far(
 ) {
     /** One person, with a number below zero. Computers have the ones above. */
     inner class Person(val id: Int, val peer: String) : Radio {
+        private val answers = Onion.host(peers.myId, peer) == peers.myId
         private val out = events(id, peer)
         private val parcels = ArrayList<Parcel>()
         private var moving = false
@@ -114,8 +119,8 @@ class Far(
         val link: Link = Link(
             peers, disk(peer), this, NoWifi, main, now, watch, quietMs,
             direct = true, pairsByItself = false, free = { free(id) }, far = true,
+            dial = if (answers) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
         )
-        private val answers = Onion.host(peers.myId, peer) == peers.myId
         private var door: AutoCloseable? = null
         private var searching = false
         /** Whether there was a connection since this was turned on. */
@@ -204,7 +209,7 @@ class Far(
         internal fun go(hurry: Boolean = false) {
             if (!ready) return close()
             if (!searching || !open) return
-            val seed = Onion.seed(peers.secret(peer) ?: return, Onion.host(peers.myId, peer))
+            val seed = seed() ?: return
             if (answers) {
                 if (door == null) answer(seed, ++round)
             } else if (hurry) {
@@ -214,17 +219,20 @@ class Far(
             }
         }
 
+        private fun seed() = peers.secret(peer)?.let { Onion.seed(it, Onion.host(peers.myId, peer)) }
+
         private fun answer(seed: ByteArray, mine: Int) {
             // Something to hold on to until the real one is there.
             door = AutoCloseable {}
             worker.execute {
                 val made = runCatching {
                     node.host(seed) { s ->
-                        main {
-                            if (mine != round || !open) return@main shut(s)
+                        sort(s) { lane, streams ->
+                            if (mine != round || !open) return@sort shut(streams)
+                            if (lane != null) return@sort link.lane(lane, streams)
                             // Whoever calls has lost the old connection, even if this phone hasn't noticed yet.
                             link.disconnect()
-                            meet(s, false)
+                            meet(streams, false)
                         }
                     }
                 }.getOrNull()
@@ -235,6 +243,19 @@ class Far(
                 }
             }
         }
+
+        /** Finds out whether this is a new connection or one more route for the one that's there. */
+        private fun sort(s: Streams, then: (lane: String?, Streams) -> Unit) = thread(name = "filex-far-sort", isDaemon = true) {
+            val tooLong = Pipe.timer.schedule({ shut(s) }, 60, TimeUnit.SECONDS)
+            val lane = runCatching {
+                val inp = DataInputStream(s.input)
+                val start = ByteArray(Link.LANE_MAGIC.size).also(inp::readFully)
+                if (start.contentEquals(Link.LANE_MAGIC)) Protocol.hex(ByteArray(16).also(inp::readFully)) to s
+                else null to Streams(SequenceInputStream(ByteArrayInputStream(start), s.input), s.output, s.close)
+            }
+            tooLong.cancel(false)
+            lane.onSuccess { (id, streams) -> main { then(id, streams) } }.onFailure { shut(s) }
+        }.let { }
 
         private fun meet(s: Streams, first: Boolean) {
             searching = false

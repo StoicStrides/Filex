@@ -45,9 +45,10 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
             override val room = 10_000_000_000L
             override val inbox = File(dir, peer)
             override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as ByteArray) {
-                override fun read(b: ByteArray): Int {
-                    if (slow > 0) Thread.sleep(slow)
-                    return super.read(b)
+                /** [slow] is how many milliseconds 16 KB take. */
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (slow > 0) Thread.sleep((slow * len + 8_191) / 16_384)
+                    return super.read(b, off, len)
                 }
             }
             override fun save(file: File, meta: Msg.Meta): Boolean {

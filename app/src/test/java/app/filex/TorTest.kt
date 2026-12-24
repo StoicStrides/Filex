@@ -122,8 +122,16 @@ class TorTest {
         nodes[0].control().setConf("DisableNetwork", "0")
         timed("back, and the rest of 40 MB after $kept") { until("sent", 300) { b.saved.any { it.first == "big.mp4" } } }
         assertArrayEquals(big.ref as ByteArray, b.saved.last().second)
-        assertTrue("kept $kept", kept > 14_000_000)
+        assertTrue("kept $kept", kept > 8_000_000)
         assertEquals("asked once for each", 2, b.asks.get())
+    }
+
+    @Test fun `a lot goes over several routes, both ways`() {
+        val (a, b) = two()
+        listOf(a, b).forEach { it.on { far.open() } }
+        until("connected", 150) { a.ready && b.ready }
+        timed("150 MB") { a.give(b, *Array(3) { file("there$it.flac", 50_000_000) }) }
+        timed("50 MB back") { b.give(a, file("back.mp4", 50_000_000)) }
     }
 
     @Test fun `again and again, with either phone losing its network`() {

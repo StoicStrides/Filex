@@ -105,6 +105,8 @@ class Link(
      * files come in, and a file that was cut short goes on from where it stopped.
      */
     private val far: Boolean = false,
+    /** From far away: opens another connection to the same phone. Only the phone that calls can do that. */
+    private val dial: ((lane: Int) -> Streams)? = null,
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -152,7 +154,7 @@ class Link(
         if (far) {
             // What was cut short stays for a while, in case the rest still comes.
             val old = System.currentTimeMillis() - KEEP_MS
-            disk.inbox.listFiles { f -> !f.name.endsWith(PART) || f.lastModified() < old }?.forEach { it.delete() }
+            disk.inbox.listFiles { f -> !f.name.endsWith(PART) && !Basket.isMark(f) || f.lastModified() < old }?.forEach { it.delete() }
         } else {
             disk.inbox.deleteRecursively()
         }
@@ -181,6 +183,11 @@ class Link(
     fun rest(on: Boolean) {
         resting = on
         conn?.settle()
+    }
+
+    /** Another connection came in, and says that it's one of ours. */
+    fun lane(id: String, streams: Streams) {
+        conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.onLane(id, streams) ?: closeQuietly(streams)
     }
 
     /** Hands over something that was copied. False when nobody is connected, or it's far too long. */
@@ -308,16 +315,23 @@ class Link(
         @Volatile var gaveUpWifi = false
             private set
 
-        private inner class Incoming(val file: File, @Volatile var pipe: Pipe, from: Long = 0, val tag: Long = 0) {
-            val out: OutputStream = FileOutputStream(file, from > 0)
-            @Volatile var bytes = from
+        private inner class Incoming(val file: File, @Volatile var pipe: Pipe, from: Long = 0, val tag: Long = 0, val basket: Basket? = null) {
+            private val stream = if (basket == null) FileOutputStream(file, from > 0) else null
+            val out: OutputStream get() = stream!!
+            private var read = from
+            /** How much of it is here. */
+            var bytes: Long
+                get() = basket?.bytes ?: read
+                set(v) { read = v }
             @Volatile var failed = false
             @Volatile var unwanted = false
             var reportedAt = 0L
 
+            fun close() = runCatching { basket?.close() ?: out.close() }.isSuccess
+
             fun fail() {
                 failed = true
-                runCatching { out.close() }
+                close()
                 file.delete()
             }
         }
@@ -328,10 +342,23 @@ class Link(
 
         /** What the other phone already has. It says so once it's connected. */
         private val have = CompletableFuture<Have>()
-        private var ending = false
+        @Volatile private var ending = false
         private var theyRest = false
         private val mark = Protocol.hex(Handshake.random(4))
         private val tags = ConcurrentHashMap<Long, Long>()
+
+        // Several routes at once, from far away.
+        private val sizes = ConcurrentHashMap<Long, Pair<Long, Long>>()
+        private val lanes = Lanes(PIECE) { id, bytes -> onConfirmed(id, bytes) }
+        private val laneKeys = ConcurrentHashMap<String, ByteArray>()
+        private val laneReady = ConcurrentHashMap<String, CompletableFuture<Unit>>()
+        private val pieces = ConcurrentHashMap<Pipe, Long>()
+        private val opening = AtomicInteger()
+        private var usedAt = now()
+        @Volatile private var canSpread = false
+        /** The last file that the other phone has started with. */
+        private val begun = Object()
+        @Volatile private var lastBegun = 0L
 
         fun start() {
             events.onLink(LinkState.Connecting)
@@ -361,14 +388,18 @@ class Link(
             trusted = false
             ending = true
             have.cancel(false)
+            lanes.close()
+            synchronized(begun) { begun.notifyAll() }
             sender.shutdownNow()
             thread(isDaemon = true) {
                 bluetooth.close()
                 fast?.close()
+                pieces.keys.forEach { it.close() }
+                laneReady.values.forEach { it.cancel(false) }
             }
             wifi.close()
             session?.onLost()
-            incoming.values.forEach { runCatching { it.out.close() }; if (!far || it.unwanted) it.file.delete() }
+            incoming.values.forEach { it.close(); if (!far || it.unwanted) it.file.delete() }
         }
 
         // --- Frames, on a pipe's thread ----------------------------------------------------
@@ -379,7 +410,7 @@ class Link(
 
         override fun onFrame(pipe: Pipe, type: Int, data: ByteBuffer) {
             when (type) {
-                CHUNK, END, RESUME, BEGIN -> {
+                CHUNK, END, RESUME, BEGIN, PIECE, GOT, WHOLE -> {
                     // Trust is settled on the main thread, so let it catch up before refusing.
                     if (!trusted) CountDownLatch(1).let { main(it::countDown); it.await(5, TimeUnit.SECONDS) }
                     if (!trusted) return pipe.close()
@@ -387,6 +418,9 @@ class Link(
                         CHUNK -> onChunk(pipe, data)
                         END -> onEnd(pipe, data)
                         BEGIN -> if (far) onBegin(pipe, data)
+                        PIECE -> if (far) onPiece(pipe, data)
+                        GOT -> lanes.onConfirm(pipe, data.long)
+                        WHOLE -> if (far) onWhole(data)
                         else -> onResume(pipe, data)
                     }
                 }
@@ -397,7 +431,17 @@ class Link(
             }
         }
 
-        override fun onClosed(pipe: Pipe) = main {
+        override fun onClosed(pipe: Pipe) {
+            // Its pieces go over the others.
+            if (pipe !== bluetooth && far) {
+                pieces -= pipe
+                lanes.remove(pipe)
+                return main { if (conn === this) spread() }
+            }
+            onMainClosed(pipe)
+        }
+
+        private fun onMainClosed(pipe: Pipe) = main {
             if (conn === this) {
                 // Something may have been lost with a pipe that was in use until a moment ago.
                 val inUse = control === pipe || carrying === pipe || incoming.values.any { it.pipe === pipe } || now() - movedAt < 5_000
@@ -423,13 +467,55 @@ class Link(
             val size = data.long
             val tag = data.long
             val key = Protocol.hex(ByteArray(16).also(data::get))
-            if (from < 0) return main { if (conn === this) session?.onKnown(id, size) }
+            if (from < 0) {
+                began(id)
+                return main { if (conn === this) session?.onKnown(id, size) }
+            }
             tags[id] = tag
             val file = File(disk.inbox, key + PART)
             incoming.remove(id)?.fail()
-            incoming[id] = if (from > 0 && file.length() >= from && cut(file, from)) Incoming(file, pipe, from, tag) else {
-                Incoming(file, pipe, 0, tag).also { if (from > 0) it.fail() }
+            val inPieces = data.hasRemaining() && data.get().toInt() == 1
+            Basket.clean(file)
+            val start = if (from > 0 && file.length() >= from && cut(file, from)) from else 0
+            incoming[id] = Incoming(file, pipe, start, tag, if (inPieces) Basket(file, start, size) else null).also { if (start != from) it.fail() }
+            began(id)
+        }
+
+        private fun began(id: Long) = synchronized(begun) {
+            lastBegun = id
+            begun.notifyAll()
+        }
+
+        /** Part of a file, over any of the routes. It can be here before the message that the file is coming. */
+        private fun onPiece(pipe: Pipe, data: ByteBuffer) {
+            val id = data.long
+            val offset = data.long
+            synchronized(begun) {
+                val end = System.nanoTime() + 30_000_000_000
+                while (id > lastBegun && !ending && System.nanoTime() < end) begun.wait(1_000)
             }
+            val f = incoming[id]
+            if (f?.basket != null && !f.failed) {
+                if (f.unwanted) f.fail() else try {
+                    f.basket.put(offset, data)
+                } catch (_: java.io.IOException) {
+                    f.fail()
+                }
+                report(id, f)
+                if (f.basket.complete) finish(id, f, true)
+            }
+            // Also when it isn't needed any more, so that the route has room for something else.
+            val n = pieces.merge(pipe, 1L, Long::plus)!!
+            pipe.post(GOT, ByteBuffer.allocate(8).putLong(n).array())
+        }
+
+        /** Everything of a file has been sent, and this is how much that was. */
+        private fun onWhole(data: ByteBuffer) {
+            val id = data.long
+            val total = data.long
+            val f = incoming[id] ?: return
+            f.basket?.total = total
+            if (total < 0) finish(id, f, false) else if (f.failed || f.basket?.complete == true) finish(id, f, !f.failed)
         }
 
         private fun cut(file: File, length: Long) = runCatching { RandomAccessFile(file, "rw").use { it.setLength(length) } }.isSuccess
@@ -437,8 +523,8 @@ class Link(
         /** Tells the other phone what is left from last time. */
         private fun tellHave() = saver.execute {
             val parts = JSONArray()
-            disk.inbox.listFiles { f -> f.name.endsWith(PART) && f.length() > 0 }.orEmpty().sortedByDescending { it.lastModified() }.take(MOST_PARTS).forEach { f ->
-                runCatching { parts.put(JSONObject().put("k", f.name.removeSuffix(PART)).put("b", f.length()).put("h", f.inputStream().use { hash(it, Long.MAX_VALUE).second.hex })) }
+            disk.inbox.listFiles { f -> f.name.endsWith(PART) && Basket.sound(f) > 0 }.orEmpty().sortedByDescending { it.lastModified() }.take(MOST_PARTS).forEach { f ->
+                runCatching { parts.put(JSONObject().put("k", f.name.removeSuffix(PART)).put("b", Basket.sound(f)).put("h", f.inputStream().use { hash(it, Basket.sound(f)).second.hex })) }
             }
             val saved = JSONArray(synchronized(savedTags) { savedTags.toList() })
             val text = JSONObject().put("p", parts).put("s", saved).toString().toByteArray()
@@ -469,20 +555,28 @@ class Link(
                 // Most likely out of space. Keep reading, so the rest of the batch isn't lost too.
                 f.fail()
             }
+            report(id, f)
+        }
+
+        private fun report(id: Long, f: Incoming) {
             val t = now()
-            if (t - f.reportedAt > REPORT_MS) {
-                f.reportedAt = t
-                val bytes = f.bytes
-                main { if (conn === this) session?.onReceivedBytes(id, bytes) }
-            }
+            if (t - f.reportedAt <= REPORT_MS) return
+            f.reportedAt = t
+            val bytes = f.bytes
+            main { if (conn === this) session?.onReceivedBytes(id, bytes) }
         }
 
         private fun onEnd(pipe: Pipe, data: ByteBuffer) {
             val id = data.long
             val complete = data.get().toInt() == 1
             // An empty file has no chunks.
-            val f = incoming.remove(id) ?: Incoming(File(disk.inbox, "$id.part"), pipe)
-            val ok = complete && !f.failed && runCatching { f.out.close() }.isSuccess
+            finish(id, incoming[id] ?: Incoming(File(disk.inbox, "$id.part"), pipe).also { incoming[id] = it }, complete)
+        }
+
+        private fun finish(id: Long, f: Incoming, complete: Boolean) {
+            // The last pieces can arrive on two routes at once.
+            if (!incoming.remove(id, f)) return
+            val ok = f.close() && complete && !f.failed
             if (!ok) f.file.delete()
             // Out of the way of another file with the same name.
             val file = if (far && ok) File(disk.inbox, "$mark-$id").also { f.file.renameTo(it) } else f.file
@@ -523,7 +617,12 @@ class Link(
                     } else if (direct && first && data.size == 1) {
                         if (data[0].toInt() == 1) bluetooth.pace(REST_BEAT_MS, REST_QUIET_MS) else bluetooth.pace(quietMs / 5, quietMs)
                     }
-                    ABLE -> canFollow = (data.firstOrNull() ?: 0).toInt() and 1 != 0
+                    ABLE -> {
+                        canFollow = (data.firstOrNull() ?: 0).toInt() and 1 != 0
+                        canSpread = far && (data.firstOrNull() ?: 0).toInt() and 2 != 0
+                        if (canSpread) lanes.add(bluetooth, main = true)
+                    }
+                    LANE -> if (far && canSpread) onLaneNews(data)
                     WIFI_INVITE -> if (!direct) onInvite(data)
                     WIFI_FAILED -> {
                         // The other phone can be a step ahead, so catch up with it.
@@ -556,7 +655,7 @@ class Link(
                     trusted = true
                     outdated = false
                     control.post(NAME, peers.myName.toByteArray())
-                    if (!direct) control.post(ABLE, byteArrayOf(1))
+                    if (!direct || far) control.post(ABLE, byteArrayOf(if (far) 2 else 1))
                     if (far) tellHave()
                     showReady()
                     settle()
@@ -581,6 +680,7 @@ class Link(
 
         override fun onProgress(progress: Progress) {
             events.onProgress(progress)
+            if (!progress.finished && progress.totalBytes - progress.doneBytes > WORTH_IT) spread()
             if (progress.finished) main {
                 holdUntil = 0
                 if (conn === this && clocksWaiting && session?.busy == false) {
@@ -712,6 +812,12 @@ class Link(
 
         override fun stopSending() {
             stops.incrementAndGet()
+            // Also for a file that is already in line completely, or the other phone would keep waiting for the rest.
+            if (far && !ending) sizes.keys.toList().forEach {
+                sizes -= it
+                lanes.forget(it)
+                control.post(WHOLE, ByteBuffer.allocate(16).putLong(it).putLong(-1).array())
+            }
         }
 
         override fun stopReceiving() {
@@ -741,6 +847,7 @@ class Link(
                     carrying = pipe
                     if (far) {
                         total = begin(pipe, id, file, stop)
+                        if (total != KNOWN && canSpread) return@execute inPieces(id, file, total, stop)
                         if (total == KNOWN) return@execute main { if (conn === this) session?.run { onSentBytes(id, file.size); onSent(id, true) } }
                     }
                     (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
@@ -793,8 +900,122 @@ class Link(
                 bytes.takeIf { it in 1..file.size && stops.get() == stop }
                     ?.takeIf { disk.open(file.ref)?.use { i -> hash(i, bytes) } == bytes to theirs }
             } ?: 0
-            pipe.write(BEGIN, ByteBuffer.allocate(48).putLong(id).putLong(from).putLong(file.size).putLong(file.tag).put(Protocol.unhex(name)).array())
+            pipe.write(BEGIN, ByteBuffer.allocate(49).putLong(id).putLong(from).putLong(file.size).putLong(file.tag).put(Protocol.unhex(name)).put(if (canSpread) 1 else 0).array())
             return from
+        }
+
+        /** Hands a file to the routes, piece by piece. Returns when they have all of it, so that the next one can follow. */
+        private fun inPieces(id: Long, file: OutFile, from: Long, stop: Int) {
+            sizes[id] = from to file.size
+            val wanted = { stops.get() == stop }
+            var at = from
+            val ok = runCatching {
+                (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
+                    if (from > 0) skip(input, from)
+                    while (true) {
+                        val buffer = ByteArray(Lanes.PIECE)
+                        var n = 0
+                        while (n < buffer.size) {
+                            val got = input.read(buffer, n, buffer.size - n)
+                            if (got < 0) break
+                            n += got
+                        }
+                        if (n == 0) break
+                        if (!lanes.put(id, at, buffer, n, wanted)) throw java.io.IOException("not wanted any more")
+                        at += n
+                        if (n < buffer.size) break
+                    }
+                }
+            }.isSuccess
+            if (!ok) lanes.forget(id)
+            if (runCatching { bluetooth.write(WHOLE, ByteBuffer.allocate(16).putLong(id).putLong(if (ok) at else -1).array()) }.isFailure) return bluetooth.close()
+            main {
+                if (conn === this) {
+                    if (ok && at == from) session?.onSentBytes(id, at)
+                    session?.onSent(id, ok)
+                }
+            }
+        }
+
+        /** What the other phone has is what counts, not what went into Tor. */
+        private var shownAt = 0L
+        private fun onConfirmed(id: Long, bytes: Long) {
+            val (from, size) = sizes[id] ?: return
+            val t = now()
+            if (from + bytes < size && t - shownAt < REPORT_MS) return
+            shownAt = t
+            if (from + bytes >= size) {
+                sizes -= id
+                lanes.forget(id)
+            }
+            main { if (conn === this) session?.onSentBytes(id, from + bytes) }
+        }
+
+        // --- Routes ------------------------------------------------------------------------
+
+        /** Opens more routes while there is a lot to do. The phone that calls takes care of that for both. */
+        private fun spread() {
+            if (!canSpread || !trusted || session?.busy != true) return
+            usedAt = now()
+            val call = dial ?: return
+            while (lanes.count + opening.get() < 1 + EXTRA) {
+                opening.incrementAndGet()
+                thread(name = "filex-lane-call", isDaemon = true) {
+                    val made = runCatching {
+                        val id = Protocol.hex(Handshake.random(16))
+                        val key = Handshake.random(32)
+                        val ready = CompletableFuture<Unit>().also { laneReady[id] = it }
+                        control.post(LANE, Protocol.unhex(id) + key)
+                        try {
+                            ready.get(40, TimeUnit.SECONDS)
+                        } finally {
+                            laneReady -= id
+                        }
+                        val s = call(laneNumbers.incrementAndGet())
+                        runCatching { s.output.write(LANE_MAGIC + Protocol.unhex(id)); s.output.flush() }.onFailure { s.close() }.getOrThrow()
+                        s to key
+                    }.getOrNull()
+                    if (made == null) Thread.sleep(3_000)
+                    main {
+                        opening.decrementAndGet()
+                        if (made != null) openLane(made.first, made.second, true) else if (conn === this) spread()
+                    }
+                }
+            }
+        }
+
+        private fun onLaneNews(data: ByteArray) {
+            if (data.size < 16) return
+            val id = Protocol.hex(data.copyOf(16))
+            if (data.size == 48 && dial == null) {
+                if (laneKeys.size > 50) laneKeys.clear()
+                laneKeys[id] = data.copyOfRange(16, 48)
+                control.post(LANE, data.copyOf(16))
+            } else {
+                laneReady[id]?.complete(Unit)
+            }
+        }
+
+        fun onLane(id: String, s: Streams) {
+            val key = laneKeys.remove(id) ?: return closeQuietly(s)
+            openLane(s, key, false)
+        }
+
+        private fun openLane(s: Streams, key: ByteArray, first: Boolean) {
+            if (conn !== this || lanes.count > EXTRA * 2) return closeQuietly(s)
+            val pipe = Pipe(s, Handshake.fromKey(key, first), Lanes.PIECE, this, quietMs)
+            pieces[pipe] = 0
+            pipe.start()
+            lanes.add(pipe)
+            usedAt = now()
+            closeWhenIdle(pipe)
+        }
+
+        /** Routes that nobody uses would only cost battery. */
+        private fun closeWhenIdle(pipe: Pipe): Unit = later(IDLE_MS) {
+            if (conn !== this || !pieces.containsKey(pipe)) return@later
+            if (session?.busy == true) usedAt = now()
+            if (now() - usedAt >= IDLE_MS - 1_000) thread(isDaemon = true) { pipe.close() } else closeWhenIdle(pipe)
         }
 
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
@@ -859,6 +1080,8 @@ class Link(
         }
     }
 
+    private val laneNumbers = AtomicInteger()
+
     private fun encode(i: Invite) = JSONObject().put("a", i.attempt).put("n", i.network).put("p", i.password)
         .put("o", i.port).put("k", i.key).toString().toByteArray()
 
@@ -886,6 +1109,8 @@ class Link(
     }.getOrNull()
 
     companion object {
+        /** How a connection starts that belongs to one that is already there. A new one starts with "FILEX1". */
+        val LANE_MAGIC = "FILEXL".toByteArray()
         /** How many files are shown as cards. */
         const val MAX_ITEMS = 5
         private const val MAX_PREVIEW = 200_000
@@ -913,7 +1138,15 @@ class Link(
         /** Only between phones that are far apart. */
         private const val HAVE = 16
         private const val BEGIN = 17
+        private const val PIECE = 18
+        private const val GOT = 19
+        private const val WHOLE = 20
+        private const val LANE = 21
         private const val KNOWN = -1L
+        /** How many routes besides the first. More than this hardly makes it any faster. */
+        private const val EXTRA = 6
+        private const val WORTH_IT = 1_000_000L
+        private const val IDLE_MS = 30_000L
         private const val PART = ".part"
         private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
         private const val MOST_PARTS = 20

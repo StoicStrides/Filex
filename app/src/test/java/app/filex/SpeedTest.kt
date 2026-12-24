@@ -1,52 +1,62 @@
 package app.filex
 
-import app.filex.core.Streams
+import app.filex.core.Link
+import app.filex.core.OutFile
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.thread
+import org.junit.rules.TemporaryFolder
 import kotlin.random.Random
 
-/** How much the real Tor network carries, over one route and over several. Only for measuring. */
+/** How fast Filex sends over the real Tor network, over one route and over several. Only for measuring. */
 class SpeedTest {
+    @get:Rule val tmp = TemporaryFolder()
+
     @Before fun onlyWhenAsked() = assumeTrue(System.getenv("FILEX_TOR_SPEED") != null)
 
-    @Test fun `several routes at once`() {
-        val nodes = List(2) { TorTest.Real(it) }
-        nodes.forEach { n -> var p = 0; n.open { p = it }; until("Tor", 120) { p == 100 } }
-        val seed = Random.nextBytes(32)
-        val address = Onion.address(seed)
-        val got = AtomicLong()
-        val visitors = CopyOnWriteArrayList<Streams>()
-        val door = nodes[0].host(seed) { s ->
-            visitors += s
-            thread(isDaemon = true) {
-                val b = ByteArray(1 shl 16)
-                runCatching { while (true) { val n = s.input.read(b); if (n < 0) break; got.addAndGet(n.toLong()) } }
-            }
+    @Test fun `one route and several`() {
+        val secret = Random.nextBytes(32)
+        val (a, b) = listOf('a' to "Oppo", 'b' to "Mum").mapIndexed { i, (c, name) ->
+            FarPhone(c.toString().repeat(16), name, tmp.newFolder(), TorTest.Real(i), quietMs = 60_000, waitMs = 4_000L..60_000L)
         }
-        until("found", 200) { runCatching { nodes[1].dial(address, 20, 0).close() }.isSuccess }
-        for (round in 1..2) for (lanes in listOf(1, 2, 4, 6, 8, 12, 16)) {
-            val t = System.nanoTime()
-            val open = CopyOnWriteArrayList<Streams>()
-            val calls = List(lanes) { l -> thread(isDaemon = true) { runCatching { nodes[1].dial(address, 30, round * 1000 + lanes * 100 + l) }.onSuccess { open += it } } }
-            calls.forEach { it.join() }
-            val ready = (System.nanoTime() - t) / 1_000_000_000.0
-            val block = Random.nextBytes(1 shl 14)
-            var going = true
-            open.forEach { s -> thread(isDaemon = true) { runCatching { while (going) s.output.write(block) } } }
-            Thread.sleep(6_000)
-            val a = got.get()
-            val from = System.nanoTime()
-            Thread.sleep(12_000)
-            val speed = (got.get() - a) / ((System.nanoTime() - from) / 1e9) / 1e6
-            going = false
-            open.forEach { runCatching { it.close() } }
-            println("SPEED round $round: ${open.size} of $lanes routes, ready in %.1f s: %.2f MB/s".format(ready, speed))
+        a.secrets[b.myId] = secret
+        b.secrets[a.myId] = secret
+        a.on { far.set(listOf(b.myId)) }
+        b.on { far.set(listOf(a.myId)) }
+        for (round in 1..3) for (several in listOf(false, true)) {
+            listOf(a, b).forEach { it.on { far.open() } }
+            until("connected", 300) { a.ready && b.ready }
             Thread.sleep(2_000)
+            if (!several) listOf(a, b).forEach { p ->
+                val conn = p.on { Link::class.java.getDeclaredField("conn").apply { isAccessible = true }.get(far.everyone.first().link)!! }
+                conn.javaClass.getDeclaredField("canSpread").apply { isAccessible = true }.setBoolean(conn, false)
+            }
+            // Both directions, because only one of them can open routes.
+            val (from, to) = if (round % 2 == 1) a to b else b to a
+            val size = if (several) 100_000_000 else 20_000_000
+            val movie = OutFile(Random.nextBytes(size), "a.mp4", "video/mp4", size.toLong())
+            from.send(to, movie)
+            until("asked", 60) { to.ask != null }
+            val t = System.nanoTime()
+            to.answer(true)
+            val points = ArrayList<String>()
+            var done = 0L
+            var next = t + 5_000_000_000
+            while (to.saved.isEmpty() && System.nanoTime() - t < 240_000_000_000) {
+                Thread.sleep(20)
+                if (System.nanoTime() < next) continue
+                next += 5_000_000_000
+                val now = to.progress!!.doneBytes
+                points += "%.1f".format((now - done) / 5e6)
+                done = now
+            }
+            val took = (System.nanoTime() - t) / 1e9
+            val right = to.saved.firstOrNull()?.second?.contentEquals(movie.ref as ByteArray)
+            println("SPEED ${if (several) "several" else "one route"}: ${size / 1_000_000} MB in %.1f s, %.2f MB/s, right: $right, every 5 s: $points".format(took, size / took / 1e6))
+            to.saved.clear()
+            listOf(a, b).forEach { it.on { far.close() } }
+            Thread.sleep(3_000)
         }
-        door.close()
     }
 }

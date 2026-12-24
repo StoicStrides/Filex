@@ -87,24 +87,27 @@ class RealTorTest {
         say("calling Tor at ${TorNode.HERE}: ${runCatching { Socket(TorNode.HERE, port).close() }.exceptionOrNull() ?: "answers"}")
         timed("found each other") { until("each other, ${now().people}", 400) { mum.ready && now().people.single().link is LinkState.Ready } }
 
-        // From Mum to the real app, which asks first and then saves it where Android keeps files.
-        val photo = OutFile(Random.nextBytes(4_000_000), "from mum.bin", "application/octet-stream", 4_000_000)
-        mum.send(prefs.myId, photo)
-        until("asked", 90) { now().guest != null }
-        assertEquals(Scene.ASKED, now().copy(allowed = true).scene)
-        main { engine.answer(true) }
-        timed("4 MB in") { until("got it", 400) { now().progress?.outcome == Outcome.DONE && now().received.size == 1 } }
-        val saved = now().received.single()
-        assertArrayEquals(photo.ref as ByteArray, app.contentResolver.openInputStream(saved.uri)!!.use { it.readBytes() })
+        for ((round, mb) in listOf(4, 25).withIndex()) {
+            // From Mum to the real app, which asks first and then saves it where Android keeps files.
+            val photo = OutFile(Random.nextBytes(mb * 1_000_000), "from mum $mb.bin", "application/octet-stream", mb * 1_000_000L)
+            mum.send(prefs.myId, photo)
+            until("asked", 90) { now().guest != null }
+            assertEquals(Scene.ASKED, now().copy(allowed = true).scene)
+            main { engine.answer(true) }
+            timed("$mb MB in") { until("got it", 400) { now().progress?.outcome == Outcome.DONE && now().received.size == 1 } }
+            val saved = now().received.single()
+            assertArrayEquals(photo.ref as ByteArray, app.contentResolver.openInputStream(saved.uri)!!.use { it.readBytes() })
 
-        // And the same file back, the way a person would send it.
-        main { engine.finish(); engine.add(listOf(saved.uri)) }
-        until("chosen", 20) { now().files.size == 1 && !now().adding }
-        main { engine.arm(now().people.single().id); engine.send() }
-        until("Mum is asked", 90) { mum.ask != null }
-        mum.answer(true)
-        timed("4 MB out") { until("Mum has it", 400) { mum.saved.size == 1 && now().people.single().waiting == 0 } }
-        assertArrayEquals(photo.ref as ByteArray, mum.saved.single().second)
+            // And the same file back, the way a person would send it.
+            main { engine.finish(); engine.add(listOf(saved.uri)) }
+            until("chosen", 20) { now().files.size == 1 && !now().adding }
+            main { engine.arm(now().people.single().id); engine.send() }
+            until("Mum is asked", 90) { mum.ask != null }
+            mum.answer(true)
+            timed("$mb MB out") { until("Mum has it", 400) { mum.saved.size == round + 1 && now().people.single().waiting == 0 } }
+            assertArrayEquals(photo.ref as ByteArray, mum.saved.last().second)
+            main { engine.finish() }
+        }
 
         // Closed and opened again, like switching to another app for a while.
         main { engine.setFar(mum.myId, false) }

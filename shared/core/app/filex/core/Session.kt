@@ -221,7 +221,13 @@ class Session(
             is Msg.Refuse -> outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, if (msg.needed < 0) Outcome.BUSY else Outcome.NO_ROOM, msg.needed) }
             is Msg.Saved -> {
                 val o = outgoing?.takeIf { msg.id in it.ids && msg.id !in it.failed } ?: return
-                if (msg.ok) o.saved += msg.id else o.failed += msg.id
+                if (msg.ok) {
+                    o.saved += msg.id
+                    // From far away, this can come before the last parts have been confirmed.
+                    o.files[(msg.id - o.first).toInt()].size.takeIf { it >= 0 }?.let { o.sentBytes[msg.id] = it }
+                } else {
+                    o.failed += msg.id
+                }
                 reportSending(o)
             }
             is Msg.Cancel -> if (msg.bySender) {
@@ -275,7 +281,7 @@ class Session(
     }
 
     fun onSentBytes(id: Long, bytes: Long) {
-        val o = outgoing?.takeIf { id in it.ids } ?: return
+        val o = outgoing?.takeIf { id in it.ids && id !in it.saved } ?: return
         o.sentBytes[id] = bytes
         reportSending(o)
     }
