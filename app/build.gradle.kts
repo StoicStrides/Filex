@@ -32,7 +32,13 @@ android {
         }
     }
 
+    // For running on an Android emulator, see RealTorTest.
+    defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    sourceSets.getByName("test").kotlin.srcDirs("src/sharedTest/java")
+    sourceSets.getByName("androidTest").kotlin.srcDirs("src/sharedTest/java")
+
     buildTypes {
+        debug { ndk { abiFilters += "x86_64" } }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
@@ -74,6 +80,9 @@ dependencies {
     testImplementation(platform("androidx.compose:compose-bom:2025.10.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test:rules:1.7.0")
 }
 
 extra["shipped"] = "releaseRuntimeClasspath"

@@ -27,7 +27,7 @@ class FarAwayTest {
     private class Pretend : Node {
         @Volatile var opened = 0
         @Volatile var isOpen = false
-        override fun open(onReady: (Boolean) -> Unit) { opened++; isOpen = true }
+        override fun open(onProgress: (Int) -> Unit) { opened++; isOpen = true; onProgress(45) }
         override fun close() { isOpen = false }
         override fun host(seed: ByteArray, onStreams: (Streams) -> Unit) = throw IOException()
         override fun dial(address: String) = throw IOException()
@@ -79,6 +79,7 @@ class FarAwayTest {
         assertTrue(engine.state.value.farPaused)
         wifi(true)
         assertTrue(node.isOpen && !engine.state.value.farPaused)
+        assertEquals("Connecting to Tor, 45%", engine.state.value.let { it.standing(it.people.single()) })
         wifi(false)
         assertFalse("and it stops when the Wi-Fi goes", node.isOpen)
         engine.setFarMobile(true)

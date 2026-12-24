@@ -1,0 +1,88 @@
+package app.filex
+
+import app.filex.core.Ask
+import app.filex.core.Disk
+import app.filex.core.LinkState
+import app.filex.core.Msg
+import app.filex.core.OutFile
+import app.filex.core.Peers
+import app.filex.core.Progress
+import app.filex.core.Stage
+import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/** A phone with everything that long distance needs, except a screen and Tor. */
+class FarPhone(override val myId: String, override val myName: String, val dir: File, node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L) : Peers {
+    private val exec = Executors.newSingleThreadExecutor()
+    fun <R> on(f: FarPhone.() -> R): R = exec.submit(Callable { f() }).get()
+
+    val secrets = ConcurrentHashMap<String, ByteArray>()
+    override val hasPeers get() = secrets.isNotEmpty()
+    override fun secret(id: String) = secrets[id]
+    override fun name(id: String): String? = null
+    override fun remember(id: String, secret: ByteArray) { secrets[id] = secret }
+    override fun rename(id: String, name: String) = Unit
+
+    val saved = CopyOnWriteArrayList<Pair<String, ByteArray>>()
+    @Volatile var onSave: () -> Unit = {}
+    @Volatile var slow = 0L
+    @Volatile var free = true
+    @Volatile var link: LinkState = LinkState.Off
+    @Volatile var ask: Ask? = null
+    @Volatile var stage: Stage? = null
+    @Volatile var progress: Progress? = null
+    @Volatile var waiting: List<Parcel> = emptyList()
+    @Volatile var refused = 0
+    val asks = AtomicInteger()
+    val history = CopyOnWriteArrayList<Progress>()
+
+    val far: Far = Far(this, node, { exec.execute(it) }, { System.nanoTime() / 1_000_000 }, disk = { peer ->
+        object : Disk {
+            override val room = 10_000_000_000L
+            override val inbox = File(dir, peer)
+            override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as ByteArray) {
+                override fun read(b: ByteArray): Int {
+                    if (slow > 0) Thread.sleep(slow)
+                    return super.read(b)
+                }
+            }
+            override fun save(file: File, meta: Msg.Meta): Boolean {
+                saved += meta.name to file.readBytes()
+                onSave()
+                return true
+            }
+        }
+    }, free = { free }, events = { _, _ ->
+        object : FarEvents {
+            override fun onLink(state: LinkState) { link = state }
+            override fun onBump() = Unit
+            override fun onProgress(progress: Progress) { this@FarPhone.progress = progress; if (progress.finished) history += progress }
+            override fun onUnsent(unsent: List<OutFile>) = Unit
+            override fun onPeerStage(stage: Stage?) { this@FarPhone.stage = stage }
+            override fun onPeerPreview(index: Int, image: ByteArray) = Unit
+            override fun onPeerDrag(position: Float) = Unit
+            override fun onAsked(ask: Ask?) { this@FarPhone.ask = ask; if (ask != null) asks.incrementAndGet() }
+            override fun onWaiting(parcels: List<Parcel>) { waiting = parcels }
+            override fun onRefused(parcel: Parcel) { refused++ }
+        }
+    }, quietMs = quietMs, waitMs = waitMs)
+
+    fun send(to: FarPhone, vararg files: OutFile) = send(to.myId, *files)
+    fun send(to: String, vararg files: OutFile) = on {
+        far.person(to)!!.send(Parcel(files.toList(), Stage(files.size, files.sumOf { it.size }, files.map { Stage.Item(it.name, it.mime) })))
+    }
+    fun answer(yes: Boolean) = on { far.everyone.forEach { it.link.session?.answer(yes) } }
+    val ready get() = link is LinkState.Ready
+}
+
+fun until(what: String, seconds: Int = 15, test: () -> Boolean) {
+    val end = System.nanoTime() + seconds * 1_000_000_000L
+    while (!test()) {
+        if (System.nanoTime() > end) throw AssertionError("still waiting: $what")
+        Thread.sleep(10)
+    }
+}

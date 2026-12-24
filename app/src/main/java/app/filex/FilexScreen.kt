@@ -389,7 +389,7 @@ private fun Waiting(s: UiState, act: Actions) {
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                 Text("${files(p.waiting)} for ${p.name}", color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    if (p.asked) "Waiting for a yes" else if (p.link is LinkState.Ready) "Getting ready" else if (s.farPaused) "Waiting for Wi-Fi" else "Waiting for them to open Filex",
+                    if (p.asked) "Waiting for a yes" else if (p.link is LinkState.Ready) "Getting ready" else s.standing(p),
                     color = tone.soft, fontSize = 14.sp,
                 )
             }

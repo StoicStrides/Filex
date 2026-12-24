@@ -81,6 +81,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
         disk = { peer -> storage.inboxFrom(peer) },
         free = { id -> !link.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
         events = { id, _ -> Away(id) },
+        onProgress = { percent -> _state.update { it.copy(tor = percent) } },
     )
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private var watching: ConnectivityManager.NetworkCallback? = null

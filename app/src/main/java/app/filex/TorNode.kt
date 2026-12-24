@@ -27,20 +27,23 @@ abstract class TorNode : Node {
 
     @Volatile private var turn = 0
 
-    override fun open(onReady: (Boolean) -> Unit) {
+    override fun open(onProgress: (Int) -> Unit) {
         val mine = ++turn
         thread(name = "filex-tor", isDaemon = true) {
-            var told = false
+            var told = -1
             while (mine == turn) {
-                val there = runCatching {
+                val now = runCatching {
                     val c = control()
                     if (mine == turn && c.getConf("DisableNetwork").firstOrNull()?.value != "0") c.setConf("DisableNetwork", "0")
-                    "PROGRESS=100" in c.getInfo("status/bootstrap-phase") && c.getInfo("status/circuit-established") == "1"
-                }.getOrDefault(false)
+                    val percent = Regex("PROGRESS=(\\d+)").find(c.getInfo("status/bootstrap-phase"))?.groupValues?.get(1)?.toInt() ?: 0
+                    if (percent == 100 && c.getInfo("status/circuit-established") != "1") 99 else percent
+                }.getOrDefault(0)
                 // Tor finds a new way by itself after a hiccup. What's connected is still connected.
-                if (there && !told && mine == turn) onReady(true)
-                told = told || there
-                Thread.sleep(if (told) 30_000 else 500)
+                if (now > told && mine == turn) {
+                    told = now
+                    onProgress(now)
+                }
+                Thread.sleep(if (told == 100) 30_000 else 500)
             }
         }
     }
@@ -74,7 +77,7 @@ abstract class TorNode : Node {
         // Tor gives up by itself, but not always.
         val tooLong = Pipe.timer.schedule({ thread(isDaemon = true) { runCatching { s.close() } } }, 75, TimeUnit.SECONDS)
         try {
-            s.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5_000)
+            s.connect(InetSocketAddress(HERE, port), 5_000)
             s.tcpNoDelay = true
             ask(s, address)
             return Streams(s.getInputStream(), s.getOutputStream(), s::close)
@@ -103,6 +106,9 @@ abstract class TorNode : Node {
     }
 
     companion object {
+        /** This phone, where Tor listens. Not getLoopbackAddress(), which is ::1 on Android, and nobody answers there. */
+        val HERE: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+
         /** On the private address, so it can't clash with anything. */
         const val PORT = 47_802
     }

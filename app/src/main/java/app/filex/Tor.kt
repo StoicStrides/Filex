@@ -14,7 +14,6 @@ import net.freehaven.tor.control.TorControlConnection
 import org.torproject.jni.TorService
 import java.io.File
 import java.io.IOException
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -23,6 +22,7 @@ import kotlin.concurrent.thread
 class Tor(private val app: Context) : TorNode() {
     @Volatile private var service: TorService? = null
     private var bound = false
+    private var settled = false
     override var port = 0
         private set
     private val doors = AtomicInteger()
@@ -49,12 +49,17 @@ class Tor(private val app: Context) : TorNode() {
     @Synchronized
     override fun control(): TorControlConnection {
         if (!bound) {
-            port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+            port = ServerSocket(0, 1, HERE).use { it.localPort }
             TorService.getTorrc(app).writeText(settings(port))
             bound = app.bindService(Intent(app, TorService::class.java), connection, Context.BIND_AUTO_CREATE)
         }
         repeat(150) {
-            service?.torControlConnection?.let { return it }
+            service?.torControlConnection?.let {
+                // The library has a few things to say to Tor first, and would trip over somebody else talking.
+                if (!settled) Thread.sleep(1_000)
+                settled = true
+                return it
+            }
             Thread.sleep(200)
         }
         throw IOException("Tor didn't start")

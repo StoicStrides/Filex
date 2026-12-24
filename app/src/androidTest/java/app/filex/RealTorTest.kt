@@ -1,0 +1,116 @@
+package app.filex
+
+import android.Manifest
+import android.util.Log
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import app.filex.core.LinkState
+import app.filex.core.OutFile
+import app.filex.core.Outcome
+import app.filex.core.Streams
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.random.Random
+
+/**
+ * Filex as it is, on Android, over the public Tor network. The other phone is a second Filex in the same
+ * process, so everything goes out to the internet and comes back in. GitHub runs this for every pull request.
+ */
+@RunWith(AndroidJUnit4::class)
+class RealTorTest {
+    @get:Rule val allowed: GrantPermissionRule = GrantPermissionRule.grant(
+        Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN,
+        Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.POST_NOTIFICATIONS,
+    )
+    private val app = ApplicationProvider.getApplicationContext<FilexApp>()
+
+    /** One Tor for both. */
+    private class Shared(private val tor: Tor) : Node {
+        private val all = CopyOnWriteArrayList<(Int) -> Unit>()
+        private var last = 0
+        private var open = 0
+
+        @Synchronized override fun open(onProgress: (Int) -> Unit) {
+            all += onProgress
+            if (open++ == 0) tor.open { p -> last = p; say("Tor is at $p%"); all.forEach { it(p) } } else onProgress(last)
+        }
+        @Synchronized override fun close() {
+            if (--open == 0) {
+                all.clear()
+                last = 0
+                tor.close()
+            }
+        }
+        override fun host(seed: ByteArray, onStreams: (Streams) -> Unit) = runCatching { tor.host(seed) { say("a visitor"); onStreams(it) } }.also { say("door: ${it.exceptionOrNull() ?: "open"}") }.getOrThrow()
+        override fun dial(address: String) = runCatching { tor.dial(address) }.also { say("call: ${it.exceptionOrNull() ?: "through"}") }.getOrThrow()
+    }
+
+    private fun <R> main(block: () -> R): R {
+        var r: Result<R>? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { r = runCatching(block) }
+        return r!!.getOrThrow()
+    }
+
+    private fun timed(what: String, block: () -> Unit) {
+        val t = System.nanoTime()
+        block()
+        say("$what: ${(System.nanoTime() - t) / 100_000_000 / 10.0} s")
+    }
+
+    @Test fun filesGoOutThroughTorAndComeBackIn() {
+        say("Android ${android.os.Build.VERSION.SDK_INT}, which calls itself ${InetAddress.getLoopbackAddress()}")
+        val node = Shared(Tor(app))
+        val secret = Random.nextBytes(32)
+        val prefs = Prefs(app)
+        val mum = FarPhone("b".repeat(16), "Mum", File(app.cacheDir, "mum"), node, quietMs = 60_000, waitMs = 4_000L..60_000L)
+        prefs.remember(mum.myId, secret)
+        prefs.rename(mum.myId, "Mum")
+        mum.secrets[prefs.myId] = secret
+        val engine = main { Engine(app, node).also { it.setFarMobile(true); it.setFarAlways(true); it.setFar(mum.myId, true) } }
+        val now = { engine.state.value }
+        mum.on { far.set(listOf(prefs.myId)); far.open() }
+        timed("connected to Tor") { until("Tor", 240) { now().tor == 100 } }
+        timed("found each other") { until("each other, ${now().people}", 400) { mum.ready && now().people.single().link is LinkState.Ready } }
+
+        // From Mum to the real app, which asks first and then saves it where Android keeps files.
+        val photo = OutFile(Random.nextBytes(4_000_000), "from mum.bin", "application/octet-stream", 4_000_000)
+        mum.send(prefs.myId, photo)
+        until("asked", 90) { now().guest != null }
+        assertEquals(Scene.ASKED, now().copy(allowed = true).scene)
+        main { engine.answer(true) }
+        timed("4 MB in") { until("got it", 400) { now().progress?.outcome == Outcome.DONE && now().received.size == 1 } }
+        val saved = now().received.single()
+        assertArrayEquals(photo.ref as ByteArray, app.contentResolver.openInputStream(saved.uri)!!.use { it.readBytes() })
+
+        // And the same file back, the way a person would send it.
+        main { engine.finish(); engine.add(listOf(saved.uri)) }
+        until("chosen", 20) { now().files.size == 1 && !now().adding }
+        main { engine.arm(now().people.single().id); engine.send() }
+        until("Mum is asked", 90) { mum.ask != null }
+        mum.answer(true)
+        timed("4 MB out") { until("Mum has it", 400) { mum.saved.size == 1 && now().people.single().waiting == 0 } }
+        assertArrayEquals(photo.ref as ByteArray, mum.saved.single().second)
+
+        // Closed and opened again, like switching to another app for a while.
+        main { engine.setFar(mum.myId, false) }
+        mum.on { far.close() }
+        Thread.sleep(5_000)
+        assertTrue(now().tor == 0)
+        main { engine.setFar(mum.myId, true) }
+        mum.on { far.open() }
+        timed("found each other again") { until("each other again", 400) { mum.ready && now().people.single().link is LinkState.Ready } }
+    }
+
+    private companion object {
+        fun say(text: String) = Log.i("FilexTest", text).let { }
+    }
+}

@@ -58,6 +58,8 @@ data class UiState(
     val guests: Map<Int, Guest> = emptyMap(),
     val farMobile: Boolean = false,
     val farAlways: Boolean = false,
+    /** How far this phone is with connecting to Tor. It's there at 100. */
+    val tor: Int = 0,
     /** Someone is turned on, but there's no Wi-Fi, and mobile data isn't allowed. */
     val farPaused: Boolean = false,
     /** Who the files on the screen are for, or from: a computer's or a person's number, or [Engine.PHONE]. */
@@ -114,6 +116,14 @@ data class UiState(
             files.isNotEmpty() -> Scene.CHOSEN
             else -> Scene.IDLE
         }
+
+    /** Where things stand with someone far away. Never blames them for something on this side. */
+    fun standing(p: Person) = when {
+        p.link is LinkState.Ready -> "Connected"
+        farPaused -> "Waiting for Wi-Fi"
+        tor < 100 -> "Connecting to Tor, $tor%"
+        else -> "Looking for their phone"
+    }
 
     /** The computers that are connected. */
     val computers get() = pcs.filter { it.link is LinkState.Ready }

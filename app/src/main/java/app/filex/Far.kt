@@ -22,8 +22,8 @@ import kotlin.concurrent.thread
 
 /** A private way from one phone to another over the internet. */
 interface Node {
-    /** Opens the way, or closes it. [onReady] hears on any thread when it's open and when it isn't. */
-    fun open(onReady: (Boolean) -> Unit)
+    /** Opens the way, or closes it. [onProgress] hears on any thread how far that is. It's open at 100. */
+    fun open(onProgress: (Int) -> Unit)
     fun close()
 
     /** Answers at the address that belongs to [seed]. Takes a moment. */
@@ -67,6 +67,8 @@ class Far(
     private val quietMs: Long = 60_000,
     private val waitMs: LongRange = 4_000L..60_000L,
     private val againMs: Long = 12_000,
+    /** How far the way out is, from 0 to 100. */
+    private val onProgress: (Int) -> Unit = {},
 ) {
     /** One person, with a number below zero. Computers have the ones above. */
     inner class Person(val id: Int, val peer: String) : Radio {
@@ -290,10 +292,12 @@ class Far(
         val mine = ++turn
         // In order with closing, so that quick changes don't end up the wrong way round.
         worker.execute {
-            node.open { r ->
+            node.open { percent ->
                 main {
-                    if (mine != turn || ready == r) return@main
-                    ready = r
+                    if (mine != turn) return@main
+                    onProgress(percent)
+                    if (ready || percent < 100) return@main
+                    ready = true
                     people.values.forEach { it.go() }
                 }
             }
@@ -306,6 +310,7 @@ class Far(
         open = false
         turn++
         ready = false
+        onProgress(0)
         settle()
         // After the doors, which need it to close.
         worker.execute { runCatching { node.close() } }

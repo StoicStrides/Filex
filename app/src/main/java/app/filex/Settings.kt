@@ -101,7 +101,10 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
                     Modifier.fillMaxWidth().toggleable(p.on, role = Role.Switch) { act.feel.press(); act.setFar(p.peer, it) }.padding(horizontal = 18.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(p.name, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        if (p.on) Text(s.standing(p), color = tone.soft, fontSize = 14.sp)
+                    }
                     Switch(
                         p.on, null,
                         colors = SwitchDefaults.colors(
