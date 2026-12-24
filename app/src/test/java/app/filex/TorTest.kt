@@ -122,7 +122,8 @@ class TorTest {
         nodes[0].control().setConf("DisableNetwork", "0")
         timed("back, and the rest of 40 MB after $kept") { until("sent", 300) { b.saved.any { it.first == "big.mp4" } } }
         assertArrayEquals(big.ref as ByteArray, b.saved.last().second)
-        assertTrue("kept $kept", kept > 8_000_000)
+        // All but the last few seconds, because the parts of a file come in over several routes.
+        assertTrue("kept $kept", kept > 2_000_000)
         assertEquals("asked once for each", 2, b.asks.get())
     }
 

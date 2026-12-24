@@ -96,27 +96,6 @@ jobs:
         if: always()
         run: python3 .github/failed-tests.py app/build/outputs/androidTest-results
 
-  # For finding out how fast Tor can be. Not needed afterwards.
-  speed:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: |
-            25
-            21
-      - uses: gradle/actions/setup-gradle@v4
-      - run: |
-          sudo apt-get install -y -q tor > /dev/null; sudo systemctl stop tor || true
-          python3 app/src/test/tor/network.py /tmp/tornet public
-          echo 'tasks.withType<Test>().configureEach { executable = System.getenv("JAVA_HOME_25_X64") + "/bin/java" }' >> app/build.gradle.kts
-          FILEX_TOR_SPEED=1 ./gradlew -q :app:testDebugUnitTest --tests '*SpeedTest*' || true
-          echo "::notice title=Speed::$(grep -h 'SPEED\|<failure' app/build/test-results/testDebugUnitTest/*SpeedTest.xml | sed 's/.*SPEED //' | cut -c1-300 | sed ':a;N;$!ba;s/\n/%0A/g')"
-
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
