@@ -454,8 +454,9 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
                 val before = online
                 if (before == now) return
                 online = now
+                val was = far.open
                 reach()
-                if (before != null && before.first != n) far.moved()
+                if (was && before != null && before.first != n) far.moved()
             }
 
             override fun onLost(n: Network) {
@@ -713,7 +714,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
         }
 
         override fun onWaiting(parcels: List<Parcel>) = person { p ->
-            p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.asked == true)
+            p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true)
         }
 
         override fun onRefused(parcel: Parcel) {

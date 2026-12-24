@@ -16,7 +16,8 @@ import sys
 import time
 
 home = pathlib.Path(sys.argv[1])
-AUTHORITIES, RELAYS, CLIENTS = 4, 5, 2
+# With few relays, Tor runs out of ways once some of them have looked dead for a while.
+AUTHORITIES, RELAYS, CLIENTS = 4, 16, 2
 
 
 def stop():

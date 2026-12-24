@@ -39,6 +39,8 @@ interface Radio {
     fun rest()
     /** Leaves the phone it last connected to alone for a while. */
     fun avoidLast(ms: Long)
+    /** The other phone went silent, so the way there is broken somewhere, maybe on this side. */
+    fun silence() = Unit
 }
 
 data class Invite(val attempt: Int, val network: String, val password: String, val port: Int, val key: String)
@@ -183,6 +185,11 @@ class Link(
     fun rest(on: Boolean) {
         resting = on
         conn?.settle()
+    }
+
+    /** Finds out if the other phone still answers, and looks for it again if not. [then] is called when it does. */
+    fun check(then: () -> Unit = {}) {
+        conn?.check(then)
     }
 
     /** Another connection came in, and says that it's one of ours. */
@@ -386,6 +393,19 @@ class Link(
             if (resting) bluetooth.pace(REST_BEAT_MS, REST_QUIET_MS * 3 / 2) else bluetooth.pace(quietMs / 5, quietMs * 3 / 2)
         }
 
+        fun check(then: () -> Unit) {
+            if (!far || !trusted) return
+            val before = bluetooth.heard
+            // Every version answers this with a heartbeat.
+            control.post(RESTING, byteArrayOf(if (resting) 1 else 0))
+            listen(before, now() + CHECK_MS, then)
+        }
+
+        private fun listen(before: Long, until: Long, then: () -> Unit): Unit = later(CHECK_MS / 50) {
+            if (conn !== this || !trusted) return@later
+            if (bluetooth.heard != before) then() else if (now() < until) listen(before, until, then) else bluetooth.giveUp()
+        }
+
         /** Slow when either phone is out of sight, so that it can sleep in between. */
         private fun farPace() {
             val slow = resting || theyRest
@@ -463,6 +483,7 @@ class Link(
                 if (control === pipe) {
                     control = fast?.takeIf { fastUp } ?: bluetooth
                 }
+                if (far && pipe.silent) radio.silence()
                 // Halfway through a file, start over: then both phones agree on what arrived.
                 if (midway || !bluetoothUp && !fastUp) drop(this) else if (lostWifi) wifiLost()
             }
@@ -1196,6 +1217,8 @@ class Link(
         private const val MOST_PARTS = 20
         private const val MOST_TAGS = 5_000
         private const val FAR_REST_BEAT_MS = 150_000L
+        /** Even a slow route through Tor answers sooner than this. */
+        private const val CHECK_MS = 10_000L
 
         private const val FAR_CHUNK = 16 * 1024
         private const val BLUETOOTH_CHUNK = 4 * 1024

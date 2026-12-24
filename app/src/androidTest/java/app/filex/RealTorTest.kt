@@ -1,6 +1,7 @@
 package app.filex
 
 import android.Manifest
+import android.net.ConnectivityManager
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -39,10 +40,12 @@ class RealTorTest {
         private val all = CopyOnWriteArrayList<(Int) -> Unit>()
         private var last = 0
         private var open = 0
+        @Volatile var starts = 0
 
         @Synchronized override fun open(onProgress: (Int) -> Unit) {
             all += onProgress
-            if (open++ == 0) tor.open { p -> last = p; say("Tor is at $p%"); all.forEach { it(p) } } else onProgress(last)
+            if (open++ == 0) starts++
+            if (open == 1) tor.open { p -> last = p; say("Tor is at $p%"); all.forEach { it(p) } } else onProgress(last)
         }
         @Synchronized override fun close() {
             if (--open == 0) {
@@ -51,6 +54,7 @@ class RealTorTest {
                 tor.close()
             }
         }
+        override fun forget() = tor.forget()
         override fun host(seed: ByteArray, onStreams: (Streams) -> Unit) = runCatching { tor.host(seed) { say("a visitor"); onStreams(it) } }.also { say("door: ${it.exceptionOrNull() ?: "open"}") }.getOrThrow()
         override fun dial(address: String, seconds: Long, lane: Int) = runCatching { tor.dial(address, seconds, lane) }.also { say("call: ${it.exceptionOrNull() ?: "through"}") }.getOrThrow()
     }
@@ -106,6 +110,28 @@ class RealTorTest {
             mum.answer(true)
             timed("$mb MB out") { until("Mum has it", 400) { mum.saved.size == round + 1 && now().people.single().waiting == 0 } }
             assertArrayEquals(photo.ref as ByteArray, mum.saved.last().second)
+            main { engine.finish() }
+        }
+
+        // From Wi-Fi to mobile data, and back. Android only tells Filex, and Tor would never notice.
+        val networks = app.getSystemService(ConnectivityManager::class.java)
+        for (wifi in listOf("disable", "enable")) {
+            // They share Tor here, and only this phone moves.
+            mum.on { far.close() }
+            Thread.sleep(3_000)
+            val before = networks.activeNetwork
+            val starts = node.starts
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("svc wifi $wifi").close()
+            timed("Wi-Fi $wifi, until Android has another network") { until("another network", 90) { networks.activeNetwork.let { it != null && it != before } } }
+            until("a new start for Tor", 20) { node.starts > starts }
+            mum.on { far.open() }
+            timed("found each other on the other network") { until("each other there", 400) { mum.ready && now().people.single().link is LinkState.Ready } }
+            val note = OutFile(Random.nextBytes(500_000), "$wifi.bin", "application/octet-stream", 500_000)
+            mum.send(prefs.myId, note)
+            until("asked there", 90) { now().guest != null }
+            main { engine.answer(true) }
+            until("got it there", 200) { now().progress?.outcome == Outcome.DONE && now().received.size == 1 }
+            assertArrayEquals(note.ref as ByteArray, app.contentResolver.openInputStream(now().received.single().uri)!!.use { it.readBytes() })
             main { engine.finish() }
         }
 

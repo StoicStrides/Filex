@@ -13,9 +13,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -51,15 +54,67 @@ class TorTest {
         }
     }
 
+    /**
+     * The way from Tor to the internet. What's connected can go silent without closing, like when a phone
+     * leaves a network. New connections work, like over the network that comes after.
+     */
+    internal class Way : AutoCloseable {
+        private val door = ServerSocket(0, 50, TorNode.HERE)
+        val port get() = door.localPort
+        private val open = CopyOnWriteArrayList<Pair<Socket, AtomicBoolean>>()
+
+        init {
+            thread(isDaemon = true) {
+                while (true) {
+                    val s = runCatching { door.accept() }.getOrNull() ?: break
+                    thread(isDaemon = true) { runCatching { pass(s) }.onFailure { s.close() } }
+                }
+            }
+        }
+
+        private fun pass(s: Socket) {
+            val inp = DataInputStream(s.getInputStream())
+            inp.readUnsignedByte()
+            inp.readFully(ByteArray(inp.readUnsignedByte()))
+            s.getOutputStream().write(byteArrayOf(5, 0))
+            inp.readFully(ByteArray(3))
+            check(inp.readUnsignedByte() == 1)
+            val to = Socket(InetAddress.getByAddress(ByteArray(4).also(inp::readFully)), inp.readUnsignedShort())
+            s.getOutputStream().write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            val gone = AtomicBoolean()
+            open += s to gone
+            open += to to gone
+            for ((from, into) in listOf(s to to, to to s)) thread(isDaemon = true) {
+                val b = ByteArray(1 shl 15)
+                runCatching {
+                    while (true) {
+                        val n = from.getInputStream().read(b)
+                        while (gone.get()) Thread.sleep(100)
+                        if (n < 0) break
+                        into.getOutputStream().write(b, 0, n)
+                    }
+                }
+                runCatching { into.close() }
+            }
+        }
+
+        fun vanish() = open.forEach { it.second.set(true) }
+
+        override fun close() {
+            door.close()
+            open.forEach { (s, gone) -> runCatching { s.close() }; gone.set(false) }
+        }
+    }
+
     // The library was built for a newer Java than the other tests need, so don't even look at it without a network.
     private val nodes by lazy { List(2) { Real(it) } }
 
     @Before fun onlyWithNetwork() = assumeTrue(System.getenv("FILEX_TOR_NET") != null)
 
-    private fun two(): Pair<FarPhone, FarPhone> {
+    private fun two(quietMs: Long = 20_000): Pair<FarPhone, FarPhone> {
         val secret = Random.nextBytes(32)
         val all = listOf('a' to "Oppo", 'b' to "Mum").mapIndexed { i, (c, name) ->
-            FarPhone(c.toString().repeat(16), name, tmp.newFolder(), nodes[i], quietMs = 20_000, waitMs = 4_000L..60_000L)
+            FarPhone(c.toString().repeat(16), name, tmp.newFolder(), nodes[i], quietMs = quietMs, waitMs = 4_000L..60_000L)
         }
         phones += all
         val (a, b) = all
@@ -190,6 +245,47 @@ class TorTest {
         }
     }
 
+    @Test fun `a phone that changes networks without a sound is found again`() {
+        val ways = nodes.map { n -> Way().also { n.control().setConf("Socks5Proxy", "127.0.0.1:${it.port}") } }
+        try {
+            val both = two(QUIET).toList()
+            both.forEach { it.on { far.open() } }
+            until("connected", 150) { both.all { it.ready } }
+            // Phone 0 answers, and phone 1 calls.
+            for (mover in 0..1) for (sender in 0..1) {
+                Thread.sleep(3_000)
+                val (from, to) = if (sender == 0) both else both.reversed()
+                ways[mover].vanish()
+                both[mover].on { far.moved() }
+                Thread.sleep(1_000)
+                from.send(to, file("$mover$sender.jpg", 200_000))
+                timed("phone $mover changed networks, phone $sender sends, until the other one is asked") {
+                    until("asked, $mover $sender", 400) { to.ask != null }
+                }
+                to.answer(true)
+                until("sent, $mover $sender", 60) { to.saved.any { it.first == "$mover$sender.jpg" } && from.waiting.isEmpty() }
+            }
+            for (mover in 0..1) for (sender in 0..1) {
+                val (from, to) = if (sender == 0) both else both.reversed()
+                val movie = file("$mover$sender.mp4", 60_000_000)
+                from.send(to, movie)
+                until("asked, $mover $sender", 60) { to.ask != null }
+                to.answer(true)
+                until("halfway, $mover $sender", 60) { to.progress?.let { !it.finished && it.doneBytes > 20_000_000 } == true }
+                ways[mover].vanish()
+                both[mover].on { far.moved() }
+                timed("phone $mover changed networks while phone $sender was sending 60 MB, until the rest was there") {
+                    until("sent, $mover $sender", 300) { to.saved.any { it.first == movie.name } && from.waiting.isEmpty() }
+                }
+                assertArrayEquals(movie.ref as ByteArray, to.saved.last().second)
+            }
+            both.forEach { p -> assertEquals("asked once for each", 4, p.asks.get()) }
+        } finally {
+            nodes.forEach { it.control().resetConf(listOf("Socks5Proxy")) }
+            ways.forEach { it.close() }
+        }
+    }
+
     @Test fun `closing and opening again works`() {
         val (a, b) = two()
         listOf(a, b).forEach { it.on { far.open() } }
@@ -203,5 +299,10 @@ class TorTest {
             }
         }
         b.give(a, file("a.jpg", 100_000))
+    }
+
+    private companion object {
+        /** What a real phone uses. */
+        const val QUIET = 30_000L
     }
 }

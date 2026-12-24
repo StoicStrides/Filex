@@ -34,7 +34,11 @@ abstract class TorNode : Node {
             while (mine == turn) {
                 val now = runCatching {
                     val c = control()
-                    if (mine == turn && c.getConf("DisableNetwork").firstOrNull()?.value != "0") c.setConf("DisableNetwork", "0")
+                    if (mine == turn && c.getConf("DisableNetwork").firstOrNull()?.value != "0") {
+                        c.setConf("DisableNetwork", "0")
+                        // Forget the ways to others from last time. They're often out of date by now.
+                        c.signal("NEWNYM")
+                    }
                     val percent = Regex("PROGRESS=(\\d+)").find(c.getInfo("status/bootstrap-phase"))?.groupValues?.get(1)?.toInt() ?: 0
                     if (percent == 100 && c.getInfo("status/circuit-established") != "1") 99 else percent
                 }.getOrDefault(0)
@@ -52,6 +56,10 @@ abstract class TorNode : Node {
     override fun close() {
         turn++
         runCatching { control().setConf("DisableNetwork", "1") }
+    }
+
+    override fun forget() {
+        runCatching { control().signal("NEWNYM") }
     }
 
     override fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable {

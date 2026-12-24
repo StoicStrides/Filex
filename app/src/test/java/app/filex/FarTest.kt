@@ -39,6 +39,8 @@ class FarTest {
         @Volatile var stuck = 0
         private val made = AtomicInteger()
         val carried = ConcurrentHashMap<Int, Long>()
+        /** Up to this one, connections look fine, but nothing gets through any more. */
+        @Volatile var mute = 0
         /** How many milliseconds everything takes to get to the other side. */
         @Volatile var lag = 0L
         /** The first one, and then the extra routes. */
@@ -52,6 +54,7 @@ class FarTest {
             private val line by lazy { Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } } }
             override fun write(b: ByteArray, off: Int, len: Int) {
                 if (number <= stuck) throw IOException("broken pipe")
+                if (connection <= mute) return
                 bytes.addAndGet(len.toLong())
                 carried.merge(number, len.toLong(), Long::plus)
                 if (len > 1000) Thread.sleep(delay(connection) * len / 65_536)
@@ -94,11 +97,11 @@ class FarTest {
     private val phones = ArrayList<FarPhone>()
     @After fun stop() = phones.forEach { p -> p.on { far.close() } }
 
-    private fun phone(id: Char, name: String) = FarPhone(id.toString().repeat(16), name, tmp.newFolder(), net.Side()).also { phones += it }
+    private fun phone(id: Char, name: String, quietMs: Long = 5_000) = FarPhone(id.toString().repeat(16), name, tmp.newFolder(), net.Side(), quietMs).also { phones += it }
     private fun pair(a: FarPhone, b: FarPhone) = Random.nextBytes(32).let { a.secrets[b.myId] = it; b.secrets[a.myId] = it }
-    private fun two(open: Boolean = true): Pair<FarPhone, FarPhone> {
-        val a = phone('a', "Oppo")
-        val b = phone('b', "Mum")
+    private fun two(open: Boolean = true, quietMs: Long = 5_000): Pair<FarPhone, FarPhone> {
+        val a = phone('a', "Oppo", quietMs)
+        val b = phone('b', "Mum", quietMs)
         pair(a, b)
         a.on { far.set(listOf(b.myId)) }
         b.on { far.set(listOf(a.myId)) }
@@ -420,6 +423,57 @@ class FarTest {
         until("sent", 30) { b.saved.size == 1 && a.waiting.isEmpty() }
         b.got(movie)
         assertEquals(1, net.carried.values.count { it > 1_000_000 })
+    }
+
+    @Test fun `it only says that it waits for a yes when the question has arrived`() {
+        for (swap in listOf(false, true)) {
+            val (a, b) = two(quietMs = 60_000).let { (x, y) -> if (swap) y to x else x to y }
+            // What they still had to say to each other.
+            Thread.sleep(500)
+            // One of them changed networks, and neither has noticed.
+            net.mute = net.connections.get()
+            val photo = file("a.jpg", 300_000)
+            a.send(b, photo)
+            until("offered") { a.waiting.singleOrNull()?.asked == true }
+            Thread.sleep(2_000)
+            assertTrue(a.ready && b.ready)
+            assertTrue("nobody has seen the question", b.ask == null && !a.waiting.single().arrived)
+            until("found again, and asked", 20) { b.ask != null }
+            until("now it waits for a yes") { a.waiting.single().arrived }
+            b.answer(true)
+            until("sent") { b.saved.size == 1 && a.waiting.isEmpty() }
+            b.got(photo)
+            assertEquals(1, b.asks.get())
+            phones.forEach { p -> p.on { far.close() } }
+        }
+    }
+
+    @Test fun `coming back to Filex finds out that the connection is gone`() {
+        val (a, b) = two(quietMs = 60_000)
+        listOf(a, b).forEach { it.on { far.rest(true) } }
+        net.mute = net.connections.get()
+        val before = net.connections.get()
+        a.on { far.rest(false) }
+        until("connected again", 20) { net.connections.get() > before && a.ready && b.ready }
+    }
+
+    @Test fun `changing networks halfway goes on without asking again`() {
+        for (mover in 0..1) {
+            val both = two(quietMs = 60_000).toList()
+            val (a, b) = both
+            net.delay = { 30 }
+            val movie = file("a.mp4", 40_000_000)
+            a.send(b, movie)
+            until("asked") { b.ask != null }
+            b.answer(true)
+            until("halfway", 30) { (b.progress?.doneBytes ?: 0) > 15_000_000 }
+            net.mute = net.connections.get()
+            both[mover].on { far.moved() }
+            until("sent", 90) { b.saved.size == 1 && a.waiting.isEmpty() }
+            b.got(movie)
+            assertEquals(1, b.asks.get())
+            phones.forEach { p -> p.on { far.close() } }
+        }
     }
 
     @Test fun `opening and closing in a hurry ends the right way`() {

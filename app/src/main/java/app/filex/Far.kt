@@ -30,6 +30,9 @@ interface Node {
     fun open(onProgress: (Int) -> Unit)
     fun close()
 
+    /** Forgets the ways to others, which may be out of date. What's connected stays connected. */
+    fun forget() = Unit
+
     /** Answers at the address that belongs to [seed]. Takes a moment. */
     fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable
 
@@ -45,6 +48,9 @@ class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, Byte
         internal set
     /** Whether the other person is looking at the question right now. */
     var asked = false
+        internal set
+    /** Whether the question is known to have got there. */
+    var arrived = false
         internal set
 }
 
@@ -68,7 +74,7 @@ class Far(
     private val disk: (peer: String) -> Disk,
     private val free: (id: Int) -> Boolean,
     private val events: (id: Int, peer: String) -> FarEvents,
-    private val quietMs: Long = 60_000,
+    private val quietMs: Long = 30_000,
     private val waitMs: LongRange = 4_000L..60_000L,
     private val againMs: Long = 12_000,
     /** How far the way out is, from 0 to 100. */
@@ -102,6 +108,7 @@ class Far(
                 moving = false
                 val p = parcels.firstOrNull() ?: return out.onProgress(progress)
                 p.asked = false
+                p.arrived = false
                 when (progress.outcome) {
                     // The rest goes as soon as the connection is back.
                     Outcome.LOST -> if (shown) out.onProgress(progress)
@@ -125,6 +132,8 @@ class Far(
         private var searching = false
         /** Whether there was a connection since this was turned on. */
         private var met = false
+        /** Whether Tor has had a new start since the last connection, because calling only ever hung. */
+        @Volatile private var renewed = false
         @Volatile private var round = 0
         private val pause = Object()
         @Volatile private var calledAt = System.nanoTime() - 3_600_000_000_000
@@ -156,6 +165,13 @@ class Far(
             val s = link.session ?: return
             if (s.send(p.files, p.id)) {
                 p.asked = true
+                // The connection may be gone without anyone having noticed, like after a phone changed networks.
+                link.check {
+                    if (p.asked && p in parcels) {
+                        p.arrived = true
+                        tell()
+                    }
+                }
                 link.stage(p.stage)
                 p.previews.forEach { (i, image) -> link.preview(i, image) }
                 tell()
@@ -191,19 +207,14 @@ class Far(
             }
         }
 
-        /** This phone is on another network now. */
-        internal fun moved() {
-            if (!searching || !ready) return
-            close()
-            go()
-        }
-
         override fun rest() {
             searching = false
             if (!answers) close()
         }
 
         override fun avoidLast(ms: Long) = Unit
+
+        override fun silence() = main { if (!renew(this)) worker.execute { node.forget() } }
 
         /** Called again whenever something changed. */
         internal fun go(hurry: Boolean = false) {
@@ -260,6 +271,7 @@ class Far(
         private fun meet(s: Streams, first: Boolean) {
             searching = false
             met = true
+            renewed = false
             link.attach(s, first)
         }
 
@@ -267,21 +279,30 @@ class Far(
             val address = Onion.address(seed)
             var wait = waitMs.first
             // Tor either gets through quickly or hangs, and then a new call beats waiting. Unless it's just slow here.
-            var patience = 20L
+            var patience = 12L
             // Getting through isn't everything. If it keeps going wrong after that, take it slowly.
             val early = waitMs.first - (System.nanoTime() - calledAt) / 1_000_000
             if (early > 0) synchronized(pause) { if (mine == round) pause.wait(early) }
             while (mine == round) {
                 calledAt = System.nanoTime()
                 val s = runCatching { node.dial(address, patience) }.getOrNull()
-                patience = (patience + 15).coerceAtMost(75)
+                val hung = System.nanoTime() - calledAt > patience * 900_000_000
+                // Hanging twice means that Tor may be holding on to something that's gone. If not, a new start
+                // now and then would only cost battery, so once has to do.
+                if (s == null && patience > 12 && !renewed && hung) main {
+                    if (mine != round) return@main
+                    renewed = true
+                    renew(this)
+                }
+                val soon = hung && patience < 30
+                patience = (patience + 13).coerceAtMost(75)
                 if (s != null) return@thread main {
                     if (mine == round && open) meet(s, true) else shut(s)
                 }
                 val since = System.nanoTime()
-                synchronized(pause) { if (mine == round) pause.wait(wait) }
+                synchronized(pause) { if (mine == round) pause.wait(if (soon) wait / 4 else wait) }
                 // Woken up early means that somebody would like it to be quick.
-                wait = if (System.nanoTime() - since < (wait - 50) * 1_000_000) waitMs.first else (wait * 3 / 2).coerceAtMost(waitMs.last)
+                wait = if (soon || System.nanoTime() - since < (wait - 50) * 1_000_000) waitMs.first else (wait * 3 / 2).coerceAtMost(waitMs.last)
             }
         }.let { }
     }
@@ -343,11 +364,33 @@ class Far(
     /** Somebody is waiting for this, so don't wait with the next try. */
     fun hurry() = people.values.forEach { it.go(hurry = true) }
 
-    fun moved() = people.values.forEach { it.moved() }
+    /**
+     * This phone is on another network now. Tor doesn't notice that by itself: it can hold on to its old
+     * connections for a quarter of an hour, although nothing gets through them any more.
+     */
+    fun moved() {
+        if (!open) return
+        renewedAt = now()
+        close()
+        open()
+    }
+
+    private var renewedAt = now() - RENEW_MS
+
+    /** [who] can't be reached. The reason may be Tor on this phone, unless someone else gets through. */
+    private fun renew(who: Person): Boolean {
+        val worth = now() - renewedAt >= RENEW_MS && people.values.none { it !== who && it.link.session != null }
+        if (worth) moved()
+        return worth
+    }
 
     fun rest(on: Boolean) {
         resting = on
-        people.values.forEach { it.link.rest(on) }
+        people.values.forEach {
+            it.link.rest(on)
+            // Someone is about to use it.
+            if (!on) it.link.check()
+        }
     }
 
     private fun settle() = people.values.forEach { if (open) it.start() else it.stop() }
@@ -362,5 +405,6 @@ class Far(
 
     private companion object {
         const val BUSY_MS = 20_000L
+        const val RENEW_MS = 120_000L
     }
 }
