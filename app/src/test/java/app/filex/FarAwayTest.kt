@@ -30,7 +30,7 @@ class FarAwayTest {
         override fun open(onProgress: (Int) -> Unit) { opened++; isOpen = true; onProgress(45) }
         override fun close() { isOpen = false }
         override fun host(seed: ByteArray, onStreams: (Streams) -> Unit) = throw IOException()
-        override fun dial(address: String) = throw IOException()
+        override fun dial(address: String, seconds: Long) = throw IOException()
     }
 
     private fun settle() = repeat(5) {

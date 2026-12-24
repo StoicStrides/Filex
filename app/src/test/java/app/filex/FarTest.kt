@@ -57,7 +57,7 @@ class FarTest {
                 hosts[name] = onStreams
                 return AutoCloseable { hosts.remove(name, onStreams) }
             }
-            override fun dial(address: String): Streams {
+            override fun dial(address: String, seconds: Long): Streams {
                 dials.incrementAndGet()
                 val host = hosts[address]
                 if (!up || host == null) throw IOException("nobody there")

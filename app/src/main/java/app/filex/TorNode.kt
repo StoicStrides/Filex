@@ -71,11 +71,11 @@ abstract class TorNode : Node {
         }
     }
 
-    override fun dial(address: String): Streams {
+    override fun dial(address: String, seconds: Long): Streams {
         require(address.endsWith(".onion"))
         val s = Socket()
         // Tor gives up by itself, but not always.
-        val tooLong = Pipe.timer.schedule({ thread(isDaemon = true) { runCatching { s.close() } } }, 75, TimeUnit.SECONDS)
+        val tooLong = Pipe.timer.schedule({ thread(isDaemon = true) { runCatching { s.close() } } }, seconds, TimeUnit.SECONDS)
         try {
             s.connect(InetSocketAddress(HERE, port), 5_000)
             s.tcpNoDelay = true

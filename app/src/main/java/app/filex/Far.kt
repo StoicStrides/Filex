@@ -29,8 +29,8 @@ interface Node {
     /** Answers at the address that belongs to [seed]. Takes a moment. */
     fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable
 
-    /** Calls an address. Takes up to a minute or two. */
-    fun dial(address: String): Streams
+    /** Calls an address, and gives up after so many [seconds]. */
+    fun dial(address: String, seconds: Long): Streams
 }
 
 /** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */
@@ -245,12 +245,15 @@ class Far(
         private fun call(seed: ByteArray, mine: Int) = thread(name = "filex-far", isDaemon = true) {
             val address = Onion.address(seed)
             var wait = waitMs.first
+            // Tor either gets through quickly or hangs, and then a new call beats waiting. Unless it's just slow here.
+            var patience = 20L
             // Getting through isn't everything. If it keeps going wrong after that, take it slowly.
             val early = waitMs.first - (System.nanoTime() - calledAt) / 1_000_000
             if (early > 0) synchronized(pause) { if (mine == round) pause.wait(early) }
             while (mine == round) {
                 calledAt = System.nanoTime()
-                val s = runCatching { node.dial(address) }.getOrNull()
+                val s = runCatching { node.dial(address, patience) }.getOrNull()
+                patience = (patience + 15).coerceAtMost(75)
                 if (s != null) return@thread main {
                     if (mine == round && open) meet(s, true) else shut(s)
                 }

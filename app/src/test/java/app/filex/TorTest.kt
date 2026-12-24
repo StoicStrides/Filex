@@ -32,9 +32,9 @@ class TorTest {
             TorControlConnection(Socket(loop, 9200 + n)).apply { launchThread(true); authenticate(ByteArray(0)) }
         }
         @Synchronized public override fun control() = connection
-        override fun dial(address: String): Streams {
+        override fun dial(address: String, seconds: Long): Streams {
             val t = System.nanoTime()
-            val got = runCatching { super.dial(address) }
+            val got = runCatching { super.dial(address, seconds) }
             println("TOR  call by $n: ${got.exceptionOrNull() ?: "through"} after ${(System.nanoTime() - t) / 100_000_000 / 10.0} s, at ${System.nanoTime() / 1_000_000_000 % 1000}")
             return got.getOrThrow()
         }
