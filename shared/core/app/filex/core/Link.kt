@@ -253,6 +253,7 @@ class Link(
     fun stage(stage: Stage?) {
         val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return
         c.control.post(STAGE, stage?.let(::encode) ?: ByteArray(0))
+        c.expect(stage?.bytes ?: 0)
     }
 
     fun preview(index: Int, image: ByteArray) {
@@ -354,7 +355,12 @@ class Link(
         private val laneReady = ConcurrentHashMap<String, CompletableFuture<Unit>>()
         private val pieces = ConcurrentHashMap<Pipe, Long>()
         private val opening = AtomicInteger()
-        private var usedAt = now()
+        /** When there was last a lot to send, and how much there still is. */
+        private var usedAt = now() - IDLE_MS
+        private var left = 0L
+        private val counts = HashMap<Pipe, Long>()
+        private var comparing = false
+        private var swaps = 0
         @Volatile private var canSpread = false
         /** The last file that the other phone has started with. */
         private val begun = Object()
@@ -621,6 +627,7 @@ class Link(
                         canFollow = (data.firstOrNull() ?: 0).toInt() and 1 != 0
                         canSpread = far && (data.firstOrNull() ?: 0).toInt() and 2 != 0
                         if (canSpread) lanes.add(bluetooth, main = true)
+                        spread()
                     }
                     LANE -> if (far && canSpread) onLaneNews(data)
                     WIFI_INVITE -> if (!direct) onInvite(data)
@@ -680,7 +687,7 @@ class Link(
 
         override fun onProgress(progress: Progress) {
             events.onProgress(progress)
-            if (!progress.finished && progress.totalBytes - progress.doneBytes > WORTH_IT) spread()
+            if (!progress.finished) expect(progress.totalBytes - progress.doneBytes)
             if (progress.finished) main {
                 holdUntil = 0
                 if (conn === this && clocksWaiting && session?.busy == false) {
@@ -692,7 +699,10 @@ class Link(
 
         override fun onUnsent(unsent: List<OutFile>) = events.onUnsent(unsent)
 
-        override fun onAsked(ask: Ask?) = events.onAsked(ask)
+        override fun onAsked(ask: Ask?) {
+            events.onAsked(ask)
+            expect(ask?.bytes ?: 0)
+        }
         override fun asks(parcel: String) = far && parcel !in agreed
         override fun agreed(parcel: String) {
             if (far) agreed += parcel
@@ -953,11 +963,22 @@ class Link(
 
         // --- Routes ------------------------------------------------------------------------
 
+        /** This much is on its way, or will be when the other person says yes. */
+        fun expect(bytes: Long) {
+            left = bytes
+            if (!far || bytes < WORTH_IT) return
+            usedAt = now()
+            spread()
+        }
+
         /** Opens more routes while there is a lot to do. The phone that calls takes care of that for both. */
         private fun spread() {
-            if (!canSpread || !trusted || session?.busy != true) return
-            usedAt = now()
+            if (!canSpread || !trusted || now() - usedAt > IDLE_MS / 3) return
             val call = dial ?: return
+            if (!comparing) {
+                comparing = true
+                compare()
+            }
             while (lanes.count + opening.get() < 1 + EXTRA) {
                 opening.incrementAndGet()
                 thread(name = "filex-lane-call", isDaemon = true) {
@@ -1007,15 +1028,33 @@ class Link(
             pieces[pipe] = 0
             pipe.start()
             lanes.add(pipe)
-            usedAt = now()
             closeWhenIdle(pipe)
         }
 
         /** Routes that nobody uses would only cost battery. */
         private fun closeWhenIdle(pipe: Pipe): Unit = later(IDLE_MS) {
             if (conn !== this || !pieces.containsKey(pipe)) return@later
-            if (session?.busy == true) usedAt = now()
             if (now() - usedAt >= IDLE_MS - 1_000) thread(isDaemon = true) { pipe.close() } else closeWhenIdle(pipe)
+        }
+
+        /** Some routes through Tor are much slower than others. While there's a lot left, the slowest makes way for a new one. */
+        private fun compare(): Unit = later(COMPARE_MS) {
+            if (conn !== this) return@later
+            if (now() - usedAt > IDLE_MS / 3) {
+                comparing = false
+                swaps = 0
+                return@later counts.clear()
+            }
+            val all = pieces.entries.associate { (p, n) -> p to n + lanes.carried(p) }
+            val news = all.mapNotNull { (p, n) -> counts[p]?.let { p to n - it } }
+            counts.clear()
+            counts += all
+            val slow = news.minByOrNull { it.second }
+            if (slow != null && left > MUCH && swaps < MOST_SWAPS && news.size >= EXTRA && slow.second * 3 * news.size < news.sumOf { it.second }) {
+                swaps++
+                thread(isDaemon = true) { slow.first.close() }
+            }
+            compare()
         }
 
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
@@ -1147,6 +1186,9 @@ class Link(
         private const val EXTRA = 6
         private const val WORTH_IT = 1_000_000L
         private const val IDLE_MS = 30_000L
+        private const val COMPARE_MS = 6_000L
+        private const val MUCH = 15_000_000L
+        private const val MOST_SWAPS = 10
         private const val PART = ".part"
         private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
         private const val MOST_PARTS = 20

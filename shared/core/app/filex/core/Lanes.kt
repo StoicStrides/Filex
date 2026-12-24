@@ -47,6 +47,9 @@ internal class Lanes(
 
     val count get() = lock.withLock { lanes.size }
 
+    /** How many pieces [pipe] has brought to the other phone. */
+    fun carried(pipe: Pipe) = lock.withLock { lanes[pipe]?.confirmed ?: 0 }
+
     /** [main] also carries everything that isn't a file, which shouldn't have to wait behind one. */
     fun add(pipe: Pipe, main: Boolean = false) {
         val lane = Lane(pipe, main)

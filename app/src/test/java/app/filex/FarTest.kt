@@ -38,17 +38,19 @@ class FarTest {
         @Volatile var stuck = 0
         private val made = AtomicInteger()
         val carried = ConcurrentHashMap<Int, Long>()
+        /** The first one, and then the extra routes. */
+        val connections = AtomicInteger()
         /** How many milliseconds 64 KB take on each connection. */
         @Volatile var delay: (Int) -> Long = { 0 }
         fun cutOne() = sockets.toList().drop(2).randomOrNull()?.let { sockets -= it; it.close() }
         fun cut() = sockets.toList().forEach { sockets -= it; it.close() }
-        private fun streams(s: Socket) = Streams(s.getInputStream(), object : java.io.FilterOutputStream(s.getOutputStream()) {
+        private fun streams(s: Socket, connection: Int) = Streams(s.getInputStream(), object : java.io.FilterOutputStream(s.getOutputStream()) {
             private val number = made.incrementAndGet()
             override fun write(b: ByteArray, off: Int, len: Int) {
                 if (number <= stuck) throw IOException("broken pipe")
                 bytes.addAndGet(len.toLong())
                 carried.merge(number, len.toLong(), Long::plus)
-                if (len > 1000) Thread.sleep(delay(number) * len / 65_536)
+                if (len > 1000) Thread.sleep(delay(connection) * len / 65_536)
                 out.write(b, off, len)
             }
         }, s::close)
@@ -71,8 +73,9 @@ class FarTest {
                     val a = Socket(d.inetAddress, d.localPort)
                     val b = d.accept()
                     sockets += listOf(a, b)
-                    host(streams(b))
-                    streams(a)
+                    val n = connections.incrementAndGet()
+                    host(streams(b, n))
+                    streams(a, n)
                 }
             }
         }
@@ -307,7 +310,7 @@ class FarTest {
     @Test fun `one slow route doesn't hold up the rest`() {
         val (a, b) = two()
         // Every third one carries 60 KB/s, the others 3 MB/s.
-        net.delay = { if (it > 2 && it / 2 % 3 == 0) 1_000 else 20 }
+        net.delay = { if (it % 3 == 0) 1_000 else 20 }
         val movie = file("a.mp4", 40_000_000)
         a.send(b, movie)
         until("asked") { b.ask != null }
@@ -317,6 +320,20 @@ class FarTest {
         val took = (System.nanoTime() - t) / 1e9
         b.got(movie)
         assertTrue("took $took s", took < 14)
+    }
+
+    @Test fun `a route that stays slow makes way for a new one`() {
+        val (a, b) = two()
+        // One carries 30 KB/s, the others 650 KB/s.
+        net.delay = { if (it == 4) 2_000 else 100 }
+        val movie = file("a.mp4", 70_000_000)
+        a.send(b, movie)
+        until("asked") { b.ask != null }
+        until("all routes are there before anyone says yes") { net.connections.get() == 7 }
+        b.answer(true)
+        until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(movie)
+        assertEquals("one was replaced", 8, net.connections.get())
     }
 
     @Test fun `stopping halfway leaves nothing behind, and the next file is fine`() {
