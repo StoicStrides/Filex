@@ -12,7 +12,12 @@ data class OutFile(
     val dir: String = "",
     /** Whether that folder is music. */
     val album: Boolean = false,
+    /** Marks this one sending of the file, so that it doesn't arrive twice when a connection drops at a bad moment. */
+    val tag: Long = 0,
 )
+
+/** Files that someone far away would like to send. */
+data class Ask(val count: Int, val bytes: Long)
 
 /** What a session needs from the link below it. All calls and callbacks happen on one thread. */
 interface Transport {
@@ -26,6 +31,13 @@ interface Transport {
     /** Stores a file that has fully arrived, then calls [done]. */
     fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit)
     fun discard(id: Long)
+
+    /** Whether the person has to agree before [parcel] is taken in. */
+    fun asks(parcel: String) = false
+    fun agreed(parcel: String) = Unit
+
+    /** False while something else is going on, so that a batch that may go waits its turn. */
+    fun clear() = true
 
     /** Free space on this phone, in bytes, or [BUSY] when nothing can be taken in just now. */
     fun room(): Long
@@ -49,6 +61,8 @@ data class Progress(
     val outcome: Outcome = Outcome.RUNNING,
     /** With [Outcome.NO_ROOM], the space that the receiving phone would need. */
     val needed: Long = 0,
+    /** The rest of something that was cut short before. */
+    val again: Boolean = false,
 ) {
     val finished get() = outcome != Outcome.RUNNING
     val share get() = if (totalBytes > 0) (doneBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
@@ -74,6 +88,8 @@ class Session(
         fun onProgress(progress: Progress)
         /** Sending is over. [unsent] are the files that the other phone didn't store. */
         fun onUnsent(unsent: List<OutFile>)
+        /** The other person would like to send something, or null when they don't any more. */
+        fun onAsked(ask: Ask?) = Unit
         /** The other phone runs a version of Filex that this one can't work with. */
         fun onOutdated()
     }
@@ -87,7 +103,10 @@ class Session(
     private var pingsLeft = 0
 
     /** Files are numbered in the order they go, so a number shows which batch it belongs to. */
-    private class Outgoing(val first: Long, val files: List<OutFile>) {
+    private class Outgoing(val first: Long, val files: List<OutFile>, val parcel: String) {
+        /** Whether the other phone has said yes, and whether files are on their way. */
+        var agreed = false
+        var going = parcel.isEmpty()
         val ids = first until first + files.size
         val total = files.sumOf { it.size.coerceAtLeast(0) }
         var next = 0
@@ -107,9 +126,10 @@ class Session(
     private var outgoing: Outgoing? = null
     private var incoming: Incoming? = null
     private var lastId = 0L
+    private var asked: Msg.Offer? = null
 
-    val sending get() = outgoing != null
-    val busy get() = outgoing != null || incoming?.progress?.finished == false
+    val sending get() = outgoing?.going == true
+    val busy get() = sending || incoming?.progress?.finished == false
 
     fun start() {
         tx(Msg.Hello(secret?.let { Protocol.mac(it, myId, peerId, token) }))
@@ -194,7 +214,10 @@ class Session(
                 i.metas[msg.id] = msg
                 saveIfReady(i, msg.id)
             }
-            is Msg.Accept -> if (outgoing?.first == msg.first && outgoing?.next == 0) sendNext()
+            is Msg.Accept -> outgoing?.takeIf { it.first == msg.first && it.next == 0 }?.let {
+                it.agreed = true
+                go()
+            }
             is Msg.Refuse -> outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, if (msg.needed < 0) Outcome.BUSY else Outcome.NO_ROOM, msg.needed) }
             is Msg.Saved -> {
                 val o = outgoing?.takeIf { msg.id in it.ids && msg.id !in it.failed } ?: return
@@ -202,6 +225,10 @@ class Session(
                 reportSending(o)
             }
             is Msg.Cancel -> if (msg.bySender) {
+                if (asked?.first == msg.first) {
+                    asked = null
+                    listener.onAsked(null)
+                }
                 incoming?.takeIf { it.first == msg.first }?.let { endReceiving(it, Outcome.CANCELLED) }
             } else {
                 outgoing?.takeIf { it.first == msg.first }?.let { endSending(it, Outcome.CANCELLED) }
@@ -212,14 +239,24 @@ class Session(
 
     // --- Sending ---------------------------------------------------------------------------
 
-    fun send(files: List<OutFile>): Boolean {
-        if (trust != Trust.TRUSTED || busy || files.isEmpty()) return false
-        val o = Outgoing(lastId + 1, files)
+    /** With a [parcel], the other person is asked first. Until they agree, this phone is free for other things. */
+    fun send(files: List<OutFile>, parcel: String = ""): Boolean {
+        if (trust != Trust.TRUSTED || busy || outgoing != null || files.isEmpty()) return false
+        val o = Outgoing(lastId + 1, files, parcel)
         lastId += files.size
         outgoing = o
-        tx(Msg.Offer(o.first, files.size, o.total, files.maxOf { it.size }.coerceAtLeast(0)))
-        reportSending(o)
+        tx(Msg.Offer(o.first, files.size, o.total, files.maxOf { it.size }.coerceAtLeast(0), parcel))
+        if (o.going) reportSending(o)
         return true
+    }
+
+    /** Starts what the other phone agreed to, unless this one is busy. Then it's called again later. */
+    fun go() {
+        val o = outgoing?.takeIf { it.agreed && it.next == 0 } ?: return
+        if (!o.going && !transport.clear()) return
+        o.going = true
+        reportSending(o)
+        sendNext()
     }
 
     private fun sendNext() {
@@ -273,9 +310,25 @@ class Session(
 
     private fun onOffer(o: Msg.Offer) {
         if (o.count !in 1..100_000 || o.bytes < 0 || o.largest < 0) return
+        if (!transport.asks(o.parcel)) return take(o)
+        asked = o
+        listener.onAsked(Ask(o.count, o.bytes))
+    }
+
+    /** What the person said to files from far away. */
+    fun answer(yes: Boolean) {
+        val o = asked ?: return
+        asked = null
+        listener.onAsked(null)
+        if (yes) take(o) else tx(Msg.Cancel(o.first, false))
+    }
+
+    private fun take(o: Msg.Offer) {
+        val again = o.parcel.isNotEmpty() && !transport.asks(o.parcel)
         val room = transport.room()
         if (room == Transport.BUSY) return tx(Msg.Refuse(o.first, Transport.BUSY))
-        val i = Incoming(o.first, Progress(false, o.count, o.bytes))
+        transport.agreed(o.parcel)
+        val i = Incoming(o.first, Progress(false, o.count, o.bytes, again = again))
         incoming = i
         // Each file is held while it arrives and then moved, so the biggest one briefly exists twice.
         val needed = o.bytes + o.largest + SPARE
@@ -308,6 +361,15 @@ class Session(
         }
         i.arrived += id
         saveIfReady(i, id)
+    }
+
+    /** The other phone found out that this file was already saved, just before the connection dropped. */
+    fun onKnown(id: Long, bytes: Long) {
+        val i = accepting(id) ?: return
+        i.bytes[id] = bytes
+        i.metas -= id
+        tx(Msg.Saved(id, true))
+        settle(i, id, true)
     }
 
     private fun saveIfReady(i: Incoming, id: Long) {
@@ -349,6 +411,8 @@ class Session(
 
     /** The link dropped. */
     fun onLost() {
+        if (asked != null) listener.onAsked(null)
+        asked = null
         outgoing?.let { endSending(it, Outcome.LOST) }
         incoming?.let { endReceiving(it, Outcome.LOST) }
     }

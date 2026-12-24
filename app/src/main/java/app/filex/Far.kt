@@ -1,0 +1,337 @@
+package app.filex
+
+import app.filex.core.Disk
+import app.filex.core.Handshake
+import app.filex.core.Link
+import app.filex.core.LinkState
+import app.filex.core.NoWifi
+import app.filex.core.OutFile
+import app.filex.core.Outcome
+import app.filex.core.Peers
+import app.filex.core.Pipe
+import app.filex.core.Progress
+import app.filex.core.Protocol
+import app.filex.core.Radio
+import app.filex.core.Stage
+import app.filex.core.Streams
+import app.filex.core.Trust
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** A private way from one phone to another over the internet. */
+interface Node {
+    /** Opens the way, or closes it. [onReady] hears on any thread when it's open and when it isn't. */
+    fun open(onReady: (Boolean) -> Unit)
+    fun close()
+
+    /** Answers at the address that belongs to [seed]. Takes a moment. */
+    fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable
+
+    /** Calls an address. Takes up to a minute or two. */
+    fun dial(address: String): Streams
+}
+
+/** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */
+class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap()) {
+    val id = Protocol.hex(Handshake.random(8))
+    /** What still has to go. */
+    var files = files.map { it.copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1) }
+        internal set
+    /** Whether the other person is looking at the question right now. */
+    var asked = false
+        internal set
+}
+
+interface FarEvents : Link.Events {
+    /** What is waiting to go to this person, whenever that changes. */
+    fun onWaiting(parcels: List<Parcel>)
+    /** They'd rather not have it. */
+    fun onRefused(parcel: Parcel)
+}
+
+/**
+ * Connections to paired phones that are far away. Each person gets a [Link] of their own, which finds
+ * its way over [node]. Of two phones, one answers and the other one calls until it gets through.
+ * Runs on the thread behind [main].
+ */
+class Far(
+    private val peers: Peers,
+    private val node: Node,
+    private val main: (() -> Unit) -> Unit,
+    private val now: () -> Long,
+    private val disk: (peer: String) -> Disk,
+    private val free: (id: Int) -> Boolean,
+    private val events: (id: Int, peer: String) -> FarEvents,
+    private val quietMs: Long = 60_000,
+    private val waitMs: LongRange = 4_000L..60_000L,
+    private val againMs: Long = 12_000,
+) {
+    /** One person, with a number below zero. Computers have the ones above. */
+    inner class Person(val id: Int, val peer: String) : Radio {
+        private val out = events(id, peer)
+        private val parcels = ArrayList<Parcel>()
+        private var moving = false
+
+        private val watch = object : Link.Events by out {
+            override fun onLink(state: LinkState) {
+                out.onLink(state)
+                // The connection is still settling in, so let that finish first.
+                if (state is LinkState.Ready) main { offer() }
+            }
+
+            override fun onUnsent(unsent: List<OutFile>) {
+                parcels.firstOrNull()?.files = unsent
+            }
+
+            override fun onProgress(progress: Progress) {
+                if (!progress.sending) return out.onProgress(progress)
+                if (!progress.finished) {
+                    moving = true
+                    return out.onProgress(progress)
+                }
+                val shown = moving
+                moving = false
+                val p = parcels.firstOrNull() ?: return out.onProgress(progress)
+                p.asked = false
+                when (progress.outcome) {
+                    // The rest goes as soon as the connection is back.
+                    Outcome.LOST -> if (shown) out.onProgress(progress)
+                    Outcome.BUSY -> later(BUSY_MS) { offer() }
+                    else -> {
+                        parcels -= p
+                        if (shown || progress.outcome != Outcome.CANCELLED) out.onProgress(progress) else out.onRefused(p)
+                        main { offer() }
+                    }
+                }
+                tell()
+            }
+        }
+
+        val link: Link = Link(
+            peers, disk(peer), this, NoWifi, main, now, watch, quietMs,
+            direct = true, pairsByItself = false, free = { free(id) }, far = true,
+        )
+        private val answers = Onion.host(peers.myId, peer) == peers.myId
+        private var door: AutoCloseable? = null
+        private var searching = false
+        /** Whether there was a connection since this was turned on. */
+        private var met = false
+        @Volatile private var round = 0
+        private val pause = Object()
+        @Volatile private var calledAt = System.nanoTime() - 3_600_000_000_000
+
+        internal fun start() = link.start()
+        internal fun stop() {
+            link.stop()
+            searching = false
+            met = false
+            close()
+        }
+
+        fun send(parcel: Parcel) {
+            parcels += parcel
+            tell()
+            if (link.session?.trust == Trust.TRUSTED) offer() else go(hurry = true)
+        }
+
+        /** Takes back everything that hasn't arrived. */
+        fun cancel() {
+            val asked = parcels.firstOrNull()?.takeIf { it.asked || moving }
+            parcels.clear()
+            tell()
+            if (asked != null) link.session?.cancel()
+        }
+
+        private fun offer() {
+            val p = parcels.firstOrNull()?.takeIf { !it.asked } ?: return
+            val s = link.session ?: return
+            if (s.send(p.files, p.id)) {
+                p.asked = true
+                link.stage(p.stage)
+                p.previews.forEach { (i, image) -> link.preview(i, image) }
+                tell()
+            }
+        }
+
+        private fun tell() = out.onWaiting(parcels.toList())
+
+        private fun close() {
+            round++
+            synchronized(pause) { pause.notifyAll() }
+            door?.let { d -> worker.execute { runCatching { d.close() } } }
+            door = null
+        }
+
+        override fun search() {
+            searching = true
+            go()
+            if (met) again(1)
+        }
+
+        /**
+         * After a hiccup in the network, it can take minutes before others find the way to this phone
+         * again. A new door is found at once.
+         */
+        private fun again(tries: Int) {
+            val mine = round
+            if (answers) later(againMs * tries) {
+                if (mine != round || !searching || !ready || !open) return@later
+                close()
+                go()
+                if (tries < 3) again(tries + 1)
+            }
+        }
+
+        /** This phone is on another network now. */
+        internal fun moved() {
+            if (!searching || !ready) return
+            close()
+            go()
+        }
+
+        override fun rest() {
+            searching = false
+            if (!answers) close()
+        }
+
+        override fun avoidLast(ms: Long) = Unit
+
+        /** Called again whenever something changed. */
+        internal fun go(hurry: Boolean = false) {
+            if (!ready) return close()
+            if (!searching || !open) return
+            val seed = Onion.seed(peers.secret(peer) ?: return, Onion.host(peers.myId, peer))
+            if (answers) {
+                if (door == null) answer(seed, ++round)
+            } else if (hurry) {
+                synchronized(pause) { pause.notifyAll() }
+            } else {
+                call(seed, ++round)
+            }
+        }
+
+        private fun answer(seed: ByteArray, mine: Int) {
+            // Something to hold on to until the real one is there.
+            door = AutoCloseable {}
+            worker.execute {
+                val made = runCatching {
+                    node.host(seed) { s ->
+                        main {
+                            if (mine != round || !open) return@main shut(s)
+                            // Whoever calls has lost the old connection, even if this phone hasn't noticed yet.
+                            link.disconnect()
+                            meet(s, false)
+                        }
+                    }
+                }.getOrNull()
+                main {
+                    if (mine != round) return@main worker.execute { runCatching { made?.close() } }
+                    door = made
+                    if (made == null) later(waitMs.first) { if (mine == round) go() }
+                }
+            }
+        }
+
+        private fun meet(s: Streams, first: Boolean) {
+            searching = false
+            met = true
+            link.attach(s, first)
+        }
+
+        private fun call(seed: ByteArray, mine: Int) = thread(name = "filex-far", isDaemon = true) {
+            val address = Onion.address(seed)
+            var wait = waitMs.first
+            // Getting through isn't everything. If it keeps going wrong after that, take it slowly.
+            val early = waitMs.first - (System.nanoTime() - calledAt) / 1_000_000
+            if (early > 0) synchronized(pause) { if (mine == round) pause.wait(early) }
+            while (mine == round) {
+                calledAt = System.nanoTime()
+                val s = runCatching { node.dial(address) }.getOrNull()
+                if (s != null) return@thread main {
+                    if (mine == round && open) meet(s, true) else shut(s)
+                }
+                val since = System.nanoTime()
+                synchronized(pause) { if (mine == round) pause.wait(wait) }
+                // Woken up early means that somebody would like it to be quick.
+                wait = if (System.nanoTime() - since < (wait - 50) * 1_000_000) waitMs.first else (wait * 3 / 2).coerceAtMost(waitMs.last)
+            }
+        }.let { }
+    }
+
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "filex-far-door").apply { isDaemon = true } }
+    private val people = LinkedHashMap<String, Person>()
+    private var last = 0
+    private var ready = false
+    private var resting = false
+    private var turn = 0
+    var open = false
+        private set
+
+    val busy get() = people.values.any { it.link.busy }
+    val everyone: Collection<Person> get() = people.values
+    operator fun get(id: Int) = people.values.firstOrNull { it.id == id }
+    fun person(peer: String) = people[peer]
+
+    /** Something else has ended, so what people agreed to can start. */
+    fun go() = people.values.forEach { it.link.session?.go() }
+
+    /** Sets who can be reached from far away. */
+    fun set(who: Collection<String>) {
+        (people.keys - who.toSet()).forEach { people.remove(it)?.stop() }
+        for (peer in who) if (peer !in people) people[peer] = Person(--last, peer).also { it.link.rest(resting) }
+        settle()
+    }
+
+    fun open() {
+        if (open) return hurry()
+        open = true
+        val mine = ++turn
+        // In order with closing, so that quick changes don't end up the wrong way round.
+        worker.execute {
+            node.open { r ->
+                main {
+                    if (mine != turn || ready == r) return@main
+                    ready = r
+                    people.values.forEach { it.go() }
+                }
+            }
+        }
+        settle()
+    }
+
+    fun close() {
+        if (!open) return
+        open = false
+        turn++
+        ready = false
+        settle()
+        // After the doors, which need it to close.
+        worker.execute { runCatching { node.close() } }
+    }
+
+    /** Somebody is waiting for this, so don't wait with the next try. */
+    fun hurry() = people.values.forEach { it.go(hurry = true) }
+
+    fun moved() = people.values.forEach { it.moved() }
+
+    fun rest(on: Boolean) {
+        resting = on
+        people.values.forEach { it.link.rest(on) }
+    }
+
+    private fun settle() = people.values.forEach { if (open) it.start() else it.stop() }
+
+    private fun later(ms: Long, block: () -> Unit) {
+        Pipe.timer.schedule({ main(block) }, ms, TimeUnit.MILLISECONDS)
+    }
+
+    private fun shut(s: Streams) {
+        thread(isDaemon = true) { runCatching { s.close() } }
+    }
+
+    private companion object {
+        const val BUSY_MS = 20_000L
+    }
+}

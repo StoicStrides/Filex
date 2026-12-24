@@ -7,7 +7,7 @@ enum class Scene {
     /** Bumped: the files are on show and can be swiped over. */
     ARMED,
     /** The other person can swipe files over to this phone. */
-    PEER_ARMED,
+    PEER_ARMED, ASKED,
     SENDING, GETTING, SENT, GOT, TROUBLE,
     /** Waiting for a computer to show up. */
     PAIR_PC,

@@ -20,11 +20,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -91,6 +94,29 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
             }
         }
         Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+        if (s.people.isNotEmpty()) {
+            Heading("Far away")
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+                for (p in s.people) Row(
+                    Modifier.fillMaxWidth().toggleable(p.on, role = Role.Switch) { act.feel.press(); act.setFar(p.peer, it) }.padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(p.name, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Switch(
+                        p.on, null,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = tone.ink, checkedThumbColor = tone.back, checkedBorderColor = tone.ink,
+                            uncheckedTrackColor = tone.card, uncheckedThumbColor = tone.soft, uncheckedBorderColor = tone.soft,
+                        ),
+                    )
+                }
+            }
+            Text("Send over the internet, encrypted, through Tor. Turn each other on, on both phones.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            if (s.people.any { it.on }) {
+                Choice(listOf("Wi-Fi only" to false, "Mobile data too" to true), s.farMobile, act.feel, act.setFarMobile)
+                Choice(listOf("While Filex is open" to false, "Always" to true), s.farAlways, act.feel, act.setFarAlways)
+            }
+        }
         Heading("How hard to bump")
         Choice(
             listOf("Gentle" to BumpDetector.GENTLE, "Normal" to BumpDetector.NORMAL, "Firm" to BumpDetector.FIRM),
@@ -119,7 +145,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired phones", act.feel) { act.forgetAll(); close() } }
         if (s.hasPc) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all computers", act.feel) { act.forgetPcs(); close() } }
         Text(
-            "Filex ${s.version}. No internet, no tracking.", Modifier.fillMaxWidth().padding(bottom = 18.dp),
+            "Filex ${s.version}. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(bottom = 18.dp),
             color = tone.soft, fontSize = 13.sp, textAlign = TextAlign.Center,
         )
     }

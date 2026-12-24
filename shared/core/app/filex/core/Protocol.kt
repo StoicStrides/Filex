@@ -14,7 +14,8 @@ sealed interface Msg {
     data class Pong(val sentAt: Long, val at: Long) : Msg
     data class Bump(val at: Long) : Msg
     /** Asks to send files numbered from [first]. [largest] is the size of the biggest one. */
-    data class Offer(val first: Long, val count: Int, val bytes: Long, val largest: Long) : Msg
+    /** [parcel] marks files from far away, which the person is asked about first. */
+    data class Offer(val first: Long, val count: Int, val bytes: Long, val largest: Long, val parcel: String = "") : Msg
     data class Accept(val first: Long) : Msg
     /** There isn't enough room. [needed] is how much space would be. */
     data class Refuse(val first: Long, val needed: Long) : Msg
@@ -40,7 +41,7 @@ object Protocol {
             is Msg.Pong -> j.put("t", "pong").put("s", msg.sentAt).put("a", msg.at)
             is Msg.Bump -> j.put("t", "bump").put("a", msg.at)
             is Msg.Offer -> j.put("t", "offer").put("f", msg.first).put("c", msg.count).put("b", msg.bytes)
-                .put("l", msg.largest)
+                .put("l", msg.largest).apply { if (msg.parcel.isNotEmpty()) put("p", msg.parcel) }
             is Msg.Accept -> j.put("t", "accept").put("f", msg.first)
             is Msg.Refuse -> j.put("t", "refuse").put("f", msg.first).put("n", msg.needed)
             is Msg.Cancel -> j.put("t", "cancel").put("f", msg.first).put("s", msg.bySender)
@@ -60,7 +61,7 @@ object Protocol {
             "ping" -> Msg.Ping(j.getLong("s"))
             "pong" -> Msg.Pong(j.getLong("s"), j.getLong("a"))
             "bump" -> Msg.Bump(j.getLong("a"))
-            "offer" -> Msg.Offer(j.getLong("f"), j.getInt("c"), j.getLong("b"), j.getLong("l"))
+            "offer" -> Msg.Offer(j.getLong("f"), j.getInt("c"), j.getLong("b"), j.getLong("l"), j.optString("p").take(40))
             "accept" -> Msg.Accept(j.getLong("f"))
             "refuse" -> Msg.Refuse(j.getLong("f"), j.getLong("n"))
             "cancel" -> Msg.Cancel(j.getLong("f"), j.getBoolean("s"))

@@ -3,6 +3,8 @@ name: Build Filex
 on:
   push:
     branches: [main]
+  # Every change that's still being tried out gets its own Filex-apk and Filex-Windows too.
+  pull_request:
   workflow_dispatch:
 
 permissions:

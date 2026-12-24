@@ -127,7 +127,7 @@ class BleRadio(
             }
         }
         advertising = callback
-        adapter!!.bluetoothLeAdvertiser.startAdvertising(
+        adapter?.bluetoothLeAdvertiser?.startAdvertising(
             AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).setConnectable(true).setTimeout(0).build(),
             AdvertiseData.Builder().setIncludeDeviceName(false).addServiceUuid(SERVICE).build(),
@@ -154,8 +154,10 @@ class BleRadio(
                 again(mine, 5_000)
             }
         }
+        // There is none at the moment when Bluetooth is being turned off.
+        val scanner = adapter?.bluetoothLeScanner ?: return again(mine, 5_000)
         scanning = callback
-        adapter!!.bluetoothLeScanner.startScan(
+        scanner.startScan(
             listOf(ScanFilter.Builder().setServiceUuid(SERVICE).build()),
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
             callback,

@@ -2,6 +2,7 @@ package app.filex
 
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
+import app.filex.core.Ask
 import app.filex.core.BumpDetector
 import app.filex.core.Link
 import app.filex.core.LinkState
@@ -30,6 +31,21 @@ data class Received(
 /** Where the things that just arrived were moved to. [kind] is what they are, if they're all the same. */
 data class Moved(val folder: Uri, val name: String, val kind: Kind?, val always: Boolean = false)
 
+/** Someone whose phone is paired with this one, and what's going on with them from far away. */
+data class Person(
+    val peer: String, val name: String,
+    /** Their connection's number, which is below zero, or 0 while they're not turned on. */
+    val id: Int = 0,
+    val link: LinkState = LinkState.Off,
+    /** How many files are waiting to go to them, and whether they're looking at the question. */
+    val waiting: Int = 0, val asked: Boolean = false,
+) {
+    val on get() = id != 0
+}
+
+/** What someone far away would like to send. */
+data class Guest(val ask: Ask? = null, val stage: Stage? = null, val images: Map<Int, ImageBitmap> = emptyMap())
+
 data class UiState(
     val allowed: Boolean = true,
     /** The other phone. */
@@ -37,7 +53,14 @@ data class UiState(
     val pcs: List<Computer> = emptyList(),
     val hasPc: Boolean = false,
     val pairingPc: Boolean = false,
-    /** Who the files on the screen are for, or from: a computer's number, or [Engine.PHONE]. */
+    /** Everyone that this phone is paired with. */
+    val people: List<Person> = emptyList(),
+    val guests: Map<Int, Guest> = emptyMap(),
+    val farMobile: Boolean = false,
+    val farAlways: Boolean = false,
+    /** Someone is turned on, but there's no Wi-Fi, and mobile data isn't allowed. */
+    val farPaused: Boolean = false,
+    /** Who the files on the screen are for, or from: a computer's or a person's number, or [Engine.PHONE]. */
     val via: Int = Engine.PHONE,
     /** Whether computers can reach this phone while Filex is closed. */
     val background: Boolean = false,
@@ -48,6 +71,8 @@ data class UiState(
     val pairing: Boolean = false,
     val files: List<OutFile> = emptyList(),
     val images: Map<Any, ImageBitmap> = emptyMap(),
+    /** Who the other phone is, while it's nearby. */
+    val nearby: String? = null,
     val adding: Boolean = false,
     val armed: Boolean = false,
     /** Bumped with nothing chosen yet, so choosing something goes straight on. */
@@ -83,14 +108,21 @@ data class UiState(
             pairingPc -> Scene.PAIR_PC
             armed -> Scene.ARMED
             peer != null -> Scene.PEER_ARMED
-            oldPc || computers.isEmpty() && (link is LinkState.Outdated || link is LinkState.Problem) -> Scene.PROBLEM
-            computers.isEmpty() && link !is LinkState.Ready -> Scene.SEARCHING
+            guest != null -> Scene.ASKED
+            oldPc || computers.isEmpty() && (away.isEmpty() || pairing) && (link is LinkState.Outdated || link is LinkState.Problem) -> Scene.PROBLEM
+            computers.isEmpty() && (away.isEmpty() || pairing) && link !is LinkState.Ready -> Scene.SEARCHING
             files.isNotEmpty() -> Scene.CHOSEN
             else -> Scene.IDLE
         }
 
     /** The computers that are connected. */
     val computers get() = pcs.filter { it.link is LinkState.Ready }
+
+    /** Those who can be sent something from far away. Whoever is nearby is better off with a bump. */
+    val away get() = people.filter { it.on && it.peer != nearby }
+
+    /** The first one who would like to send something. */
+    val guest get() = guests.entries.firstOrNull { it.value.ask != null }?.let { (id, g) -> people.firstOrNull { it.id == id }?.let { it to g } }
     private val oldPc get() = pcs.any { it.link is LinkState.Outdated }
     private val pcCode get() = pcs.firstNotNullOfOrNull { it.link as? LinkState.Code }
     val code get() = pcCode ?: (link as? LinkState.Code)
@@ -98,11 +130,13 @@ data class UiState(
     val phoneName get() = (link as? LinkState.Ready)?.name
 
     /** What to call whoever the files are for, or from. */
-    val other get() = if (via == Engine.PHONE) phoneName ?: "the other phone" else computers.firstOrNull { it.id == via }?.name ?: "your computer"
+    val other get() = if (scene == Scene.ASKED) guest!!.first.name else if (via < 0) people.firstOrNull { it.id == via }?.name ?: "the other phone"
+        else if (via == Engine.PHONE) phoneName ?: "the other phone" else computers.firstOrNull { it.id == via }?.name ?: "your computer"
 
-    private val theirs get() = scene == Scene.PEER_ARMED || scene == Scene.GETTING || scene == Scene.GOT
+    private val theirs get() = scene == Scene.PEER_ARMED || scene == Scene.ASKED || scene == Scene.GETTING || scene == Scene.GOT
+    private val shown get() = if (scene == Scene.ASKED) guest?.second?.stage else peer
 
-    val peerGlow get() = peer?.glow.orEmpty()
+    val peerGlow get() = shown?.glow.orEmpty()
 
     /** The files that were chosen, with those from the same folder together. */
     val bundles by lazy { files.bundles() }
@@ -110,9 +144,12 @@ data class UiState(
     val cards: List<Card>
         get() = when {
             !theirs -> bundles.take(Link.MAX_ITEMS).map { Card(it.name, it.mime, images[it.face.ref], it.item.count) }
-            peer != null && peer.items.isNotEmpty() -> peer.items.mapIndexed { i, f -> Card(f.name, f.mime, peerImages[i], f.count) }
+            shown?.items?.isNotEmpty() == true -> {
+                val pictures = if (scene == Scene.ASKED) guest!!.second.images else peerImages
+                shown!!.items.mapIndexed { i, f -> Card(f.name, f.mime, pictures[i], f.count) }
+            }
             // The files came without previews.
-            else -> List((progress?.count ?: 1).coerceAtMost(3)) { Card("File", "", null) }
+            else -> List((progress?.count ?: guest?.second?.ask?.count ?: 1).coerceAtMost(3)) { Card("File", "", null) }
         }
 
     /** Changes when a different pile appears, so that it makes an entrance. */
@@ -120,7 +157,10 @@ data class UiState(
 
     val stats: String
         get() = when {
+            // The first part came before the connection dropped.
+            scene == Scene.GOT && progress!!.again -> files(received.size)
             scene == Scene.GOT -> "${files(progress!!.doneFiles)} · ${size(progress.doneBytes)}"
+            scene == Scene.ASKED -> guest!!.second.ask!!.let { "${files(it.count)} · ${size(it.bytes)}" }
             theirs && progress != null -> "${files(progress.count)} · ${size(progress.totalBytes)}"
             theirs -> "${files(peer?.count ?: 0)} · ${size(peer?.bytes ?: 0)}"
             else -> "${files(files.size)} · ${size(files.sumOf { it.size.coerceAtLeast(0) })}"
@@ -161,15 +201,17 @@ data class UiState(
             Scene.IDLE -> when {
                 adding -> "Opening your files" to "This takes a moment for big ones."
                 waitingForFiles -> "Connected" to "Now choose what to send to $phoneName."
+                phoneName == null && computers.isEmpty() -> "Choose something" to ((link as? LinkState.Problem)?.text ?: "Then bump a phone nearby, or pick someone far away.")
                 phoneName == null -> "Connected to $names" to "Choose something to send, or drop files on Filex there."
                 else -> "Ready to bump" to "Choose something to send, or wait for $phoneName to bump you."
             }
             Scene.CHOSEN -> if (phoneName == null) {
-                "Ready to send" to if (computers.size == 1) "They're going to $names." else "Pick where to."
+                "Ready to send" to if (computers.isEmpty()) "Bump a phone nearby, or pick who it's for." else if (away.isNotEmpty()) "Pick who it's for." else if (computers.size == 1) "They're going to $names." else "Pick where to."
             } else {
-                "Bump to send" to "Touch the top edges of the phones together" + if (computers.isNotEmpty()) ", or pick a computer." else "."
+                "Bump to send" to "Touch the top edges of the phones together" + if (away.isNotEmpty()) ", or pick someone." else if (computers.isNotEmpty()) ", or pick a computer." else "."
             }
             Scene.ARMED -> "To $other" to (bundles.singleOrNull()?.name ?: "All ${files.size} files go in one swipe.")
+            Scene.ASKED -> "From $other" to guest!!.second.ask!!.let { "${files(it.count)}, ${size(it.bytes)}, from far away." }
             Scene.PEER_ARMED -> "Something's coming" to "$other has ${files(peer?.count ?: 0)} for you."
             Scene.SENDING, Scene.GETTING -> {
                 val left = p!!.totalBytes - p.doneBytes
@@ -182,7 +224,7 @@ data class UiState(
                 moving != null -> "Moving" to "${files(moving)} of ${received.size}"
                 moved != null -> "Moved" to "Now in ${moved.name}." + if (moved.always && moved.kind != null) " From now on, ${moved.kind.noun} will go straight there." else ""
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
-                p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first."
+                p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first." + if (via < 0) " The rest will follow." else ""
                 p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it, but can be sent again."
                 else -> "All yours" to received.map { it.where }.distinct().filter(String::isNotEmpty).let {
                     if (it.isEmpty()) "Saved on this phone, in the Filex folder." else "Saved in ${it.list()}."
@@ -195,7 +237,7 @@ data class UiState(
                     "Not enough space" to "Free up space until you have ${size(p.needed)}, then try again."
                 }
                 Outcome.CANCELLED -> "Stopped" to if (p.sending) arrived(p) + " Your files are still chosen." else "Nothing was saved."
-                Outcome.LOST -> "Connection lost" to if (p.sending) arrived(p) + " The rest are still chosen." else "The rest are still chosen on $other."
+                Outcome.LOST -> "Connection lost" to if (p.sending) arrived(p) + " The rest are still chosen." else if (via < 0) "The files will follow by themselves." else "The rest are still chosen on $other."
                 Outcome.BUSY -> "$other is busy" to "It's in the middle of something else. Try again in a moment."
                 else -> if (p.sending) {
                     "${files(p.failedFiles)} didn't make it" to "Send again and only ${if (p.failedFiles == 1) "that one goes" else "those go"}."

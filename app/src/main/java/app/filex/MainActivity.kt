@@ -98,7 +98,12 @@ class MainActivity : ComponentActivity() {
                     forgetAll = vm::forgetAll,
                     setThreshold = vm::setThreshold,
                     setLook = vm::setLook,
-                    setBackground = ::setBackground,
+                    setBackground = { on -> vm.setBackground(on); if (on) stayAwake() },
+                    answer = vm::answer,
+                    takeBack = { vm.takeBack(it) },
+                    setFar = vm::setFar,
+                    setFarMobile = vm::setFarMobile,
+                    setFarAlways = { on -> vm.setFarAlways(on); if (on) stayAwake() },
                     setTakesClips = vm::setTakesClips,
                     addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },
                     addClipTile = { addTile(ClipTile::class.java, "Send clipboard", R.drawable.ic_clip) },
@@ -159,9 +164,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setBackground(on: Boolean) {
-        vm.setBackground(on)
-        if (!on) return
+    /** Asks Android for what it takes to stay reachable while Filex is closed. */
+    private fun stayAwake() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }

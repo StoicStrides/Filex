@@ -39,14 +39,21 @@ class Storage(
     override val room get() = context.cacheDir.usableSpace
     override val inbox get() = File(context.cacheDir, "inbox")
 
-    /** Removes what an earlier run left half finished. */
-    fun clearInboxes() {
+    /** Removes what an earlier run left half finished, apart from what [people] far away may still finish. */
+    fun clearInboxes(people: List<String>) {
+        val keep = people.map { "far-$it" }
+        context.filesDir.listFiles { f -> f.name.startsWith("far-") && f.name !in keep }?.forEach { it.deleteRecursively() }
         context.cacheDir.listFiles { f -> f.name.startsWith("inbox") }?.forEach { it.deleteRecursively() }
     }
 
     /** The same storage with a room of its own for arriving files, for a second connection. */
     fun inboxFor(name: String): Disk = object : Disk by this {
         override val inbox get() = File(context.cacheDir, "inbox-$name")
+    }
+
+    /** For someone far away. What was cut short stays there, so it's not in the cache, which Android can empty. */
+    fun inboxFrom(peer: String): Disk = object : Disk by this {
+        override val inbox get() = File(context.filesDir, "far-$peer")
     }
 
     override fun open(ref: Any): InputStream? = when (ref) {

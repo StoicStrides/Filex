@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import app.filex.core.Ask
 import app.filex.core.FOLDER
 import app.filex.core.LinkState
 import app.filex.core.OutFile
@@ -43,6 +44,8 @@ val trip = List(48) { OutFile("trip$it", "IMG_$it.jpg", "image/jpeg", 6_000_000,
 private val arrived = album.map { Received(Uri.EMPTY, it.name, it.mime, it.dir, "Music/Filex", Kind.MUSIC) }
 private val albumDone = Progress(false, 12, 412_000_000, 12, 0, 412_000_000, Outcome.DONE)
 
+val family = listOf(Person("dad", "Dad", -2), Person("liv", "Galaxy S25 FE"), Person("mum", "Mum", -1, LinkState.Ready("Mum", true)))
+
 val states = mapOf(
     "01-permission" to UiState(allowed = false),
     "02-pairing" to UiState(link = LinkState.Searching, pairing = true),
@@ -68,6 +71,13 @@ val states = mapOf(
     "19-album-coming" to UiState(link = ready, peer = Stage(12, 412_000_000, listOf(Stage.Item("Holocene", FOLDER, 12)), stage.glow)),
     "20-album-here" to UiState(link = ready, peer = Stage(12, 412_000_000, listOf(Stage.Item("Holocene", FOLDER, 12)), stage.glow), received = arrived, progress = albumDone),
     "21-album-moved" to UiState(link = ready, received = arrived, moved = Moved(Uri.EMPTY, "Music/Albums", Kind.MUSIC), progress = albumDone),
+    "23-far-chosen" to UiState(link = LinkState.Searching, files = album, people = family),
+    "24-far-waiting" to UiState(link = ready, nearby = "liv", people = family.map { if (it.peer == "mum") it.copy(waiting = 12) else it }),
+    "25-far-asked" to UiState(link = LinkState.Searching, people = family, guests = mapOf(-1 to Guest(Ask(3, 12_300_000), stage))),
+    "26-far-got-rest" to UiState(
+        link = LinkState.Searching, people = family, via = -1, peer = Stage(12, 412_000_000, listOf(Stage.Item("Holocene", FOLDER, 12)), stage.glow),
+        received = arrived, progress = albumDone.copy(count = 4, doneFiles = 4, again = true),
+    ),
     "22-connecting-wifi" to UiState(link = LinkState.Ready("Galaxy S25 FE", fast = false, joining = true), files = picked, progress = running.copy(doneFiles = 0, doneBytes = 0)),
 )
 
@@ -149,6 +159,44 @@ class ScreenTest {
         rule.onNodeWithText("Reset").performScrollTo().performClick()
         rule.onNodeWithText("Files and folders").performScrollTo().performClick()
         assertEquals(listOf("send", "MUSIC", "reset MUSIC", "FILES"), done)
+    }
+
+    @Test fun `files can go to someone far away, and wait there`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(states.getValue("23-far-chosen"))
+        rule.setContent { FilexScreen(state, Actions(armPc = { done += "to $it" }, takeBack = { done += "back $it" })) }
+        rule.onNodeWithText("To Mum").performClick()
+        rule.onNodeWithText("To Dad").performClick()
+        state = states.getValue("24-far-waiting")
+        rule.onNodeWithText("12 files for Mum").assertExists()
+        rule.onNodeWithText("Cancel").performClick()
+        state = state.copy(files = album, people = state.people.filter { it.peer != "dad" })
+        rule.onNodeWithText("Send to Mum").performClick()
+        assertEquals(listOf("to -1", "to -2", "back -1", "to -1"), done)
+    }
+
+    @Test fun `files from far away are asked about first`() {
+        val done = ArrayList<Boolean>()
+        rule.setContent { FilexScreen(states.getValue("25-far-asked"), Actions(answer = { done += it })) }
+        rule.onNodeWithText("From Mum").assertExists()
+        rule.onNodeWithText("Accept").performClick()
+        rule.onNodeWithText("No thanks").performClick()
+        assertEquals(listOf(true, false), done)
+    }
+
+    @Test fun `people are turned on and off in settings`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(UiState())
+        rule.setContent { SettingsContent(state, Actions(setFar = { p, on -> done += "$p $on" }, setFarMobile = { done += "mobile $it" }, setFarAlways = { done += "always $it" })) }
+        rule.onNodeWithText("Far away").assertDoesNotExist()
+        state = UiState(people = family.map { it.copy(id = 0) })
+        rule.onNodeWithText("Mobile data too").assertDoesNotExist()
+        rule.onNodeWithText("Mum").performScrollTo().performClick()
+        state = UiState(people = family)
+        rule.onNodeWithText("Mum").performScrollTo().performClick()
+        rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
+        rule.onNodeWithText("Always").performScrollTo().performClick()
+        assertEquals(listOf("mum true", "mum false", "mobile true", "always true"), done)
     }
 
     @Test fun `the code buttons answer`() {

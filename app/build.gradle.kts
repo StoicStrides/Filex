@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "app.filex"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "app.filex"
@@ -14,7 +14,9 @@ android {
         targetSdk = 36
         // GitHub's run number, so every build installs over the previous one.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.5.$versionCode"
+        versionName = "0.6.$versionCode"
+        // Every phone with Android 13 or later has one of these. Tor is big, so leave out the rest.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -42,6 +44,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    packaging { jniLibs.useLegacyPackaging = true }
     // The parts that the Windows app is built from as well.
     sourceSets.getByName("main").kotlin.srcDirs("../shared/core", "../shared/ui")
     testOptions {
@@ -61,6 +64,8 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
+    // Reaches phones that are far away, without a server. Only runs while someone is switched on.
+    implementation("info.guardianproject:tor-android:0.4.9.18.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

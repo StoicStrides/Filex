@@ -27,9 +27,13 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!--
       Android has one permission for every network connection, including a direct one between two
-      phones. Filex uses it only in WifiDirect.kt and Lan.kt, which refuse any address on the internet.
+      phones. Filex uses it in WifiDirect.kt and Lan.kt, which refuse any address on the internet, and in
+      TorNode.kt, which only talks to Tor on this phone. Tor doesn't start until someone is turned on
+      under Far away.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Tells Wi-Fi from mobile data, so that sending far away can keep to Wi-Fi. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <uses-feature
         android:name="android.hardware.sensor.accelerometer"
