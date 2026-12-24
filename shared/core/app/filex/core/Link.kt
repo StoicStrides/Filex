@@ -353,7 +353,9 @@ class Link(
         private val lanes = Lanes(PIECE) { id, bytes -> onConfirmed(id, bytes) }
         private val laneKeys = ConcurrentHashMap<String, ByteArray>()
         private val laneReady = ConcurrentHashMap<String, CompletableFuture<Unit>>()
+        /** The extra routes, and how many pieces have come in over each. */
         private val pieces = ConcurrentHashMap<Pipe, Long>()
+        private var mainPieces = 0L
         private val opening = AtomicInteger()
         /** When there was last a lot to send, and how much there still is. */
         private var usedAt = now() - IDLE_MS
@@ -511,7 +513,7 @@ class Link(
                 if (f.basket.complete) finish(id, f, true)
             }
             // Also when it isn't needed any more, so that the route has room for something else.
-            val n = pieces.merge(pipe, 1L, Long::plus)!!
+            val n = if (pipe === bluetooth) ++mainPieces else pieces.computeIfPresent(pipe) { _, n -> n + 1 } ?: return
             pipe.post(GOT, ByteBuffer.allocate(8).putLong(n).array())
         }
 

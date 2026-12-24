@@ -21,6 +21,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -38,6 +39,8 @@ class FarTest {
         @Volatile var stuck = 0
         private val made = AtomicInteger()
         val carried = ConcurrentHashMap<Int, Long>()
+        /** How many milliseconds everything takes to get to the other side. */
+        @Volatile var lag = 0L
         /** The first one, and then the extra routes. */
         val connections = AtomicInteger()
         /** How many milliseconds 64 KB take on each connection. */
@@ -46,12 +49,18 @@ class FarTest {
         fun cut() = sockets.toList().forEach { sockets -= it; it.close() }
         private fun streams(s: Socket, connection: Int) = Streams(s.getInputStream(), object : java.io.FilterOutputStream(s.getOutputStream()) {
             private val number = made.incrementAndGet()
+            private val line by lazy { Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } } }
             override fun write(b: ByteArray, off: Int, len: Int) {
                 if (number <= stuck) throw IOException("broken pipe")
                 bytes.addAndGet(len.toLong())
                 carried.merge(number, len.toLong(), Long::plus)
                 if (len > 1000) Thread.sleep(delay(connection) * len / 65_536)
-                out.write(b, off, len)
+                val at = System.nanoTime() + lag * 1_000_000
+                val copy = b.copyOfRange(off, off + len)
+                if (lag > 0) line.execute {
+                    Thread.sleep(((at - System.nanoTime()) / 1_000_000).coerceAtLeast(0))
+                    runCatching { out.write(copy) }
+                } else out.write(b, off, len)
             }
         }, s::close)
 
@@ -322,10 +331,16 @@ class FarTest {
         assertTrue("took $took s", took < 14)
     }
 
-    @Test fun `a route that stays slow makes way for a new one`() {
+    @Test fun `a route that stays slow makes way for a new one`() = replaced(4, 8)
+
+    /** The first connection carries less by design, so it isn't a slow one. */
+    @Test fun `routes that are about as fast all stay`() = replaced(0, 7)
+
+    private fun replaced(slow: Int, connections: Int) {
         val (a, b) = two()
-        // One carries 30 KB/s, the others 650 KB/s.
-        net.delay = { if (it == 4) 2_000 else 100 }
+        net.lag = 900
+        // The slow one carries 30 KB/s, the others 650 KB/s.
+        net.delay = { if (it == slow) 2_000 else 100 }
         val movie = file("a.mp4", 70_000_000)
         a.send(b, movie)
         until("asked") { b.ask != null }
@@ -333,7 +348,8 @@ class FarTest {
         b.answer(true)
         until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
         b.got(movie)
-        assertEquals("one was replaced", 8, net.connections.get())
+        assertEquals(connections, net.connections.get())
+        assertEquals("it never stopped", listOf(Outcome.DONE), b.history.map { it.outcome })
     }
 
     @Test fun `stopping halfway leaves nothing behind, and the next file is fine`() {

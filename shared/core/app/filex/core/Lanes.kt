@@ -34,6 +34,7 @@ internal class Lanes(
         var bytes = 0
         var window = FIRST_WINDOW
         var slowedAt = 0L
+        var quickest = Long.MAX_VALUE
         var confirmed = 0L
         var open = true
     }
@@ -102,11 +103,13 @@ internal class Lanes(
                 val p = lane.flying.removeFirst()
                 lane.confirmed++
                 lane.bytes -= p.length
-                // As much as fits through in about two seconds. More would only wait in line inside Tor.
+                // Enough to keep it busy, however far away the other phone is. More would only wait in line inside
+                // Tor, which shows when it takes longer than it has to.
                 val took = now - p.sentAt
-                if (took < 1_500_000_000) {
+                lane.quickest = minOf(lane.quickest, took)
+                if (took - lane.quickest < 1_000_000_000) {
                     lane.window = (lane.window + p.length).coerceAtMost(MOST_WINDOW)
-                } else if (took > 2_500_000_000 && now - lane.slowedAt > 1_000_000_000) {
+                } else if (took - lane.quickest > 2_000_000_000 && now - lane.slowedAt > 1_000_000_000) {
                     lane.window = (lane.window * 2 / 3).coerceAtLeast(PIECE * 2)
                     lane.slowedAt = now
                 }
@@ -168,7 +171,7 @@ internal class Lanes(
     companion object {
         const val PIECE = 64 * 1024
         private const val FIRST_WINDOW = PIECE * 4
-        private const val MOST_WINDOW = PIECE * 32
+        private const val MOST_WINDOW = PIECE * 48
     }
 }
 
