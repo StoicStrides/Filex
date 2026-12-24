@@ -71,7 +71,7 @@ abstract class TorNode : Node {
         }
     }
 
-    override fun dial(address: String, seconds: Long): Streams {
+    override fun dial(address: String, seconds: Long, lane: Int): Streams {
         require(address.endsWith(".onion"))
         val s = Socket()
         // Tor gives up by itself, but not always.
@@ -79,7 +79,7 @@ abstract class TorNode : Node {
         try {
             s.connect(InetSocketAddress(HERE, port), 5_000)
             s.tcpNoDelay = true
-            ask(s, address)
+            ask(s, address, lane)
             return Streams(s.getInputStream(), s.getOutputStream(), s::close)
         } catch (e: Exception) {
             runCatching { s.close() }
@@ -92,12 +92,18 @@ abstract class TorNode : Node {
         }
     }
 
-    /** SOCKS5, the way that Tor takes requests (RFC 1928). */
-    private fun ask(s: Socket, address: String) {
+    /**
+     * SOCKS5, the way that Tor takes requests (RFC 1928 and 1929). It ignores the name and password, except
+     * that it never uses the same route for two different ones.
+     */
+    private fun ask(s: Socket, address: String, lane: Int) {
         val inp = DataInputStream(s.getInputStream())
         val name = address.toByteArray()
-        s.getOutputStream().write(byteArrayOf(5, 1, 0))
-        if (inp.readUnsignedByte() != 5 || inp.readUnsignedByte() != 0) throw IOException("not Tor")
+        val user = "lane$lane".toByteArray()
+        s.getOutputStream().write(byteArrayOf(5, 1, 2))
+        if (inp.readUnsignedByte() != 5 || inp.readUnsignedByte() != 2) throw IOException("not Tor")
+        s.getOutputStream().write(byteArrayOf(1, user.size.toByte()) + user + byteArrayOf(1, 'x'.code.toByte()))
+        if (inp.readUnsignedByte() != 1 || inp.readUnsignedByte() != 0) throw IOException("Tor wants something else")
         s.getOutputStream().write(byteArrayOf(5, 1, 0, 3, name.size.toByte()) + name + byteArrayOf((PORT shr 8).toByte(), PORT.toByte()))
         val answer = ByteArray(4).also(inp::readFully)
         if (answer[1].toInt() != 0) throw IOException("no way there: ${answer[1]}")

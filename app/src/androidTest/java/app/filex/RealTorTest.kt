@@ -52,7 +52,7 @@ class RealTorTest {
             }
         }
         override fun host(seed: ByteArray, onStreams: (Streams) -> Unit) = runCatching { tor.host(seed) { say("a visitor"); onStreams(it) } }.also { say("door: ${it.exceptionOrNull() ?: "open"}") }.getOrThrow()
-        override fun dial(address: String, seconds: Long) = runCatching { tor.dial(address, seconds) }.also { say("call: ${it.exceptionOrNull() ?: "through"}") }.getOrThrow()
+        override fun dial(address: String, seconds: Long, lane: Int) = runCatching { tor.dial(address, seconds, lane) }.also { say("call: ${it.exceptionOrNull() ?: "through"}") }.getOrThrow()
     }
 
     private fun <R> main(block: () -> R): R {

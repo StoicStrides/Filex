@@ -2,6 +2,7 @@
 
     python3 network.py /tmp/tornet        starts it, and waits until it works
     python3 network.py /tmp/tornet stop
+    python3 network.py /tmp/tornet public only starts two clients, on the real network
 
 Needs the "tor" package. Then run the tests with FILEX_TOR_NET=/tmp/tornet.
 """
@@ -31,8 +32,12 @@ if sys.argv[2:] == ["stop"]:
     sys.exit()
 time.sleep(1)
 shutil.rmtree(home, ignore_errors=True)
+public = sys.argv[2:] == ["public"]
+if public:
+    AUTHORITIES = RELAYS = 0
+    home.mkdir(parents=True)
 
-COMMON = """TestingTorNetwork 1
+COMMON = "RunAsDaemon 1\n" if public else """TestingTorNetwork 1
 PathsNeededToBuildCircuits 0.67
 AssumeReachable 1
 ShutdownWaitLength 0
@@ -99,6 +104,8 @@ ReducedConnectionPadding 1
 DormantCanceledByStartup 1
 """)
 
+if public:
+    sys.exit()
 for n in range(120):
     time.sleep(1)
     if all("Bootstrapped 100%" in (home / f"r{i}/log").read_text() for i in range(RELAYS)):

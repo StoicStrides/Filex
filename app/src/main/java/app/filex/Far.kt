@@ -29,8 +29,8 @@ interface Node {
     /** Answers at the address that belongs to [seed]. Takes a moment. */
     fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable
 
-    /** Calls an address, and gives up after so many [seconds]. */
-    fun dial(address: String, seconds: Long): Streams
+    /** Calls an address, and gives up after so many [seconds]. Every [lane] takes a way of its own through the network. */
+    fun dial(address: String, seconds: Long, lane: Int = 0): Streams
 }
 
 /** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */

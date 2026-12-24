@@ -25,16 +25,16 @@ class TorTest {
     private val phones = ArrayList<FarPhone>()
 
     /** Everything that Filex does with Tor, apart from starting it, which is Android's business. */
-    private class Real(private val n: Int) : TorNode() {
+    internal class Real(private val n: Int) : TorNode() {
         private val loop = InetAddress.getLoopbackAddress()
         override val port = 9100 + n
         private val connection by lazy {
             TorControlConnection(Socket(loop, 9200 + n)).apply { launchThread(true); authenticate(ByteArray(0)) }
         }
         @Synchronized public override fun control() = connection
-        override fun dial(address: String, seconds: Long): Streams {
+        override fun dial(address: String, seconds: Long, lane: Int): Streams {
             val t = System.nanoTime()
-            val got = runCatching { super.dial(address, seconds) }
+            val got = runCatching { super.dial(address, seconds, lane) }
             println("TOR  call by $n: ${got.exceptionOrNull() ?: "through"} after ${(System.nanoTime() - t) / 100_000_000 / 10.0} s, at ${System.nanoTime() / 1_000_000_000 % 1000}")
             return got.getOrThrow()
         }
