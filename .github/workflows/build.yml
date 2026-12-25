@@ -148,10 +148,14 @@ jobs:
       - name: Install it and try it
         shell: pwsh
         run: |
+          trap { Write-Output "::error title=${{ matrix.artifact }}::$("$_" -replace "`r?`n", '%0A')"; exit 1 }
           $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
           Copy-Item $msi.FullName ${{ matrix.setup }}
           $p = Start-Process msiexec -ArgumentList '/i','${{ matrix.setup }}','/qn','/l*v','install.log' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "Install failed: $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) {
+            $why = (Select-String install.log -Pattern 'Return value 3|error|1603|1638|not supported' | Select-Object -First 12 | ForEach-Object Line) -join "`n"
+            throw "Install failed: $($p.ExitCode)`n$why"
+          }
           $exe = "$env:LOCALAPPDATA\Filex\Filex.exe"
           if (-not (Test-Path $exe)) { throw "Not installed at $exe" }
           # What each part is made for. One that's for another kind of PC would be translated, and slow.
