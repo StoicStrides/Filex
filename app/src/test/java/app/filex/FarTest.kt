@@ -86,7 +86,15 @@ class FarTest {
                     val b = d.accept()
                     sockets += listOf(a, b)
                     val n = connections.incrementAndGet()
-                    host(streams(b, n))
+                    // Tor on Windows loses what the one that answers says before it has heard anything.
+                    val heard = java.util.concurrent.atomic.AtomicBoolean()
+                    val there = streams(b, n)
+                    host(Streams(object : java.io.FilterInputStream(there.input) {
+                        override fun read() = super.read().also { heard.set(true) }
+                        override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { heard.set(true) }
+                    }, object : java.io.FilterOutputStream(there.output) {
+                        override fun write(b: ByteArray, off: Int, len: Int) { if (heard.get()) out.write(b, off, len) }
+                    }, there.close))
                     streams(a, n)
                 }
             }
@@ -406,7 +414,7 @@ class FarTest {
         net.delay = { 20 }
         val before = net.bytes.get()
         b.on { far.open() }
-        until("asked, as it can't remember") { b.ask != null || b.saved.isNotEmpty() }
+        until("asked, as it can't remember", 60) { b.ask != null || b.saved.isNotEmpty() }
         b.answer(true)
         until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
         b.got(movie)

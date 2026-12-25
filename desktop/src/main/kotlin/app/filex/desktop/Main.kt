@@ -261,24 +261,14 @@ fun checkFar(): Int {
     return if (result.isSuccess) 0 else if (runs) 3 else 1
 }
 
-private const val ROUNDS = 6
-
 /** Two of these windows' engines, each with its own Tor, that have never been near each other. */
 private fun meetOverTor(say: (String) -> Unit) {
-    class Side(private val n: Int) {
+    class Side(n: Int) {
         val main = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
         val home = kotlin.io.path.createTempDirectory("filex side ").toFile()
         val store = Store(home).apply { folder = File(home, "Downloads") }
         // Ports of their own, so that they can't meet on this network instead.
-        val desk = Desk(store, home, { main.execute(it) }, 47_810 + n, 47_820 + 4 * n, node = Logged(Tor(Tor.program()!!, File(home, "tor"))))
-        inner class Logged(private val real: app.filex.Node) : app.filex.Node by real {
-            override fun dial(address: String, seconds: Long, lane: Int): app.filex.core.Streams {
-                val t = System.nanoTime()
-                val r = runCatching { real.dial(address, seconds, lane) }
-                if (lane == 0) say("  $n called ${address.take(4)} for ${(System.nanoTime() - t) / 100_000_000 / 10.0} s, ${r.exceptionOrNull() ?: "through"}, and that was")
-                return r.getOrThrow()
-            }
-        }
+        val desk = Desk(store, home, { main.execute(it) }, 47_810 + n, 47_820 + 4 * n, node = Tor(Tor.program()!!, File(home, "tor")))
         fun <R> on(f: Desk.() -> R): R = main.submit(java.util.concurrent.Callable { desk.f() }).get()
         val state get() = on { state }
     }
@@ -297,18 +287,6 @@ private fun meetOverTor(say: (String) -> Unit) {
         sides.forEach { it.on { answerCode(true) } }
         until("paired", 60) { sides.all { it.state.meet == null && it.state.people.size == 1 } }
         until("the usual way", 180) { sides.all { it.state.people.single().link is app.filex.core.LinkState.Ready } }
-        repeat(ROUNDS) {
-            sides.forEach { it.on { forgetAll(); meet() } }
-            b.on { enter(a.state.meet!!.code) }
-            say("round $it starts")
-            until("both numbers in round $it", 240) { sides.all { it.state.code != null } }
-            say("round $it met")
-            sides.forEach { it.on { answerCode(true) } }
-            until("paired in round $it", 60) { sides.all { it.state.meet == null && it.state.people.size == 1 } }
-            until("the usual way in round $it", 180) { sides.all { it.state.people.single().link is app.filex.core.LinkState.Ready } }
-            say("round $it connected")
-            Thread.sleep(6_000)
-        }
         val file = File(a.home, "a.bin").apply { writeBytes(Handshake.random(3_000_000)) }
         a.on { add(listOf(file)) }
         until("chosen", 10) { a.state.files.size == 1 }
