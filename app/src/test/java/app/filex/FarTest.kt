@@ -392,6 +392,8 @@ class FarTest {
         until("asked") { b.ask != null }
         b.answer(true)
         until("halfway", 30) { (b.progress?.doneBytes ?: 0) > 20_000_000 }
+        // Or it could be over before the phone is off.
+        net.delay = { 3_000 }
         // What's on the storage at some random moment, with holes and all.
         val copy = tmp.newFolder()
         b.dir.walkTopDown().filter { it.isFile }.sortedByDescending { it.name.endsWith(".at") }.forEach { f ->
@@ -401,6 +403,7 @@ class FarTest {
         b.on { far.close() }
         b.dir.deleteRecursively()
         copy.copyRecursively(b.dir)
+        net.delay = { 20 }
         val before = net.bytes.get()
         b.on { far.open() }
         until("asked, as it can't remember") { b.ask != null || b.saved.isNotEmpty() }
@@ -555,6 +558,41 @@ class FarTest {
         // The connection drops, and comes back with another number.
         net.cut()
         until("nothing to compare", 5) { a.number == null }
+    }
+
+    @Test fun `Tor forgets between calls, and is never told too soon`() {
+        // Like Tor: 200 ms instead of 10 seconds, and told sooner, it cuts off whoever is just calling.
+        val told = CopyOnWriteArrayList<Long>()
+        val calling = AtomicInteger()
+        val cut = AtomicInteger()
+        val f = Forgetting(everyMs = 200, lateMs = 2_000) { told += System.nanoTime() / 1_000_000; if (calling.get() > 0) cut.incrementAndGet() }
+        f.await()
+        assertTrue("nothing to forget yet", told.isEmpty())
+        val callers = List(3) { n ->
+            Thread {
+                repeat(6) {
+                    f.await()
+                    val before = told.size
+                    f.begin()
+                    calling.incrementAndGet()
+                    Thread.sleep(20L + 25 * n)
+                    calling.decrementAndGet()
+                    f.end(failed = true)
+                    Thread.sleep(5)
+                    if (n == 0 && it > 0) assertTrue(before > 0)
+                }
+            }.apply { start() }
+        }
+        callers.forEach { it.join(20_000) }
+        assertTrue("$told", told.size >= 4 && told.zipWithNext().all { (a, b) -> b - a >= 199 })
+        assertEquals("nobody was cut off", 0, cut.get())
+        // Someone who takes forever doesn't hold up the others for as long.
+        f.begin()
+        f.begin()
+        f.end(failed = true)
+        val t = System.nanoTime()
+        f.await()
+        assertTrue((System.nanoTime() - t) / 1_000_000 in 1_900..4_000)
     }
 
     @Test fun `codes`() {

@@ -34,7 +34,7 @@ if ($p.ExitCode -ne 0) {
   throw "Self-check failed: $($p.ExitCode)`n$((Get-Content "$env:TEMP\filex-check.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n")"
 }
 $p = Start-Process $exe -ArgumentList '--check-far' -Wait -PassThru
-$far = (Get-Content "$env:TEMP\filex-far.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n"
+$far = (Get-Content "$env:TEMP\filex-far.txt" -ErrorAction SilentlyContinue | Select-Object -First 120) -join "`n"
 if ($p.ExitCode -eq 1) { throw "Tor doesn't run`n$far" }
 # The network out there isn't ours to blame Filex for.
 $level = if ($p.ExitCode -eq 0) { 'notice' } else { 'warning' }

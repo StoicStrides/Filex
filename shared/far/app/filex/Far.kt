@@ -33,6 +33,9 @@ interface Node {
     /** Forgets the ways to others, which may be out of date. What's connected stays connected. */
     fun forget() = Unit
 
+    /** Waits until it makes sense to call again, after a call that didn't get through. */
+    fun await() = Unit
+
     /** Filex is closing, so whatever this started has to go too. */
     fun quit() = Unit
 
@@ -325,6 +328,8 @@ class Far(
             val early = waitMs.first - (System.nanoTime() - calledAt) / 1_000_000
             if (early > 0) synchronized(pause) { if (mine == round) pause.wait(early) }
             while (mine == round) {
+                node.await()
+                if (mine != round) break
                 calledAt = System.nanoTime()
                 var pc = false
                 val s = runCatching { node.dial(address, patience).also { if (code != null) pc = greet(it) } }.getOrNull()
