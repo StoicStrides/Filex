@@ -11,9 +11,11 @@ import android.os.SystemClock
 import android.util.Log
 import app.filex.core.Handshake
 import app.filex.core.Invite
+import app.filex.core.Net
 import app.filex.core.Protocol
 import app.filex.core.Streams
 import app.filex.core.Wifi
+import java.io.Closeable
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -29,7 +31,7 @@ import kotlin.concurrent.thread
  * address outside that private network.
  */
 @SuppressLint("MissingPermission") // MainActivity asks before anything here runs.
-class WifiDirect(context: Context) : Wifi {
+class WifiDirect(context: Context) : Wifi, Net {
     private val main = Handler(Looper.getMainLooper())
     private val wifi = context.getSystemService(WifiManager::class.java)
     private val p2p = context.getSystemService(WifiP2pManager::class.java)
@@ -38,12 +40,84 @@ class WifiDirect(context: Context) : Wifi {
     private var round = 0
     private var server: ServerSocket? = null
     private var used = false
+    /** The network that several phones come to, while there is one: its name, its password, and this phone's address in it. */
+    private var group: Triple<String, String, InetAddress>? = null
 
     override fun host(
         quick: Boolean, onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit,
     ) {
         val mine = ++round
         val fail = failer(mine, onFail)
+        create(quick, mine, fail) { name, password, address ->
+            thread(name = "filex-host", isDaemon = true) {
+                try {
+                    // Listens on the private network only, never on the home network.
+                    val s = ServerSocket(0, 1, address).apply { soTimeout = 30_000 }
+                    main.post {
+                        if (mine == round) {
+                            server = s
+                            onOpen(name, password, s.localPort)
+                        } else {
+                            runCatching { s.close() }
+                        }
+                    }
+                    val socket = s.accept()
+                    s.close()
+                    joined(socket, mine, onJoined)
+                } catch (e: IOException) {
+                    main.post { fail("nobody joined: ${e.message}") }
+                }
+            }
+        }
+    }
+
+    override fun open(quick: Boolean, keep: Boolean, onOpen: (String, String) -> Unit, onFail: () -> Unit) {
+        val mine = ++round
+        val fail = failer(mine, onFail)
+        val fresh = {
+            create(quick, mine, fail) { name, password, address ->
+                group = Triple(name, password, address)
+                onOpen(name, password)
+            }
+        }
+        val before = group.takeIf { keep && usable() } ?: return fresh()
+        // Android can take a network down at any time.
+        p2p!!.requestGroupInfo(channel) { g ->
+            if (mine == round) if (g?.isGroupOwner == true && g.networkName == before.first) onOpen(before.first, before.second) else fresh()
+        }
+    }
+
+    override fun door(onOpen: (port: Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit): () -> Unit {
+        var shut = false
+        var open: ServerSocket? = null
+        val address = group?.third
+        thread(name = "filex-door", isDaemon = true) {
+            try {
+                val s = ServerSocket(0, 1, address ?: throw IOException("no network")).apply { soTimeout = 30_000 }
+                main.post {
+                    if (shut) return@post close(s)
+                    open = s
+                    onOpen(s.localPort)
+                }
+                val socket = s.accept()
+                s.close()
+                socket.tcpNoDelay = true
+                main.post { if (shut) close(socket) else onJoined(Streams(socket.getInputStream(), socket.getOutputStream(), socket::close)) }
+            } catch (e: IOException) {
+                Log.w(TAG, "Wi-Fi Direct: nobody came in: ${e.message}")
+                main.post { if (!shut) onFail() }
+            }
+        }
+        return {
+            shut = true
+            open?.let(::close)
+        }
+    }
+
+    private fun close(s: Closeable) = thread(isDaemon = true) { runCatching { s.close() } }.let { }
+
+    /** Opens a new network, and says what it's called when this phone has an address in it. */
+    private fun create(quick: Boolean, mine: Int, fail: (String) -> Unit, onUp: (name: String, password: String, address: InetAddress) -> Unit) {
         if (!usable()) return fail("Wi-Fi is off")
         val name = "DIRECT-fx" + Protocol.hex(Handshake.random(4))
         val password = Protocol.hex(Handshake.random(16))
@@ -58,26 +132,7 @@ class WifiDirect(context: Context) : Wifi {
             poll(mine, 12_000, fail) { claim ->
                 p2p.requestGroupInfo(c) { g ->
                     val address = g?.takeIf { it.isGroupOwner && it.networkName == name }?.`interface`?.let(::addressOf)
-                    if (address == null || !claim()) return@requestGroupInfo
-                    thread(name = "filex-host", isDaemon = true) {
-                        try {
-                            // Listens on the private network only, never on the home network.
-                            val s = ServerSocket(0, 1, address).apply { soTimeout = 30_000 }
-                            main.post {
-                                if (mine == round) {
-                                    server = s
-                                    onOpen(name, password, s.localPort)
-                                } else {
-                                    runCatching { s.close() }
-                                }
-                            }
-                            val socket = s.accept()
-                            s.close()
-                            joined(socket, mine, onJoined)
-                        } catch (e: IOException) {
-                            main.post { fail("nobody joined: ${e.message}") }
-                        }
-                    }
+                    if (address != null && claim()) onUp(name, password, address)
                 }
             }
         }
@@ -146,6 +201,7 @@ class WifiDirect(context: Context) : Wifi {
     /** Leaves whatever private network this phone is in, then carries on either way. */
     private fun leave(then: () -> Unit) {
         used = false
+        group = null
         val c = channel ?: return then()
         p2p!!.removeGroup(
             c,

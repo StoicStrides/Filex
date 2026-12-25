@@ -1,0 +1,41 @@
+# Installs Filex the way a person would, then makes sure that it runs and that every part is made for this kind of PC.
+param([string]$Msi, [string]$Machine, [string]$Title)
+$ErrorActionPreference = 'Stop'
+trap { Write-Output "::error title=${Title}::$("$_" -replace "`r?`n", '%0A')"; exit 1 }
+$home1 = "$env:LOCALAPPDATA\Filex"
+$places = 'HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node' | ForEach-Object { "$_\Microsoft\Windows\CurrentVersion\Uninstall\*" }
+
+$p = Start-Process msiexec -ArgumentList '/i', $Msi, '/qn', '/l*v', 'install.log' -Wait -PassThru
+if ($p.ExitCode -ne 0) {
+  $why = (Select-String install.log -Pattern 'Return value 3|error|1603|1638|not supported' | Select-Object -First 12 | ForEach-Object Line) -join "`n"
+  throw "Install failed: $($p.ExitCode)`n$why"
+}
+$exe = "$home1\Filex.exe"
+if (-not (Test-Path $exe)) { throw "Not installed at $exe" }
+
+$entries = @(Get-ItemProperty $places -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'Filex')
+# Something made for another kind of PC would be translated, and slow.
+$wrong = @(Get-ChildItem $home1 -Recurse -Include *.exe, *.dll | Where-Object {
+  $b = [IO.File]::ReadAllBytes($_.FullName)
+  $at = [BitConverter]::ToInt32($b, 0x3c)
+  ('{0:X4}' -f [BitConverter]::ToUInt16($b, $at + 4)) -ne $Machine
+})
+if ($entries.Count -ne 1 -or $wrong) {
+  $found = (Select-String install.log -Pattern 'JP_|FindRelatedProducts|RemoveExistingProducts|UPGRADINGPRODUCTCODE' | Select-Object -First 14 | ForEach-Object Line) -join "`n"
+  $parts = ($wrong | Select-Object -First 5 | ForEach-Object { "$($_.FullName.Substring($home1.Length)) $($_.VersionInfo.FileVersion) $($_.LastWriteTime)" }) -join "`n"
+  throw "Installed $($entries.Count) times ($($entries.DisplayVersion -join ', ')), $($wrong.Count) parts for another kind of PC:`n$parts`n$found"
+}
+
+$p = Start-Process $exe -ArgumentList '--check' -Wait -PassThru
+if ($p.ExitCode -ne 0) {
+  throw "Self-check failed: $($p.ExitCode)`n$((Get-Content "$env:TEMP\filex-check.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n")"
+}
+$p = Start-Process $exe -PassThru
+Start-Sleep 15
+$running = Get-Process Filex -ErrorAction SilentlyContinue
+$window = ($running | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle
+$kept = Test-Path "$env:LOCALAPPDATA\Filex Data\settings.properties"
+if (-not $running -or $window -ne 'Filex' -or -not $kept) { throw "Didn't stay open: running=$($running.Count) title='$window' settings=$kept" }
+$running | Stop-Process
+Start-Sleep 2
+Write-Output "::notice title=${Title}::Installed as $($entries[0].DisplayVersion), made for this kind of PC, passed its self-check and opened its window"

@@ -15,6 +15,10 @@ both phones. Both need the same version.
 3. Bump the top edges together. The glow runs around both screens and your files fan out.
 4. Swipe up. The files leave through the top of your phone and arrive through the top of the other.
 
+**To several phones at once:** choose files and tap **Several phones**. Everyone nearby who opens Filex shows
+up with their name, and one swipe sends to all of them, up to seven. Tap a name to leave someone out. Your
+phone opens a private Wi-Fi network for everybody, so it works anywhere.
+
 Files are copied byte for byte. Photos go to `Pictures/Filex`, videos to `Movies/Filex`, music to
 `Music/Filex` and everything else to `Download/Filex`. Whole folders arrive with everything in its
 place. An album goes with the music, and any other folder to `Download/Filex`. After something
@@ -24,7 +28,8 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colou
 
 ## With a Windows PC
 
-1. Under **Actions**, download **Filex-Windows** and run the `Filex-Setup.msi` inside it.
+1. Under **Actions**, download **Filex-Windows** and run the `Filex-Setup.msi` inside it. For a PC with
+   an ARM processor, like Snapdragon, take **Filex-Windows-ARM** instead.
 2. On the phone, open **Settings** in Filex and tap **Pair a computer**. Both need the same home network.
 3. Check that both show the same code.
 

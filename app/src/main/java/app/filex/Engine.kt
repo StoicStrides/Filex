@@ -24,15 +24,20 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import app.filex.core.Ask
 import app.filex.core.BumpDetector
+import app.filex.core.Crowd
 import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
 import app.filex.core.LinkState
+import app.filex.core.Net
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
+import app.filex.core.Radio
 import app.filex.core.Stage
+import app.filex.core.Streams
+import app.filex.core.Wifi
 import app.filex.core.asFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +46,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,16 +58,44 @@ class FilexApp : Application() {
 }
 
 /** Everything that Filex does, apart from drawing it. Runs on the main thread. */
-class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventListener {
+class Engine(
+    private val app: Application, node: Node = Tor(app),
+    nearby: (onStreams: (Streams, Boolean, Boolean) -> Unit, onProblem: (String?) -> Unit, onGathering: () -> Unit) -> Nearby = { a, b, c -> BleRadio(app, a, b, c) },
+    direct: WifiDirect = WifiDirect(app), wifi: Wifi = direct, net: Net = direct,
+) : SensorEventListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
     private val storage = Storage(app, { prefs.place(it) }) { file -> _state.update { it.copy(received = it.received + file) } }
     private val handler = Handler(Looper.getMainLooper())
-    private val radio = BleRadio(app, { s, first -> link.attach(s, first) }, { link.onProblem(it) })
+    private val radio = nearby(
+        { s, first, gathers -> if (crowd.running) crowd.attach(s, first) else link.attach(s, first, stranger = gathers) },
+        { if (crowd.running) notice(it) else link.onProblem(it) },
+        { if (_state.value.idle) link.disconnect() },
+    )
     private val link: Link = Link(
-        prefs, storage, radio, WifiDirect(app), { handler.post(it) }, SystemClock::elapsedRealtime, Side(PHONE),
+        prefs, storage, radio, wifi, { handler.post(it) }, SystemClock::elapsedRealtime, Side(PHONE),
         free = { !hub.busy && !far.busy },
     )
+
+    // Several phones nearby at once, for as long as the person is sending something to them. Meanwhile [link] rests.
+    private val crowd: Crowd = Crowd(
+        prefs,
+        object : Radio by radio {
+            override fun search() {
+                radio.gathers = true
+                radio.search()
+            }
+
+            override fun rest() {
+                radio.rest()
+                radio.gathers = false
+            }
+        },
+        net, { handler.post(it) }, SystemClock::elapsedRealtime,
+        disk = { id -> storage.inboxFor("near$id") }, events = { id -> Among(id) },
+    )
+    /** What each of them still has to get, if that isn't everything. */
+    private val rest = HashMap<String, List<OutFile>>()
 
     // Computers have connections of their own, so that they never keep the other phone out.
     private val pcs = Prefs(app, computers = true)
@@ -71,7 +106,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
     private val hub: Hub = Hub(
         pcs, door, { handler.post(it) }, SystemClock::elapsedRealtime,
         disk = { id -> storage.inboxFor("pc$id") },
-        free = { id -> !link.busy && !far.busy && hub.ready.none { it.id != id && it.link.busy } },
+        free = { id -> !link.busy && !crowd.busy && !far.busy && hub.ready.none { it.id != id && it.link.busy } },
         events = { id -> Side(id) },
     )
 
@@ -79,7 +114,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
     private val far: Far = Far(
         prefs, node, { handler.post(it) }, SystemClock::elapsedRealtime,
         disk = { peer -> storage.inboxFrom(peer) },
-        free = { id -> !link.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
+        free = { id -> !link.busy && !crowd.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
         events = { id, _ -> Away(id) },
         onProgress = { percent -> _state.update { it.copy(tor = percent) } },
     )
@@ -89,7 +124,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
     private var online: Pair<Network, Boolean>? = null
 
     private val active get() = _state.value.via.let { if (it == PHONE) link else if (it > 0) hub[it] else null }
-    private val busy get() = link.busy || hub.busy || far.busy
+    private val busy get() = link.busy || crowd.busy || hub.busy || far.busy
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val detector = BumpDetector(prefs.threshold)
     val haptics = Haptics(app).apply { level = prefs.look.haptics }
@@ -128,6 +163,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
     init {
         LinkService.onCancel = ::cancel
         storage.clearInboxes(prefs.everyone)
+        scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
     }
 
     // --- Lifecycle -------------------------------------------------------------------------
@@ -138,9 +174,12 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
         stopping?.cancel()
         _state.update { it.copy(allowed = allowed) }
         if (!allowed) return
-        if (_state.value.link == LinkState.Off) radio.renew()
-        link.start()
-        link.retryWifi()
+        if (!crowd.running) {
+            if (_state.value.link == LinkState.Off) radio.renew()
+            link.start()
+            link.retryWifi()
+            radio.watch(_state.value.idle)
+        }
         if (pcs.hasPeers) hub.start()
         hub.rest(false)
         far.rest(false)
@@ -163,12 +202,14 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
 
     fun onHidden() {
         visible = false
+        radio.watch(false)
         sensors.unregisterListener(this)
         sync?.cancel()
         // Choosing photos hides the app for a moment, so keep the connection for a while. A transfer
         // carries on for as long as it takes, with LinkService keeping the phone awake.
         stopping = scope.launch {
             do delay(60_000) while (busy)
+            disperse()
             link.stop()
             stopPairingPc()
             if (prefs.background) hub.rest(true) else hub.stop()
@@ -218,6 +259,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
     /** The screen is gone for good, and with it Android's permission to read the files that were chosen. */
     fun onClosed() {
         if (busy) return
+        disperse()
         far.everyone.forEach { it.cancel() }
         clearFiles()
         finish()
@@ -280,7 +322,8 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
             }
             loadImages()
             val now = _state.value
-            if (now.files.isEmpty() || now.armed) return@launch
+            if (now.gathering) now.chosen.forEach(::show)
+            if (now.files.isEmpty() || now.armed || now.gathering) return@launch
             // With only one computer around, there's nothing to bump or choose, so go straight on.
             if (now.waitingForFiles) arm() else if (now.phoneName == null) now.computers.singleOrNull()?.takeIf { now.away.isEmpty() }?.let { arm(it.id) }
         }
@@ -315,6 +358,133 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
         _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null) }
         // Something that's waiting for someone may still need it.
         if (_state.value.people.none { it.waiting > 0 }) scope.launch(Dispatchers.IO) { storage.clearOutbox() }
+    }
+
+    // --- Several phones at once ------------------------------------------------------------
+
+    /** Asks phones nearby to come, so that all of them can get what's chosen. */
+    fun gather() {
+        val s = _state.value
+        if (busy || s.gathering || s.files.isEmpty()) return
+        disarm()
+        haptics.launch()
+        link.stop()
+        rest.clear()
+        _state.update { it.tidied().copy(gathering = true, friends = emptyList(), waitingForFiles = false, notice = null, bumps = it.bumps + 1) }
+        crowd.start()
+    }
+
+    /** Back to one phone at a time. What everyone has got isn't chosen any more. */
+    fun disperse() {
+        val s = _state.value
+        if (!s.gathering) return
+        crowd.stop()
+        rest.clear()
+        LinkService.note.value = null
+        _state.update { it.copy(gathering = false, friends = emptyList(), speed = 0) }
+        if (s.friends.any { it.done } && s.friends.none { it.progress != null && !it.done }) clearFiles()
+        if (visible) link.start()
+    }
+
+    /** Leaves someone out, or not. Once the others have been sent something, a tap sends it to this one too. */
+    fun tap(peer: String) {
+        val s = _state.value
+        val f = s.friends.firstOrNull { it.peer == peer && it.open } ?: return
+        if (s.scene == Scene.SHARING || s.scene == Scene.SHARED) return share(listOf(f))
+        val now = f.copy(out = !f.out)
+        _state.update { it.copy(friends = it.friends.map { x -> if (x.peer == peer) now else x }) }
+        if (now.out) crowd[f.id]?.stage(null) else show(now)
+    }
+
+    /** Lets someone see what's coming. */
+    private fun show(f: Friend) {
+        val s = _state.value
+        crowd[f.id]?.stage(s.stage())
+        // Over Bluetooth, more pictures would hold up the files.
+        val most = if ((f.link as? LinkState.Ready)?.fast == true) Link.MAX_ITEMS else 2
+        s.bundles.take(most).forEachIndexed { i, b -> previews[b.face.ref]?.let { crowd[f.id]?.preview(i, it) } }
+    }
+
+    fun shareAgain() = share(_state.value.friends.filter { it.progress != null && it.open })
+
+    private fun share(who: List<Friend>) {
+        crowdPace.clear()
+        _state.update { it.copy(speed = 0) }
+        who.forEach { f -> crowd[f.id]?.session?.send(rest[f.peer]?.ifEmpty { null } ?: _state.value.files) }
+    }
+
+    private val crowdPace = ArrayDeque<Pair<Long, Long>>()
+
+    /** What each of several phones has to say. */
+    private inner class Among(private val id: Int) : Link.Events {
+        private var peer: String? = null
+
+        private fun friend(change: (Friend) -> Friend) = _state.update { s -> s.copy(friends = s.friends.map { if (it.peer == peer) change(it) else it }) }
+
+        override fun onLink(state: LinkState) {
+            val link = crowd[id]
+            if (state is LinkState.Ready || state is LinkState.Code) {
+                val who = link?.peerId ?: return
+                peer = who
+                val name = (state as? LinkState.Ready)?.name ?: prefs.name(who) ?: "New phone"
+                val before = _state.value.friends.firstOrNull { it.peer == who }
+                val now = (before ?: Friend(who, name, id, state)).copy(name = name, id = id, link = state)
+                _state.update { s -> s.copy(friends = if (before == null) s.friends + now else s.friends.map { if (it.peer == who) now else it }) }
+                if (!now.there || before?.there == true) return
+                // Somebody new, or back again.
+                if (visible) haptics.fileDone()
+                reach()
+                if (!now.out && now.progress == null && _state.value.scene != Scene.SHARING) show(now)
+            } else if (state !is LinkState.Connecting) {
+                val gone = peer ?: return
+                peer = null
+                // Whoever has got something stays on the screen, unless they're back already.
+                _state.update { s ->
+                    s.copy(friends = s.friends.mapNotNull { if (it.peer != gone || it.id != id) it else if (it.progress == null) null else it.copy(link = LinkState.Searching) })
+                }
+            }
+        }
+
+        override fun onUnsent(unsent: List<OutFile>) {
+            peer?.let { rest[it] = unsent }
+        }
+
+        override fun onProgress(progress: Progress) {
+            if (peer == null || !progress.sending) return
+            friend { it.copy(progress = progress) }
+            val now = SystemClock.elapsedRealtime()
+            val s = _state.value
+            crowdPace.addLast(now to s.friends.sumOf { it.progress?.doneBytes ?: 0 })
+            while (crowdPace.size > 2 && now - crowdPace.first().first > 3_000) crowdPace.removeFirst()
+            if (now - shownAt > 700) {
+                shownAt = now
+                val (t, b) = crowdPace.first()
+                if (now - t > 300) _state.update { it.copy(speed = ((crowdPace.last().second - b) * 1000 / (now - t)).coerceAtLeast(0)) }
+            }
+            if (!progress.finished) return tellCrowd()
+            // Each of them gets a tick and a buzz of their own.
+            if (progress.outcome == Outcome.DONE && progress.failedFiles == 0) haptics.done() else haptics.trouble()
+            crowdPace.clear()
+            if (_state.value.scene == Scene.SHARING) return tellCrowd()
+            LinkService.note.value = null
+            handler.post { far.go() }
+            if (!visible) _state.value.words().let { (title, detail) -> LinkService.tell(app, title, detail) }
+        }
+
+        override fun onBump() = Unit
+        override fun onPeerStage(stage: Stage?) = Unit
+        override fun onPeerPreview(index: Int, image: ByteArray) = Unit
+        override fun onPeerDrag(position: Float) = Unit
+    }
+
+    private fun tellCrowd() {
+        val s = _state.value
+        val n = s.friends.count { it.moving }
+        val start = LinkService.note.value == null
+        LinkService.note.value = LinkService.Note(
+            "Sending ${files(s.files.size)} to ${if (n == 1) s.friends.first { it.moving }.name else "$n phones"}", s.words().second.substringBefore('\n'), (s.share * 100).toInt(),
+        )
+        if (start) LinkService.start(app)
     }
 
     /** Gets the files ready to swipe, with the glow but without a bump. */
@@ -355,14 +525,16 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
 
     fun drag(position: Float) {
         val now = SystemClock.elapsedRealtime()
-        val gap = if (fast) 12 else 70
+        val s = _state.value
+        val gap = if (if (s.gathering) s.chosen.all { (it.link as LinkState.Ready).fast } else fast) 12 else 70
         // The last position matters most: the pile has to be all the way across.
         if (now - draggedAt < gap && position > -150f) return
         draggedAt = now
-        active?.drag(position)
+        if (s.gathering) s.chosen.forEach { crowd[it.id]?.drag(position) } else active?.drag(position)
     }
 
     fun send() {
+        if (_state.value.gathering) return share(_state.value.chosen)
         val files = _state.value.files
         tidy?.cancel()
         if (_state.value.via < 0) return sendFar()
@@ -398,6 +570,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
 
     fun cancel() {
         link.session?.cancel()
+        crowd.cancel()
         hub.cancel()
         far.everyone.forEach { if (it.link.busy) it.link.session?.cancel() }
     }
@@ -529,6 +702,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
 
     fun answerCode(same: Boolean) {
         val asking = _state.value.pcs.firstOrNull { it.link is LinkState.Code }
+        if (asking == null) _state.value.newFriend?.let { return crowd.answerCode(it.id, same) }
         (if (asking != null) hub[asking.id] else link)?.answerCode(same)
     }
 
@@ -666,7 +840,7 @@ class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventL
         override fun onPeerStage(stage: Stage?) {
             if (stage != null) {
                 // One thing at a time on the screen.
-                if (busy || _state.value.armed) return
+                if (busy || _state.value.armed || _state.value.gathering) return
                 peerDrag.floatValue = FAR
                 _state.update {
                     it.copy(

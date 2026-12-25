@@ -100,6 +100,12 @@ class Actions(
     val arm: () -> Unit = {},
     /** The same for a computer or someone far away, by their number. */
     val armPc: (Int) -> Unit = {},
+    /** Asks several phones nearby to come, or goes back to one at a time. */
+    val gather: () -> Unit = {},
+    val disperse: () -> Unit = {},
+    /** Leaves one of them out or not, or sends it the files once the others have them. */
+    val tap: (String) -> Unit = {},
+    val shareAgain: () -> Unit = {},
     val setBackground: (Boolean) -> Unit = {},
     /** Says yes or no to files from far away. */
     val answer: (Boolean) -> Unit = {},
@@ -163,13 +169,21 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.6f, 1.1f)
-        val rest = high * 0.385f
+        val targets = if (s.choosing) s.targets else emptyList()
+        // Lower down while there are names above it.
+        val above = if (scene == Scene.GATHERING || scene == Scene.SHARING) s.friends.size else if (s.choosing) targets.size else -1
+        val rest = high * when {
+            above < 0 -> 0.385f
+            above <= 4 -> 0.47f
+            above <= 8 -> 0.5f
+            else -> 0.54f
+        }
         val off = with(density) { -(CardHeight.toPx() * 0.72f * fit) }
         val y = remember { Animatable(rest) }
         val scale = remember { Animatable(0f) }
         var ringing by remember { mutableStateOf(0) }
 
-        LaunchedEffect(scene, s.cards.isEmpty()) {
+        LaunchedEffect(scene, s.cards.isEmpty(), rest) {
             val bouncy = spring<Float>(0.62f, 260f)
             when (scene) {
                 Scene.ARMED -> {
@@ -198,8 +212,19 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     launch { scale.animateTo(fit * 0.8f, bouncy) }
                     y.animateTo(high * 0.31f, bouncy)
                 }
+                Scene.GATHERING -> {
+                    if (y.value < 0f) y.snapTo(rest)
+                    launch { scale.animateTo(fit * 0.72f, bouncy) }
+                    y.animateTo(rest, bouncy)
+                }
+                // It stays, because everyone's stream comes out of it.
+                Scene.SHARING -> {
+                    if (y.value < 0f) y.snapTo(rest)
+                    launch { scale.animateTo(fit * 0.5f, bouncy) }
+                    y.animateTo(rest, bouncy)
+                }
                 Scene.SENDING -> if (y.value > off) y.animateTo(off, tween(260, easing = CubicBezierEasing(0.5f, 0f, 0.9f, 0.6f)))
-                Scene.SENT, Scene.CODE, Scene.PERMISSION, Scene.PAIR_PC -> scale.animateTo(0f, tween(150))
+                Scene.SENT, Scene.SHARED, Scene.CODE, Scene.PERMISSION, Scene.PAIR_PC -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
                 } else {
@@ -209,20 +234,22 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                         y.snapTo(rest)
                     }
                     launch { scale.animateTo(fit * 0.7f, bouncy) }
-                    y.animateTo(rest * 0.98f, bouncy)
+                    y.animateTo(rest, bouncy)
                 }
             }
         }
 
         // The other phone follows the swipe while it happens.
-        LaunchedEffect(scene == Scene.ARMED) {
-            if (scene == Scene.ARMED) snapshotFlow { y.value }.collect { act.drag(it / density.density) }
+        val ready = scene == Scene.ARMED || scene == Scene.GATHERING && s.chosen.isNotEmpty()
+        LaunchedEffect(ready) {
+            // The pile doesn't leave the screen when it's for several, but it still comes in on theirs.
+            if (ready) snapshotFlow { y.value }.collect { act.drag(if (scene == Scene.ARMED) it / density.density else 181f - 240f * (rest - it) / (high * 0.17f)) }
         }
 
         val launchFiles: (Float) -> Unit = { speed ->
             scope.launch {
                 act.feel.launch()
-                y.animateTo(off, spring(1f, 420f, 4f), speed.coerceAtMost(-600f))
+                if (scene == Scene.GATHERING) y.animateTo(rest - high * 0.2f, tween(130)) else y.animateTo(off, spring(1f, 420f, 4f), speed.coerceAtMost(-600f))
                 act.send()
             }
         }
@@ -244,18 +271,18 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
             }
         }
         Glow(
-            scene, s.bumps, s.progress?.share ?: 0f, colors, s.look.thickness, corner, tone.dark,
+            scene, s.bumps, s.share, colors, s.look.thickness, corner, tone.dark,
             Modifier.fillMaxSize(),
             lift = {
                 when (scene) {
-                    Scene.ARMED -> ((rest - y.value) / (rest - off)).coerceIn(0f, 1f)
+                    Scene.ARMED, Scene.GATHERING -> ((rest - y.value) / (rest - off)).coerceIn(0f, 1f)
                     else -> 0f
                 }
             },
         )
         Box(
             Modifier.fillMaxSize().draggable(
-                drag, Orientation.Vertical, enabled = scene == Scene.ARMED,
+                drag, Orientation.Vertical, enabled = ready,
                 onDragStarted = { step = 0f; past = false },
                 onDragStopped = { speed ->
                     if (rest - y.value > enough || speed < -high * 1.1f) {
@@ -272,7 +299,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Text(
-                        linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 2,
+                        linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp, fontWeight = FontWeight.Medium,
                     )
                     if (s.allowed) Quiet("Settings", act.feel) { settings = true }
@@ -290,28 +317,40 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
             val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
             when {
                 scene == Scene.SENT -> Tick(colors, art)
+                scene == Scene.SHARED && s.friends.none { it.progress != null && !it.done } -> Tick(colors, art.offset(y = 44.dp))
                 s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC) ->
                     Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
             }
-            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.PAIR_PC) key(s.cardsKey) {
+            if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
+            if (s.choosing) Targets(targets, colors, act.feel) { id ->
+                when (id) {
+                    Engine.PHONE -> act.arm()
+                    Target.SEVERAL -> act.gather()
+                    else -> act.armPc(id)
+                }
+            }
+            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC) key(s.cardsKey) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
             }
         }
     }
     BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else if (s.moving == null) act.finish() }
+    BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
     if (settings) Settings(s, act) { settings = false }
 }
 
+/** Who is connected. While choosing, the names above the files say so already. */
 private fun linkLine(s: UiState): String {
-    val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) ", fast Wi-Fi" else if (it.joining) ", connecting Wi-Fi" else ", Bluetooth (slow)" }
-    return (listOfNotNull(phone) + s.computers.map { it.name }.list() + s.away.filter { it.link is LinkState.Ready }.map { it.name }.list().let { if (it.isEmpty()) it else "$it, far away" }).filter(String::isNotEmpty).joinToString("\n").ifEmpty { "Filex" }
+    if (s.choosing) return "Filex"
+    val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) "" else if (it.joining) " (connecting Wi-Fi)" else " (Bluetooth, slow)" }
+    return (listOfNotNull(phone) + s.computers.map { it.name } + s.away.filter { it.link is LinkState.Ready }.map { it.name }).filter(String::isNotEmpty).list().ifEmpty { "Filex" }
 }
 
 @Composable
 private fun Words(s: UiState, scene: Scene) {
     val tone = LocalTone.current
-    if (scene == Scene.SENDING || scene == Scene.GETTING) {
-        val share by animateFloatAsState(s.progress?.share ?: 0f, tween(350, easing = LinearEasing), label = "share")
+    if (scene == Scene.SENDING || scene == Scene.GETTING || scene == Scene.SHARING) {
+        val share by animateFloatAsState(s.share, tween(350, easing = LinearEasing), label = "share")
         Text(
             "${(share * 100).toInt()}%", color = tone.ink, fontSize = 92.sp, lineHeight = 92.sp, fontWeight = FontWeight.Bold,
             style = TextStyle(fontFeatureSettings = "tnum", letterSpacing = (-4).sp),
@@ -401,6 +440,9 @@ private fun Waiting(s: UiState, act: Actions) {
 @Composable
 private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> Unit) {
     val feel = act.feel
+    // Goes back to how it was once something has been added.
+    var adding by rememberSaveable(s.files.size) { mutableStateOf(false) }
+    BackHandler(adding && s.choosing) { adding = false }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
         when (scene) {
             Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
@@ -419,7 +461,15 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 Big("Accept", feel) { act.answer(true) }
                 Big("No thanks", feel, main = false) { act.answer(false) }
             }
-            Scene.SENDING, Scene.GETTING -> Big("Cancel", feel, main = false, onClick = act.cancel)
+            Scene.GATHERING -> {
+                if (s.chosen.isNotEmpty()) SwipeHint(feel, launchFiles)
+                Quiet("Not now", feel, act.disperse)
+            }
+            Scene.SHARED -> {
+                if (s.friends.any { it.progress != null && it.open }) Big("Try again", feel, onClick = act.shareAgain)
+                Big("Done", feel, main = s.friends.none { it.progress != null && it.open }, onClick = act.disperse)
+            }
+            Scene.SENDING, Scene.GETTING, Scene.SHARING -> Big("Cancel", feel, main = false, onClick = act.cancel)
             Scene.GOT -> if (s.moving != null) Spacer(Modifier.height(58.dp)) else {
                 val m = s.moved
                 if (m == null) {
@@ -430,30 +480,15 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 Big("Done", feel, onClick = act.finish)
             }
             Scene.SENT -> Big("Done", feel, onClick = act.finish)
-            else -> {
-                if (s.files.isNotEmpty()) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                    Quiet("Clear", feel, act.clearFiles)
-                    if (s.link is LinkState.Ready) Quiet("Skip the bump", feel, act.arm)
-                }
-                if (s.files.isEmpty()) {
-                    Big("Photos and videos", feel, onClick = act.pickMedia)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            else -> AnimatedContent(s.files.isEmpty() || adding, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "add") { kinds ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (kinds) {
+                        Box(Modifier.weight(1f)) { Big("Photos", feel, main = s.files.isEmpty(), onClick = act.pickMedia) }
                         Box(Modifier.weight(1f)) { Big("Files", feel, main = false, onClick = act.pickFiles) }
                         Box(Modifier.weight(1f)) { Big("Folder", feel, main = false, onClick = act.pickFolder) }
-                    }
-                } else {
-                    s.computers.forEach { pc -> Big("Send to ${pc.name}", feel) { act.armPc(pc.id) } }
-                    if (s.away.size == 1) {
-                        Big("Send to ${s.away[0].name}", feel, main = s.phoneName == null && s.computers.isEmpty()) { act.armPc(s.away[0].id) }
-                    } else s.away.chunked(2).forEach { two ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            two.forEach { p -> Box(Modifier.weight(1f)) { Big("To ${p.name}", feel, main = s.phoneName == null && s.computers.isEmpty()) { act.armPc(p.id) } } }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.weight(1f)) { Big("+ Photos", feel, main = false, onClick = act.pickMedia) }
-                        Box(Modifier.weight(1f)) { Big("+ Files", feel, main = false, onClick = act.pickFiles) }
-                        Box(Modifier.weight(1f)) { Big("+ Folder", feel, main = false, onClick = act.pickFolder) }
+                    } else {
+                        Box(Modifier.weight(1f)) { Big("Clear", feel, main = false, onClick = act.clearFiles) }
+                        Box(Modifier.weight(1f)) { Big("Add more", feel, main = false) { adding = true } }
                     }
                 }
             }
@@ -461,7 +496,6 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
     }
 }
 
-/** Arrows that rise again and again. Tapping works too, for anyone who can't swipe. */
 @Composable
 private fun SwipeHint(feel: Feel, launchFiles: () -> Unit) {
     val tone = LocalTone.current

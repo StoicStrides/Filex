@@ -3,7 +3,7 @@ name: Build Filex
 on:
   push:
     branches: [main]
-  # Every change that's still being tried out gets its own Filex-apk and Filex-Windows too.
+  # Every change that's still being tried out gets its own downloads too.
   pull_request:
   workflow_dispatch:
 
@@ -96,14 +96,21 @@ jobs:
         if: always()
         run: python3 .github/failed-tests.py app/build/outputs/androidTest-results
 
+  # Once for Intel and AMD, and once for ARM, like Snapdragon. Each is built and tried on its own kind of PC.
   windows:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, java: temurin, machine: "8664", artifact: Filex-Windows, setup: Filex-Setup.msi }
+          - { runner: windows-11-arm, java: microsoft, machine: "AA64", artifact: Filex-Windows-ARM, setup: Filex-Setup-ARM.msi }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: ${{ matrix.java }}
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
 
@@ -116,36 +123,19 @@ jobs:
         shell: bash
         run: python .github/failed-tests.py desktop/build/test-results
 
-      # Installs it the way a person would, then makes sure that it runs.
       - name: Install it and try it
         shell: pwsh
         run: |
           $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
-          Copy-Item $msi.FullName Filex-Setup.msi
-          $p = Start-Process msiexec -ArgumentList '/i','Filex-Setup.msi','/qn','/l*v','install.log' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "Install failed: $($p.ExitCode)" }
-          $exe = "$env:LOCALAPPDATA\Filex\Filex.exe"
-          if (-not (Test-Path $exe)) { throw "Not installed at $exe" }
-          $p = Start-Process $exe -ArgumentList '--check' -Wait -PassThru
-          if ($p.ExitCode -ne 0) {
-            $why = (Get-Content "$env:TEMP\filex-check.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join '%0A'
-            Write-Output "::error title=Self-check::$why"
-            throw "Self-check failed: $($p.ExitCode)"
-          }
-          $p = Start-Process $exe -PassThru
-          Start-Sleep 15
-          $running = Get-Process Filex -ErrorAction SilentlyContinue
-          $title = ($running | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle
-          $kept = Test-Path "$env:LOCALAPPDATA\Filex Data\settings.properties"
-          if (-not $running -or $title -ne 'Filex' -or -not $kept) { throw "Didn't stay open: running=$($running.Count) title='$title' settings=$kept" }
-          $running | Stop-Process
-          Write-Output "::notice title=Windows::Installed, passed its self-check and opened its window"
+          Copy-Item $msi.FullName ${{ matrix.setup }}
+          ./.github/fix-upgrade.ps1 -Msi ${{ matrix.setup }}
+          ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title ${{ matrix.artifact }}
 
       - name: Keep the installer
         uses: actions/upload-artifact@v4
         with:
-          name: Filex-Windows
-          path: Filex-Setup.msi
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.setup }}
 
   # Only when somebody presses "Run workflow", never by itself.
   release:
@@ -162,6 +152,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.5.$GITHUB_RUN_NUMBER" built/Filex-apk/Filex.apk built/Filex-Windows/Filex-Setup.msi \
+          gh release create "v0.5.$GITHUB_RUN_NUMBER" built/Filex-apk/Filex.apk built/Filex-Windows/Filex-Setup.msi built/Filex-Windows-ARM/Filex-Setup-ARM.msi \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Filex 0.5.$GITHUB_RUN_NUMBER" \
-            --notes "Filex.apk is for phones, and Filex-Setup.msi is for Windows."
+            --notes "Filex.apk is for phones, Filex-Setup.msi is for Windows, and Filex-Setup-ARM.msi is for Windows on ARM, like Snapdragon."
