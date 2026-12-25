@@ -2,7 +2,8 @@
 # Puts the Tor Project's own program for Windows where the installer picks it up. Nothing else from the bundle is needed.
 set -euo pipefail
 version=16.0.4
-# From the signed list next to the download. Has to be changed together with the version.
+# Checked once against the Tor Project's signature, by key EF6E286DDA85EA2A4BA7DE684E2C6E8793298290.
+# Has to be changed, and checked again, together with the version.
 sum=a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9
 file=tor-expert-bundle-windows-x86_64-$version.tar.gz
 to="$(cd "$(dirname "$0")/.." && pwd)/desktop/resources/windows/tor"
@@ -15,5 +16,4 @@ rm -rf "$to"
 mkdir -p "$to"
 cp tor/tor.exe "$to/"
 # Its licence, and those of the parts that it's made of.
-find . -type f -name '*.txt' -not -path '*pluggable*' -exec cp {} "$to/" \;
-echo "::notice title=Tor::$(ls "$to" | tr '\n' ' ')from: $(find . -type f | sort | tr '\n' ' ')"
+cp docs/tor.txt docs/libevent.txt docs/openssl.txt docs/zlib.txt "$to/"

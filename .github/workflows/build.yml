@@ -97,22 +97,6 @@ jobs:
         run: python3 .github/failed-tests.py app/build/outputs/androidTest-results
 
   # Once for Intel and AMD, and once for ARM, like Snapdragon. Each is built and tried on its own kind of PC.
-  # Once, for this version: whether the number that get-tor.sh has is really theirs.
-  signature:
-    runs-on: ubuntu-latest
-    steps:
-      - shell: bash
-        run: |
-          cd "$(mktemp -d)"; export GNUPGHOME="$PWD/g"; mkdir -m 700 g
-          trap 'echo "::error title=Tor signature::$(tail -c 900 log | tr "\n" "|")"' ERR
-          at=https://dist.torproject.org/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz
-          curl -fsSL -o t.tar.gz $at 2>>log
-          curl -fsSL -o t.asc $at.asc 2>>log
-          gpg --batch --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org >>log 2>&1
-          gpg --batch --status-fd 1 --verify t.asc t.tar.gz >>log 2>&1
-          grep -q 'VALIDSIG.*EF6E286DDA85EA2A4BA7DE684E2C6E8793298290$' log
-          echo "::notice title=Tor signature::good, $(sha256sum t.tar.gz | cut -c1-64)"
-
   windows:
     strategy:
       fail-fast: false
