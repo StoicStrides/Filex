@@ -126,61 +126,32 @@ jobs:
         shell: bash
         run: python .github/failed-tests.py desktop/build/test-results
 
+      - name: Install it and try it
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
+          Copy-Item $msi.FullName ${{ matrix.setup }}
+          ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title ${{ matrix.artifact }}
+
       # Temporary: whoever has the normal version already installs this one over it.
       - name: Fetch the version from before
-        if: matrix.machine == 'AA64'
+        if: always() && matrix.machine == 'AA64'
         uses: actions/download-artifact@v4
         with:
           name: Filex-Windows
           path: before
           run-id: 51775263121
           github-token: ${{ github.token }}
-      - name: Install the version from before
-        if: matrix.machine == 'AA64'
+      - name: Install it over the version from before
+        if: always() && matrix.machine == 'AA64'
         shell: pwsh
         run: |
+          $j = & "$env:JAVA_HOME\bin\java" -XshowSettings:properties -version 2>&1 | Select-String 'os.arch|java.vendor =|java.version =' | ForEach-Object { "$_".Trim() }
+          Write-Output "::notice title=Java::$($j -join ', ')"
+          Start-Process msiexec -ArgumentList '/x','${{ matrix.setup }}','/qn' -Wait
+          Write-Output "::notice title=Left after removing::$(@(Get-ChildItem "$env:LOCALAPPDATA\Filex" -Recurse -File -ErrorAction SilentlyContinue).Count) files"
           $p = Start-Process msiexec -ArgumentList '/i','before\Filex-Setup.msi','/qn' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "The normal version doesn't install: $($p.ExitCode)" }
-          $p = Start-Process "$env:LOCALAPPDATA\Filex\Filex.exe" -ArgumentList '--check' -Wait -PassThru
-          Write-Output "::notice title=Before::The normal version installs on ARM, and its self-check says $($p.ExitCode)"
-
-      # Installs it the way a person would, then makes sure that it runs.
-      - name: Install it and try it
-        shell: pwsh
-        run: |
-          trap { Write-Output "::error title=${{ matrix.artifact }}::$("$_" -replace "`r?`n", '%0A')"; exit 1 }
-          $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
-          Copy-Item $msi.FullName ${{ matrix.setup }}
-          $p = Start-Process msiexec -ArgumentList '/i','${{ matrix.setup }}','/qn','/l*v','install.log' -Wait -PassThru
-          if ($p.ExitCode -ne 0) {
-            $why = (Select-String install.log -Pattern 'Return value 3|error|1603|1638|not supported' | Select-Object -First 12 | ForEach-Object Line) -join "`n"
-            throw "Install failed: $($p.ExitCode)`n$why"
-          }
-          $exe = "$env:LOCALAPPDATA\Filex\Filex.exe"
-          if (-not (Test-Path $exe)) { throw "Not installed at $exe" }
-          # What each part is made for. One that's for another kind of PC would be translated, and slow.
-          $wrong = Get-ChildItem "$env:LOCALAPPDATA\Filex" -Recurse -Include *.exe,*.dll | Where-Object {
-            $b = [IO.File]::ReadAllBytes($_.FullName)
-            $at = [BitConverter]::ToInt32($b, 0x3c)
-            '{0:X4}' -f [BitConverter]::ToUInt16($b, $at + 4) -ne '${{ matrix.machine }}'
-          }
-          if ($wrong) { throw "Made for another kind of PC: $($wrong.Name -join ', ')" }
-          $entries = @(Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*, HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'Filex')
-          if ($entries.Count -ne 1) { throw "Installed $($entries.Count) times: $($entries.DisplayVersion -join ', ')" }
-          $p = Start-Process $exe -ArgumentList '--check' -Wait -PassThru
-          if ($p.ExitCode -ne 0) {
-            $why = (Get-Content "$env:TEMP\filex-check.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join '%0A'
-            Write-Output "::error title=Self-check::$why"
-            throw "Self-check failed: $($p.ExitCode)"
-          }
-          $p = Start-Process $exe -PassThru
-          Start-Sleep 15
-          $running = Get-Process Filex -ErrorAction SilentlyContinue
-          $title = ($running | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle
-          $kept = Test-Path "$env:LOCALAPPDATA\Filex Data\settings.properties"
-          if (-not $running -or $title -ne 'Filex' -or -not $kept) { throw "Didn't stay open: running=$($running.Count) title='$title' settings=$kept" }
-          $running | Stop-Process
-          Write-Output "::notice title=${{ matrix.artifact }}::Installed as $($entries[0].DisplayVersion), made for this kind of PC, passed its self-check and opened its window"
+          ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title "Over the normal version"
 
       - name: Keep the installer
         uses: actions/upload-artifact@v4
