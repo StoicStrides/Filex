@@ -451,6 +451,8 @@ class FarTest {
     @Test fun `coming back to Filex finds out that the connection is gone`() {
         val (a, b) = two(quietMs = 60_000)
         listOf(a, b).forEach { it.on { far.rest(true) } }
+        // What's still on its way would count as a sign of life.
+        Thread.sleep(500)
         net.mute = net.connections.get()
         val before = net.connections.get()
         a.on { far.rest(false) }
