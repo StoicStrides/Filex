@@ -294,14 +294,21 @@ class Far(
             lane.onSuccess { (id, streams) -> main { then(id, streams, pc) } }.onFailure { shut(s) }
         }.let { }
 
-        /** Two that have never met tell each other whether they're computers. */
+        /**
+         * Two that have never met tell each other whether they're computers. Whoever calls goes first, because Tor
+         * on Windows loses what the one that answers says before it has heard anything.
+         */
         private fun greet(s: Streams): Boolean {
             val tooLong = Pipe.timer.schedule({ shut(s) }, 45, TimeUnit.SECONDS)
             try {
-                s.output.write(HELLO + (if (computer) 1 else 0).toByte())
-                s.output.flush()
+                fun say() {
+                    s.output.write(HELLO + (if (computer) 1 else 0).toByte())
+                    s.output.flush()
+                }
+                if (!answers) say()
                 val theirs = ByteArray(HELLO.size + 1).also { DataInputStream(s.input).readFully(it) }
                 if (!theirs.copyOf(HELLO.size).contentEquals(HELLO)) throw IOException("not Filex")
+                if (answers) say()
                 return theirs.last().toInt() == 1
             } catch (e: Exception) {
                 shut(s)
