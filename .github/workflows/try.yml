@@ -1,0 +1,27 @@
+name: Try Tor
+on:
+  push:
+    branches: [try-tor]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        what: [first, meetings]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Try
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then .github/get-tor.sh; export FILEX_TOR="$(cygpath -w "$PWD/desktop/resources/windows/tor/tor.exe")"; else sudo apt-get install -yq tor >/dev/null; sudo systemctl stop tor || true; export FILEX_TOR=/usr/sbin/tor; fi
+          export FILEX_TRY=${{ matrix.what }} FILEX_TRY_OUT="$(if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$PWD/out.txt"; else echo "$PWD/out.txt"; fi)"
+          ./gradlew -q --console=plain :desktop:test --tests '*RealTorTest*' || true
+          split -l 60 out.txt part; for p in part*; do echo "::notice title=${{ matrix.os }} ${{ matrix.what }} $p::$(sed 's/%/%25/g' $p | awk '{printf "%s%%0A", $0}')"; done

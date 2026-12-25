@@ -297,13 +297,18 @@ class Far(
         /** Two that have never met tell each other whether they're computers. */
         private fun greet(s: Streams): Boolean {
             val tooLong = Pipe.timer.schedule({ shut(s) }, 45, TimeUnit.SECONDS)
+            val here = if (answers) "host" else "caller"
+            app.filex.core.trace("$here greets")
             try {
                 s.output.write(HELLO + (if (computer) 1 else 0).toByte())
                 s.output.flush()
+                app.filex.core.trace("$here wrote")
                 val theirs = ByteArray(HELLO.size + 1).also { DataInputStream(s.input).readFully(it) }
                 if (!theirs.copyOf(HELLO.size).contentEquals(HELLO)) throw IOException("not Filex")
+                app.filex.core.trace("$here read")
                 return theirs.last().toInt() == 1
             } catch (e: Exception) {
+                app.filex.core.trace("$here greeting: $e")
                 shut(s)
                 throw e
             } finally {

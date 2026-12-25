@@ -85,6 +85,8 @@ interface Peers {
  *
  * Everything here runs on the main thread, apart from reading and writing files and sockets.
  */
+@Volatile var trace: (String) -> Unit = {}
+
 class Link(
     private val peers: Peers,
     private val disk: Disk,
@@ -236,7 +238,9 @@ class Link(
         if (!running || conn != null) return closeQuietly(streams)
         thread(name = "filex-handshake", isDaemon = true) {
             val tooLong = Pipe.timer.schedule({ closeQuietly(streams) }, if (far) 60 else 15, TimeUnit.SECONDS)
-            val keys = runCatching { Handshake.run(streams.input, streams.output, first) }.getOrNull()
+            trace("handshake starts, first=$first")
+            val keys = runCatching { Handshake.run(streams.input, streams.output, first) }.onFailure { trace("handshake first=$first: $it") }.getOrNull()
+            trace("handshake done first=$first ok=${keys != null} running=$running taken=${conn != null}")
             tooLong.cancel(false)
             main {
                 when {
@@ -283,6 +287,7 @@ class Link(
     private fun drop(c: Conn, avoidMs: Long = 0) {
         if (conn !== c) return
         conn = null
+        trace("drop, session=${c.session != null} trust=${c.session?.trust} avoid=$avoidMs")
         c.end()
         events.onPeerStage(null)
         events.onLink(if (outdated) LinkState.Outdated else LinkState.Searching)
@@ -673,6 +678,7 @@ class Link(
         }
 
         private fun onIntro(id: String) {
+            trace("intro first=$first $id")
             if (session != null) return
             if (!id.matches(Regex("[0-9a-f]{16}")) || id == peers.myId) return drop(this, avoidMs = 60_000)
             val secret = peers.secret(id)
