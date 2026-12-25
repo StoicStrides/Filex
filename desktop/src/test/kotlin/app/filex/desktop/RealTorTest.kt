@@ -80,7 +80,7 @@ class RealTorTest {
         val sides = List(2) { Side(it) }
         val (a, b) = sides
         sides.forEach { it.on { start() } }
-        for (round in 1..3) {
+        for (round in 1..8) {
             sides.forEach { if (round > 1) it.on { forgetAll() }; it.on { meet() } }
             b.on { enter(a.state.meet!!.code) }
             note("round $round")
@@ -88,7 +88,7 @@ class RealTorTest {
             while (System.nanoTime() < end && !sides.all { it.state.code != null }) Thread.sleep(50)
             note("round $round met=${sides.all { it.state.code != null }}")
             sides.forEach { it.on { if (state.code != null) answerCode(true) else stopMeeting() } }
-            Thread.sleep(20_000)
+            Thread.sleep(12_000)
             note("round $round people ${sides.map { it.state.people.map { p -> p.link } }}")
         }
         sides.forEach { it.on { stop() } }

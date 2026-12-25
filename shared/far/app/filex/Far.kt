@@ -300,8 +300,6 @@ class Far(
          */
         private fun greet(s: Streams): Boolean {
             val tooLong = Pipe.timer.schedule({ shut(s) }, 45, TimeUnit.SECONDS)
-            val here = if (answers) "host" else "caller"
-            app.filex.core.trace("$here greets")
             try {
                 fun say() {
                     s.output.write(HELLO + (if (computer) 1 else 0).toByte())
@@ -313,7 +311,6 @@ class Far(
                 if (answers) say()
                 return theirs.last().toInt() == 1
             } catch (e: Exception) {
-                app.filex.core.trace("$here greeting: $e")
                 shut(s)
                 throw e
             } finally {
