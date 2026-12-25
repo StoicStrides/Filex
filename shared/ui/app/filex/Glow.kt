@@ -158,21 +158,21 @@ fun Glow(
             Scene.CODE -> 0.16f to 0.6f
             Scene.IDLE, Scene.CHOSEN, Scene.TROUBLE -> 0.13f to 0.8f
             Scene.ARMED -> 1.1f to 0.8f
-            Scene.PEER_ARMED, Scene.ASKED -> 0.30f to 0.9f
-            Scene.SENDING -> (1f - live) to 1f
+            Scene.PEER_ARMED, Scene.ASKED, Scene.GATHERING -> 0.30f to 0.9f
+            Scene.SENDING, Scene.SHARING -> (1f - live) to 1f
             Scene.GETTING -> live to 1f
-            Scene.SENT, Scene.GOT -> 1.1f to 1.1f
+            Scene.SENT, Scene.GOT, Scene.SHARED -> 1.1f to 1.1f
         }
         coroutineScope {
             launch { power.animateTo(strength, tween(450)) }
             when (scene) {
-                Scene.SENDING, Scene.GETTING -> {
+                Scene.SENDING, Scene.GETTING, Scene.SHARING -> {
                     launch { head.animateTo(0.9f, tween(300)) }
                     snapshotFlow { live }.collectLatest {
-                        front.animateTo((if (scene == Scene.SENDING) 1f - it else it) * 1.02f, tween(350, easing = LinearEasing))
+                        front.animateTo((if (scene == Scene.GETTING) it else 1f - it) * 1.02f, tween(350, easing = LinearEasing))
                     }
                 }
-                Scene.SENT, Scene.GOT -> {
+                Scene.SENT, Scene.GOT, Scene.SHARED -> {
                     launch { head.animateTo(0f, tween(300)) }
                     // One last flash all the way around, and then calm.
                     front.animateTo(1.1f, tween(350))

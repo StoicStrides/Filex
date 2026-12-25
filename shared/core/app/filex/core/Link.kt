@@ -109,6 +109,8 @@ class Link(
     private val far: Boolean = false,
     /** From far away: opens another connection to the same phone. Only the phone that calls can do that. */
     private val dial: ((lane: Int) -> Streams)? = null,
+    /** One of several phones that come to this one. It's always this phone that opens the Wi-Fi network, for all of them. */
+    private val gathers: Boolean = false,
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -224,8 +226,11 @@ class Link(
         if (running && conn == null) events.onLink(text?.let(LinkState::Problem) ?: if (outdated) LinkState.Outdated else LinkState.Searching)
     }
 
-    /** Takes over a new connection. [first] is true on the phone that made it. */
-    fun attach(streams: Streams, first: Boolean) {
+    /**
+     * Takes over a new connection. [first] is true on the phone that made it. A [stranger] may pair, because one of
+     * the two is asking several people to come.
+     */
+    fun attach(streams: Streams, first: Boolean, stranger: Boolean = false) {
         if (!running || conn != null) return closeQuietly(streams)
         thread(name = "filex-handshake", isDaemon = true) {
             val tooLong = Pipe.timer.schedule({ closeQuietly(streams) }, if (far) 60 else 15, TimeUnit.SECONDS)
@@ -233,7 +238,7 @@ class Link(
             tooLong.cancel(false)
             main {
                 when {
-                    keys != null && running && conn == null -> Conn(streams, keys, first).also { conn = it }.start()
+                    keys != null && running && conn == null -> Conn(streams, keys, first, stranger).also { conn = it }.start()
                     else -> {
                         closeQuietly(streams)
                         later(1_000) { search() }
@@ -287,7 +292,7 @@ class Link(
         Pipe.timer.schedule({ main(block) }, ms, TimeUnit.MILLISECONDS)
     }
 
-    private inner class Conn(streams: Streams, private val keys: Keys, private val first: Boolean) :
+    private inner class Conn(streams: Streams, private val keys: Keys, private val first: Boolean, private val stranger: Boolean) :
         Pipe.Handler, Session.Listener, Transport {
 
         private val bluetooth = Pipe(streams, keys, if (far) FAR_CHUNK else if (direct) WIFI_CHUNK else BLUETOOTH_CHUNK, this, quietMs, answers = direct && !far && !first)
@@ -670,7 +675,7 @@ class Link(
             if (!id.matches(Regex("[0-9a-f]{16}")) || id == peers.myId) return drop(this, avoidMs = 60_000)
             val secret = peers.secret(id)
             // A stranger's phone nearby that also runs Filex.
-            if (secret == null && !pairing) return drop(this, avoidMs = 60_000)
+            if (secret == null && !pairing && !stranger) return drop(this, avoidMs = 60_000)
             peerId = id
             peers.name(id)?.let { name = it }
             session = Session(peers.myId, id, keys.token, secret, false, this, now, this).also { it.start() }
@@ -766,6 +771,7 @@ class Link(
                 return
             }
             if (first != (n % 2 == 0)) {
+                if (gathers) return wifiFailed(n)
                 // The other phone's turn. It reports back, unless something is badly wrong.
                 later(WIFI_PATIENCE_MS) { if (current(n) && tries == mine) wifiFailed(n) }
                 return
@@ -796,6 +802,7 @@ class Link(
 
         private fun onInvite(data: ByteArray) {
             val invite = decode(data) ?: return
+            if (gathers) return control.post(WIFI_FAILED, byteArrayOf(invite.attempt.toByte()))
             // A new invitation means that the other phone has already noticed the old network is gone.
             fast?.let { old ->
                 if (control === old && session?.busy == true) return drop(this)

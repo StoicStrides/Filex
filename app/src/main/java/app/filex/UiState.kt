@@ -46,6 +46,44 @@ data class Person(
 /** What someone far away would like to send. */
 data class Guest(val ask: Ask? = null, val stage: Stage? = null, val images: Map<Int, ImageBitmap> = emptyMap())
 
+/** One of several phones nearby that can all get the same files. */
+data class Friend(
+    val peer: String, val name: String,
+    /** Their connection's number. */
+    val id: Int,
+    val link: LinkState,
+    /** Left out by the person. */
+    val out: Boolean = false,
+    val progress: Progress? = null,
+) {
+    val there get() = link is LinkState.Ready
+    val moving get() = progress?.finished == false
+    val done get() = progress?.outcome == Outcome.DONE && progress.failedFiles == 0
+    /** Can have the files now, for the first time or once more. */
+    val open get() = there && !moving && !done
+
+    /** What it says below their name. */
+    fun words() = when {
+        moving -> if (progress!!.doneBytes > 0) "${(progress.share * 100).toInt()}%" else if ((link as? LinkState.Ready)?.joining == true) "Connecting" else "Starting"
+        done -> "Got it"
+        progress?.outcome == Outcome.CANCELLED -> "Stopped"
+        progress?.outcome == Outcome.NO_ROOM -> "Too full"
+        progress?.outcome == Outcome.BUSY -> "Busy"
+        progress != null -> if (there) "Try again" else "Gone"
+        link is LinkState.Code -> "Waiting for a yes"
+        out -> "Left out"
+        link is LinkState.Ready -> if (link.fast) "Ready" else if (link.joining) "Connecting" else "Ready, but slow"
+        else -> "Connecting"
+    }
+}
+
+/** Someone, or a computer, that the chosen files can go to. [id] is their connection's number, or [Target.SEVERAL]. */
+data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true) {
+    companion object {
+        const val SEVERAL = Int.MIN_VALUE
+    }
+}
+
 data class UiState(
     val allowed: Boolean = true,
     /** The other phone. */
@@ -56,6 +94,9 @@ data class UiState(
     /** Everyone that this phone is paired with. */
     val people: List<Person> = emptyList(),
     val guests: Map<Int, Guest> = emptyMap(),
+    /** Several phones nearby are asked to come, and [friends] have. */
+    val gathering: Boolean = false,
+    val friends: List<Friend> = emptyList(),
     val farMobile: Boolean = false,
     val farAlways: Boolean = false,
     /** How far this phone is with connecting to Tor. It's there at 100. */
@@ -101,6 +142,7 @@ data class UiState(
         get() = when {
             !allowed -> Scene.PERMISSION
             code != null -> Scene.CODE
+            gathering -> if (friends.any { it.moving }) Scene.SHARING else if (friends.any { it.progress != null }) Scene.SHARED else Scene.GATHERING
             progress != null -> when {
                 !progress.finished -> if (progress.sending) Scene.SENDING else Scene.GETTING
                 progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0 -> Scene.SENT
@@ -135,7 +177,30 @@ data class UiState(
     val guest get() = guests.entries.firstOrNull { it.value.ask != null }?.let { (id, g) -> people.firstOrNull { it.id == id }?.let { it to g } }
     private val oldPc get() = pcs.any { it.link is LinkState.Outdated }
     private val pcCode get() = pcs.firstNotNullOfOrNull { it.link as? LinkState.Code }
-    val code get() = pcCode ?: (link as? LinkState.Code)
+    /** Someone new among several, whose code hasn't been looked at yet. Never in the middle of sending. */
+    val newFriend get() = friends.firstOrNull { (it.link as? LinkState.Code)?.waiting == false }?.takeIf { friends.none { f -> f.moving } }
+    val code get() = pcCode ?: (newFriend?.link as? LinkState.Code) ?: (link as? LinkState.Code)
+
+    /** Whether the person is looking at what they've chosen, and hasn't said who it's for. */
+    val choosing get() = files.isNotEmpty() && scene.let { it == Scene.CHOSEN || it == Scene.SEARCHING || it == Scene.TROUBLE || it == Scene.PROBLEM }
+
+    val targets: List<Target>
+        get() {
+            val near = (link as? LinkState.Ready)?.let { Target(Engine.PHONE, it.name, if (it.fast) "Nearby" else if (it.joining) "Connecting" else "Nearby, slow") }
+            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer") } +
+                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready) } +
+                Target(Target.SEVERAL, "Several phones", "Nearby")
+        }
+
+    /** Those who get the files with the next swipe. */
+    val chosen get() = friends.filter { it.there && !it.out }
+    private val sharing get() = friends.mapNotNull { it.progress }.filter { !it.finished || it.outcome == Outcome.DONE }
+
+    /** How far whatever is on its way has come, from 0 to 1. */
+    val share get() = if (!gathering) progress?.share ?: 0f else sharing.sumOf { it.totalBytes }.let { all -> if (all > 0) (sharing.sumOf { it.doneBytes }.toFloat() / all).coerceIn(0f, 1f) else 0f }
+
+    /** Whether this phone is connected and has nothing to do, so that it can join someone who asks several to come. */
+    val idle get() = link is LinkState.Ready && !gathering && files.isEmpty() && !armed && peer == null && progress?.finished != false && moving == null
     private val connectingWifi get() = via == Engine.PHONE && (link as? LinkState.Ready)?.joining == true
     val phoneName get() = (link as? LinkState.Ready)?.name
 
@@ -199,6 +264,8 @@ data class UiState(
                 "${it.code.take(3)} ${it.code.drop(3)}" to
                     if (pcCode != null) {
                         if (it.waiting) "Now click Yes on the computer." else "Does the computer show the same code?"
+                    } else if (newFriend != null) {
+                        "Does someone's phone show the same code?"
                     } else {
                         if (it.waiting) "Now tap Yes on the other phone." else "Does the other phone show the same code?"
                     }
@@ -216,11 +283,27 @@ data class UiState(
                 else -> "Ready to bump" to "Choose something to send, or wait for $phoneName to bump you."
             }
             Scene.CHOSEN -> if (phoneName == null) {
-                "Ready to send" to if (computers.isEmpty()) "Bump a phone nearby, or pick who it's for." else if (away.isNotEmpty()) "Pick who it's for." else if (computers.size == 1) "They're going to $names." else "Pick where to."
+                "Ready to send" to "Tap who it's for, or bump a phone."
             } else {
-                "Bump to send" to "Touch the top edges of the phones together" + if (away.isNotEmpty()) ", or pick someone." else if (computers.isNotEmpty()) ", or pick a computer." else "."
+                "Bump to send" to "Or tap who it's for."
             }
             Scene.ARMED -> "To $other" to (bundles.singleOrNull()?.name ?: "All ${files.size} files go in one swipe.")
+            Scene.GATHERING -> when {
+                friends.isEmpty() -> "Who's it for?" to "Ask your friends to open Filex nearby."
+                chosen.isEmpty() -> "Who's it for?" to if (friends.any { it.there }) "Tap a name to add them." else "Connecting."
+                else -> "To ${group(chosen)}" to "Tap a name to leave someone out."
+            }
+            Scene.SHARING -> {
+                val left = sharing.sumOf { it.totalBytes - it.doneBytes }
+                val busy = friends.filter { it.moving }
+                "Sending" to (if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else "Starting") + "\n${files(files.size)} to ${group(busy)}"
+            }
+            Scene.SHARED -> {
+                val (good, bad) = friends.filter { it.progress != null }.partition { it.done }
+                if (bad.isEmpty()) "Sent" to "${group(good).replaceFirstChar(Char::uppercase)} ${if (good.size == 1) "has" else "have"} ${if (files.size == 1) "it" else "all ${files(files.size)}"}."
+                else (if (good.isEmpty()) "Nobody got it" else "Sent to ${good.size} of ${good.size + bad.size}") to
+                    if (bad.size == 1) "${bad[0].name} ${bad[0].trouble()}" else "${bad.map { it.name }.list()} didn't get ${if (files.size == 1) "it" else "everything"}."
+            }
             Scene.ASKED -> "From $other" to guest!!.second.ask!!.let { "${files(it.count)}, ${size(it.bytes)}, from far away." }
             Scene.PEER_ARMED -> "Something's coming" to "$other has ${files(peer?.count ?: 0)} for you."
             Scene.SENDING, Scene.GETTING -> {
@@ -256,6 +339,15 @@ data class UiState(
                 }
             }
         }
+    }
+
+    private fun group(who: List<Friend>) = if (who.size > 2) "${who.size} phones" else who.map { it.name }.list()
+    private fun Friend.trouble() = when (progress!!.outcome) {
+        Outcome.NO_ROOM -> "needs ${size(progress.needed)} of free space."
+        Outcome.LOST -> "lost the connection."
+        Outcome.CANCELLED -> "stopped halfway."
+        Outcome.BUSY -> "is busy."
+        else -> "didn't get ${if (files.size == 1) "it" else "everything"}."
     }
 
     private fun arrived(p: Progress) = if (p.doneFiles == 0) "Nothing arrived." else "${files(p.doneFiles)} of ${p.count} arrived."

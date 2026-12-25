@@ -46,12 +46,16 @@ private val albumDone = Progress(false, 12, 412_000_000, 12, 0, 412_000_000, Out
 
 val family = listOf(Person("dad", "Dad", -2), Person("liv", "Galaxy S25 FE"), Person("mum", "Mum", -1, LinkState.Ready("Mum", true)))
 
+private val crew = listOf("Liv", "Nick", "Sam").mapIndexed { i, n -> Friend(n, n, i + 1, LinkState.Ready(n, true)) }
 val states = mapOf(
     "01-permission" to UiState(allowed = false),
     "02-pairing" to UiState(link = LinkState.Searching, pairing = true),
     "03-code" to UiState(link = LinkState.Code("482193", false), pairing = true),
     "04-idle" to UiState(link = ready),
     "05-chosen" to UiState(link = ready, files = picked),
+    "30-gathering" to UiState(files = picked, gathering = true, friends = crew),
+    "31-sharing" to UiState(files = picked, gathering = true, friends = crew.map { it.copy(progress = running) }, speed = 60_000_000),
+    "32-shared" to UiState(files = picked, gathering = true, friends = crew.map { it.copy(progress = running.copy(outcome = Outcome.DONE)) }),
     "06-armed" to UiState(link = ready, files = picked, armed = true),
     "07-peer" to UiState(link = ready, peer = stage),
     "08-sending" to UiState(link = ready, files = picked, progress = running, speed = 31_000_000),
@@ -122,6 +126,33 @@ class ScreenTest {
         assertTrue("the pile left through the top", places.last() < -100f)
     }
 
+    @Test fun `several phones get one swipe, and a tap leaves someone out`() {
+        var state by mutableStateOf(states.getValue("05-chosen"))
+        val taps = ArrayList<String>()
+        var sent = 0
+        rule.setContent { FilexScreen(state, Actions(gather = { taps += "gather" }, tap = { taps += it }, send = { sent++ })) }
+        rule.onNodeWithText("Several phones").performClick()
+        val there = LinkState.Ready("x", true)
+        state = state.copy(gathering = true)
+        rule.onNodeWithText("Ask your friends to open Filex nearby.").assertExists()
+        fun swipe() = rule.onRoot().performTouchInput {
+            down(Offset(centerX, height * 0.55f))
+            repeat(10) { moveBy(Offset(0f, -height * 0.03f), 40) }
+            repeat(4) { move(100) }
+            up()
+        }
+        swipe()
+        rule.waitForIdle()
+        assertEquals("nobody to send to", 0, sent)
+        state = state.copy(friends = listOf(Friend("liv", "Liv", 1, there), Friend("nick", "Nick", 2, there, out = true)))
+        rule.waitForIdle()
+        rule.onNodeWithText("Nick").performClick()
+        assertEquals(listOf("gather", "nick"), taps)
+        swipe()
+        rule.waitForIdle()
+        assertEquals(1, sent)
+    }
+
     @Test fun `an app that arrived can be installed`() {
         val opened = ArrayList<String>()
         val app = Received(Uri.EMPTY, "Filex.apk", "application/octet-stream")
@@ -165,8 +196,8 @@ class ScreenTest {
         val done = ArrayList<String>()
         var state by mutableStateOf(states.getValue("23-far-chosen"))
         rule.setContent { FilexScreen(state, Actions(armPc = { done += "to $it" }, takeBack = { done += "back $it" })) }
-        rule.onNodeWithText("To Mum").performClick()
-        rule.onNodeWithText("To Dad").performClick()
+        rule.onNodeWithText("Mum").performClick()
+        rule.onNodeWithText("Dad").performClick()
         state = states.getValue("24-far-waiting")
         rule.onNodeWithText("12 files for Mum").assertExists()
         rule.onNodeWithText("Getting ready").assertExists()
@@ -176,7 +207,7 @@ class ScreenTest {
         rule.onNodeWithText("Looking for their phone").assertExists()
         rule.onNodeWithText("Cancel").performClick()
         state = state.copy(files = album, people = state.people.filter { it.peer != "dad" })
-        rule.onNodeWithText("Send to Mum").performClick()
+        rule.onNodeWithText("Mum").performClick()
         assertEquals(listOf("to -1", "to -2", "back -1", "to -1"), done)
     }
 

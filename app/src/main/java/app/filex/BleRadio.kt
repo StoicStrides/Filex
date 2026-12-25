@@ -27,6 +27,21 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
+/** What finds other phones. */
+interface Nearby : Radio {
+    /** Asks others to come, and keeps looking for more when one has. Set it before [search]. */
+    var gathers: Boolean
+
+    /** Call when the app starts afresh, before the first search. */
+    fun renew()
+
+    /**
+     * While this phone is connected and has nothing to do: keeps an eye out for one that's asking several to come.
+     * Otherwise two friends who found each other first would never notice.
+     */
+    fun watch(on: Boolean)
+}
+
 /**
  * Finds the other phone over Bluetooth Low Energy and opens a Bluetooth connection to it.
  *
@@ -36,9 +51,12 @@ import kotlin.random.Random
 @SuppressLint("MissingPermission") // MainActivity asks before anything here runs.
 class BleRadio(
     context: Context,
-    private val onStreams: (Streams, first: Boolean) -> Unit,
+    /** [gathers] is whether the other phone is asking several to come. */
+    private val onStreams: (Streams, first: Boolean, gathers: Boolean) -> Unit,
     private val onProblem: (String?) -> Unit,
-) : Radio {
+    /** Someone who is asking phones to come has turned up. See [watch]. */
+    private val onGathering: () -> Unit = {},
+) : Nearby {
     private val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
     private val main = Handler(Looper.getMainLooper())
 
@@ -48,13 +66,18 @@ class BleRadio(
     private var advertising: AdvertiseCallback? = null
     private var scanning: ScanCallback? = null
     private var connecting = false
-    private val firstSeen = HashMap<String, Long>()
+    /** When each phone was first and last seen, without a gap in between. */
+    private val seen = HashMap<String, Pair<Long, Long>>()
+    /** When a phone was last seen that is asking others to come. */
+    private var gatheringAt = -NEAR_MS
+    private var watching: ScanCallback? = null
     private val avoid = HashMap<String, Long>()
     private var last: String? = null
     private val scanStarts = ArrayDeque<Long>()
 
-    /** Call when the app starts afresh, before the first search. */
-    fun renew() {
+    override var gathers = false
+
+    override fun renew() {
         me = Handshake.random(8)
         avoid.clear()
     }
@@ -70,7 +93,7 @@ class BleRadio(
         try {
             val s = adapter.listenUsingInsecureL2capChannel()
             server = s
-            accept(s, mine)
+            accept(s, mine, gathers)
             advertise(s.psm)
             scan(mine)
             onProblem(null)
@@ -88,22 +111,30 @@ class BleRadio(
     override fun rest() {
         round++
         connecting = false
-        firstSeen.clear()
+        seen.clear()
         stopScan()
-        advertising?.let { a -> runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(a) } }
-        advertising = null
+        stopAdvertising()
         server?.let { s -> thread(isDaemon = true) { runCatching { s.close() } } }
         server = null
+    }
+
+    private fun stopAdvertising() {
+        advertising?.let { a -> runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(a) } }
+        advertising = null
     }
 
     override fun avoidLast(ms: Long) {
         last?.let { avoid[it] = SystemClock.elapsedRealtime() + ms }
     }
 
-    private fun accept(s: BluetoothServerSocket, mine: Int) = thread(name = "filex-accept", isDaemon = true) {
-        // Fails when the socket is closed, which is how the wait ends.
-        val socket = runCatching { s.accept() }.getOrNull() ?: return@thread
-        main.post { connected(socket, mine, null) }
+    private fun accept(s: BluetoothServerSocket, mine: Int, more: Boolean) = thread(name = "filex-accept", isDaemon = true) {
+        do {
+            // Fails when the socket is closed, which is how the wait ends.
+            val socket = runCatching { s.accept() }.getOrNull() ?: break
+            main.post { connected(socket, mine, null) }
+        } while (more)
+        // Nobody closed it, so there has to be a new one for whoever is still to come.
+        if (more) main.post { again(mine, 1_000) }
     }
 
     private fun connected(socket: BluetoothSocket, mine: Int, id: String?) {
@@ -112,10 +143,19 @@ class BleRadio(
             return
         }
         last = id
-        rest()
+        val invited = !gathers && gathering()
+        if (gathers) {
+            connecting = false
+            // Some phones stop announcing when someone connects.
+            stopAdvertising()
+            server?.let { advertise(it.psm) }
+            if (scanning == null) scan(mine)
+        } else {
+            rest()
+        }
         onStreams(
             Streams(BufferedInputStream(socket.inputStream, 1 shl 16), socket.outputStream, socket::close),
-            id != null,
+            id != null, invited,
         )
     }
 
@@ -130,7 +170,8 @@ class BleRadio(
         adapter?.bluetoothLeAdvertiser?.startAdvertising(
             AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM).setConnectable(true).setTimeout(0).build(),
-            AdvertiseData.Builder().setIncludeDeviceName(false).addServiceUuid(SERVICE).build(),
+            AdvertiseData.Builder().setIncludeDeviceName(false).addServiceUuid(SERVICE)
+                .apply { if (gathers) addManufacturerData(NOBODY, COME) }.build(),
             // The door number for this phone's Bluetooth connection, always 128 to 255 for BLE.
             AdvertiseData.Builder().setIncludeDeviceName(false).addServiceData(SERVICE, me + psm.toByte()).build(),
             callback,
@@ -139,13 +180,11 @@ class BleRadio(
 
     private fun scan(mine: Int) {
         // Android silently ignores an app that starts more than five scans in 30 seconds.
-        val now = SystemClock.elapsedRealtime()
-        while (scanStarts.isNotEmpty() && now - scanStarts.first() > 31_000) scanStarts.removeFirst()
-        if (scanStarts.size >= 4) {
-            main.postDelayed({ if (mine == round && scanning == null && !connecting) scan(mine) }, scanStarts.first() + 31_500 - now)
+        val wait = scanLater()
+        if (wait > 0) {
+            main.postDelayed({ if (mine == round && scanning == null && !connecting) scan(mine) }, wait)
             return
         }
-        scanStarts.addLast(now)
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) = found(result, mine)
             override fun onScanFailed(errorCode: Int) {
@@ -164,6 +203,50 @@ class BleRadio(
         )
     }
 
+    /** How long to wait before starting a scan, or 0 when it can start now. */
+    private fun scanLater(): Long {
+        val now = SystemClock.elapsedRealtime()
+        while (scanStarts.isNotEmpty() && now - scanStarts.first() > 31_000) scanStarts.removeFirst()
+        if (scanStarts.size >= 4) return scanStarts.first() + 31_500 - now
+        scanStarts.addLast(now)
+        return 0
+    }
+
+    private fun gathering() = SystemClock.elapsedRealtime() - gatheringAt < NEAR_MS
+    private fun ScanResult.gathers() = scanRecord?.getManufacturerSpecificData(NOBODY)?.contentEquals(COME) == true
+    private fun ScanResult.data() = scanRecord?.getServiceData(SERVICE)?.takeIf { it.size == 9 }
+
+    override fun watch(on: Boolean) {
+        if (on == (watching != null)) return
+        watching?.let { w -> if (w !== NONE) runCatching { adapter?.bluetoothLeScanner?.stopScan(w) } }
+        watching = null
+        val scanner = adapter?.takeIf { on && it.isEnabled }?.bluetoothLeScanner ?: return
+        val wait = scanLater()
+        if (wait > 0) {
+            watching = NONE
+            main.postDelayed({ if (watching === NONE) { watching = null; watch(true) } }, wait)
+            return
+        }
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val now = SystemClock.elapsedRealtime()
+                val id = Protocol.hex(result.data()?.copyOf(8) ?: return)
+                // Not the one that this phone has come to already.
+                if (watching !== this || !result.gathers() || id == last || now < (avoid[id] ?: 0)) return
+                gatheringAt = now
+                watch(false)
+                onGathering()
+            }
+        }
+        watching = callback
+        runCatching {
+            scanner.startScan(
+                listOf(ScanFilter.Builder().setManufacturerData(NOBODY, COME).build()),
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build(), callback,
+            )
+        }.onFailure { watching = null }
+    }
+
     private fun stopScan() {
         scanning?.let { s -> runCatching { adapter?.bluetoothLeScanner?.stopScan(s) } }
         scanning = null
@@ -171,14 +254,18 @@ class BleRadio(
 
     private fun found(result: ScanResult, mine: Int) {
         if (mine != round || connecting) return
-        val data = result.scanRecord?.getServiceData(SERVICE)?.takeIf { it.size == 9 } ?: return
+        val data = result.data() ?: return
         val id = Protocol.hex(data.copyOf(8))
         val now = SystemClock.elapsedRealtime()
         if (now < (avoid[id] ?: 0)) return
+        val invites = result.gathers()
+        if (invites) gatheringAt = now
+        // Two that are both asking have nothing for each other. For the rest, whoever is asking comes first.
+        if (if (gathers) invites else !invites && gathering()) return
+        val since = now - (seen[id]?.takeIf { now - it.second < 3_000 }?.first ?: now).also { seen[id] = it to now }
         // Both phones see each other. One of them connects, so that they don't cross; the other
         // steps in only if nothing has happened for a while.
-        val since = now - firstSeen.getOrPut(id) { now }
-        if (Protocol.hex(me) > id && since < 7_000) return
+        if (!invites && (gathers || Protocol.hex(me) > id) && since < 7_000) return
         connect(result.device, data[8].toInt() and 0xff, id, mine)
     }
 
@@ -198,7 +285,7 @@ class BleRadio(
                     runCatching { socket?.close() }
                     if (mine == round) {
                         connecting = false
-                        firstSeen.clear()
+                        seen.clear()
                         main.postDelayed({ if (mine == round) scan(mine) }, Random.nextLong(500, 2_000))
                     }
                 }
@@ -208,6 +295,12 @@ class BleRadio(
 
     private companion object {
         const val TAG = "Filex"
+        /** The number for whoever doesn't have one of their own, and what a phone adds that's asking others to come. */
+        const val NOBODY = 0xffff
+        val COME = byteArrayOf(0x46)
+        const val NEAR_MS = 6_000L
+        /** Stands in for a scan that has to wait a moment. */
+        val NONE = object : ScanCallback() {}
         val SERVICE: ParcelUuid = ParcelUuid.fromString("7c1f0b52-6a0e-4f8a-9d55-3e1b8f2c46f1")
     }
 }
