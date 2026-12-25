@@ -106,9 +106,6 @@ jobs:
           - { runner: windows-11-arm, java: microsoft, machine: "AA64", artifact: Filex-Windows-ARM, setup: Filex-Setup-ARM.msi }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -126,35 +123,12 @@ jobs:
         shell: bash
         run: python .github/failed-tests.py desktop/build/test-results
 
-      # Temporary: what happens to whoever has the version from before, without the fix.
-      - name: Fetch the version from before
-        uses: actions/download-artifact@v4
-        with:
-          name: Filex-Windows
-          path: before
-          run-id: 51775263121
-          github-token: ${{ github.token }}
-      - name: Without the fix
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
-          Copy-Item $msi.FullName plain.msi
-          Start-Process msiexec -ArgumentList '/i','before\Filex-Setup.msi','/qn' -Wait
-          ./.github/try-windows.ps1 -Msi plain.msi -Machine ${{ matrix.machine }} -Title "Over the one from before, without the fix"
-      - name: Clean up
-        shell: pwsh
-        run: |
-          foreach ($m in 'plain.msi', 'before\Filex-Setup.msi') { Start-Process msiexec -ArgumentList '/x',$m,'/qn' -Wait }
-          Remove-Item "$env:LOCALAPPDATA\Filex" -Recurse -Force -ErrorAction SilentlyContinue
-
       - name: Install it and try it
         shell: pwsh
         run: |
           $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
           Copy-Item $msi.FullName ${{ matrix.setup }}
           ./.github/fix-upgrade.ps1 -Msi ${{ matrix.setup }}
-          Start-Process msiexec -ArgumentList '/i','before\Filex-Setup.msi','/qn' -Wait
           ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title ${{ matrix.artifact }}
 
       - name: Keep the installer
