@@ -13,12 +13,9 @@ import app.filex.core.Stage
 import app.filex.core.bundles
 
 /** One of the computers, with its connection's number. */
-data class Computer(val id: Int, val link: LinkState) {
+data class Computer(val id: Int, val link: LinkState, val peer: String? = null) {
     val name get() = (link as? LinkState.Ready)?.name.orEmpty()
 }
-
-/** "Desktop", "Desktop and Laptop", or "Desktop, Laptop and Work". */
-fun List<String>.list() = if (size < 2) firstOrNull().orEmpty() else dropLast(1).joinToString(", ") + " and " + last()
 
 /** [dir] is the folder that it came in, if any, and [where] is what people call the place it's saved in. */
 data class Received(
@@ -30,21 +27,6 @@ data class Received(
 
 /** Where the things that just arrived were moved to. [kind] is what they are, if they're all the same. */
 data class Moved(val folder: Uri, val name: String, val kind: Kind?, val always: Boolean = false)
-
-/** Someone whose phone is paired with this one, and what's going on with them from far away. */
-data class Person(
-    val peer: String, val name: String,
-    /** Their connection's number, which is below zero, or 0 while they're not turned on. */
-    val id: Int = 0,
-    val link: LinkState = LinkState.Off,
-    /** How many files are waiting to go to them, and whether they're looking at the question. */
-    val waiting: Int = 0, val asked: Boolean = false,
-) {
-    val on get() = id != 0
-}
-
-/** What someone far away would like to send. */
-data class Guest(val ask: Ask? = null, val stage: Stage? = null, val images: Map<Int, ImageBitmap> = emptyMap())
 
 /** One of several phones nearby that can all get the same files. */
 data class Friend(
@@ -74,13 +56,6 @@ data class Friend(
         out -> "Left out"
         link is LinkState.Ready -> if (link.fast) "Ready" else if (link.joining) "Connecting" else "Ready, but slow"
         else -> "Connecting"
-    }
-}
-
-/** Someone, or a computer, that the chosen files can go to. [id] is their connection's number, or [Target.SEVERAL]. */
-data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true) {
-    companion object {
-        const val SEVERAL = Int.MIN_VALUE
     }
 }
 
@@ -164,14 +139,14 @@ data class UiState(
         p.link is LinkState.Ready -> "Connected"
         farPaused -> "Waiting for Wi-Fi"
         tor < 100 -> "Connecting to Tor, $tor%"
-        else -> "Looking for their phone"
+        else -> if (p.computer) "Looking for it" else "Looking for their phone"
     }
 
     /** The computers that are connected. */
     val computers get() = pcs.filter { it.link is LinkState.Ready }
 
     /** Those who can be sent something from far away. Whoever is nearby is better off with a bump. */
-    val away get() = people.filter { it.on && it.peer != nearby }
+    val away get() = people.filter { p -> p.on && p.peer != nearby && computers.none { it.peer == p.peer } }
 
     /** The first one who would like to send something. */
     val guest get() = guests.entries.firstOrNull { it.value.ask != null }?.let { (id, g) -> people.firstOrNull { it.id == id }?.let { it to g } }
@@ -187,8 +162,8 @@ data class UiState(
     val targets: List<Target>
         get() {
             val near = (link as? LinkState.Ready)?.let { Target(Engine.PHONE, it.name, if (it.fast) "Nearby" else if (it.joining) "Connecting" else "Nearby, slow") }
-            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer") } +
-                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready) } +
+            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer", screen = true) } +
+                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer) } +
                 Target(Target.SEVERAL, "Several phones", "Nearby")
         }
 

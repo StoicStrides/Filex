@@ -44,12 +44,21 @@ class Store(private val home: File) : Peers {
     override fun name(id: String) = text("name:$id")
     override fun remember(id: String, secret: ByteArray) = save { setProperty("peer:$id", Protocol.hex(secret)) }
     override fun rename(id: String, name: String) = save { setProperty("name:$id", name) }
-    fun forgetAll() = save { stringPropertyNames().filter { it.startsWith("peer:") || it.startsWith("name:") || it == "address" }.forEach(::remove) }
+    fun forgetAll() = save { stringPropertyNames().filter { k -> OTHERS.any(k::startsWith) || k == "address" }.forEach(::remove) }
 
-    /** Where the phone was last time, for networks that don't pass calls on. */
-    var address: InetAddress?
-        get() = text("address")?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
-        set(v) { if (v != null && v != address) save { setProperty("address", v.hostAddress) } }
+    /** Everyone that this computer is paired with, and which of them are computers. */
+    val everyone get() = p.stringPropertyNames().filter { it.startsWith("peer:") }.map { it.removePrefix("peer:") }
+    fun isComputer(id: String) = text("computer:$id") == "true"
+    fun setComputer(id: String, computer: Boolean) { if (computer != isComputer(id)) save { setProperty("computer:$id", computer.toString()) } }
+
+    /** Who may send files from far away, and get them. Nobody, until the person turns someone on. */
+    fun isFar(id: String) = text("far:$id") == "true"
+    fun setFar(id: String, on: Boolean) = save { setProperty("far:$id", on.toString()) }
+
+    /** Where the others were last time, for networks that don't pass calls on. */
+    var addresses: List<InetAddress>
+        get() = text("address").orEmpty().split(',').filter(String::isNotEmpty).mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+        set(v) { if (v != addresses) save { setProperty("address", v.joinToString(",") { it.hostAddress }) } }
 
     var look: Look
         get() = Look(mode = Mode.AUTO).let { d ->
@@ -82,14 +91,18 @@ class Store(private val home: File) : Peers {
     var folder: File
         get() = text("folder")?.let(::File) ?: File(File(System.getProperty("user.home"), "Downloads"), "Filex")
         set(v) = save { setProperty("folder", v.path) }
+
+    private companion object {
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:")
+    }
 }
 
 /** A file that arrived, and the folder that it came in, if any. */
 data class Arrival(val file: File, val folder: File? = null)
 
 /** Opens the files being sent and keeps the ones that arrive. */
-class FolderDisk(private val store: Store, home: File, private val onReceived: (Arrival) -> Unit) : Disk {
-    override val inbox = File(home, "inbox")
+class FolderDisk(private val store: Store, home: File, place: String = "inbox", private val onReceived: (Arrival) -> Unit) : Disk {
+    override val inbox = File(home, place)
     override val room: Long
         get() {
             inbox.mkdirs()

@@ -33,6 +33,9 @@ interface Node {
     /** Forgets the ways to others, which may be out of date. What's connected stays connected. */
     fun forget() = Unit
 
+    /** Filex is closing, so whatever this started has to go too. */
+    fun quit() = Unit
+
     /** Answers at the address that belongs to [seed]. Takes a moment. */
     fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable
 

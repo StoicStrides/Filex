@@ -52,7 +52,6 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
 
     fun forgetAll() = p.edit {
         p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove)
-        if (!computers) remove("far")
     }
 
     /** Everyone that this phone is paired with. */

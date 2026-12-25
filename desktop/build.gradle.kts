@@ -9,12 +9,14 @@ plugins {
 val number = System.getenv("GITHUB_RUN_NUMBER") ?: "1"
 
 // The engine and the look are the same files that the phone app is built from.
-sourceSets.main { kotlin.srcDirs("../shared/core", "../shared/ui") }
+sourceSets.main { kotlin.srcDirs("../shared/core", "../shared/ui", "../shared/far") }
 
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation("org.json:json:20250517")
+    // Tells Tor what to do, over a connection inside this computer. From the makers of the phone's Tor library.
+    implementation("info.guardianproject:jtorctl:0.4.5.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
     testImplementation("junit:junit:4.13.2")
     @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
@@ -37,6 +39,8 @@ compose.desktop.application {
         packageVersion = "0.5.$number"
         description = "Swap files with your phone"
         vendor = "Filex"
+        // Tor is in there, for Windows. Run .github/get-tor.sh first, or do without long distance.
+        appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
         modules("java.desktop", "java.logging", "jdk.unsupported", "jdk.crypto.ec")
         windows {
             iconFile.set(project.file("icons/filex.ico"))

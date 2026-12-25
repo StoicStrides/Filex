@@ -114,6 +114,22 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
 
+      # Once, for this version: whether the list that get-tor.sh has its number from is really theirs.
+      - name: Check the Tor Project's signature
+        shell: bash
+        run: |
+          cd "$(mktemp -d)"; export GNUPGHOME="$PWD/g"; mkdir -m 700 g
+          at=https://dist.torproject.org/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz
+          curl -fsSL -o key "https://openpgpkey.torproject.org/.well-known/openpgpkey/torproject.org/hu/kounek7zrdx745qydx6p59t9mqjpuhdf?l=torbrowser"
+          curl -fsSL -o t.tar.gz $at; curl -fsSL -o t.asc $at.asc
+          gpg --batch --quiet --import key
+          gpg --batch --status-fd 1 --verify t.asc t.tar.gz 2>/dev/null | grep 'VALIDSIG.*EF6E286DDA85EA2A4BA7DE684E2C6E8793298290$'
+          echo "::notice title=Tor signature::good, $(sha256sum t.tar.gz | cut -c1-64)"
+
+      - name: Get Tor, for long distance
+        shell: bash
+        run: .github/get-tor.sh
+
       - name: Test and build
         shell: bash
         run: ./gradlew --console=plain :desktop:test :desktop:packageMsi

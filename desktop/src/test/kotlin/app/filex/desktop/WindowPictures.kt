@@ -17,6 +17,7 @@ import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import app.filex.Person
 import java.io.File
 
 /** Draws the window in every state into desktop/build/screens. */
@@ -43,6 +44,21 @@ class WindowPictures {
         ),
     )
 
+    private val laptop = Device(2, LinkState.Ready("Liv's Laptop", true), "l", computer = true)
+    private val phone = Device(1, ready, "p")
+    private val nick = Person("n", "Nick's S23 Ultra", -1, LinkState.Ready("Nick's S23 Ultra", true))
+    private val mum = Person("m", "Mum", -2)
+
+    /** Letters, because more than nine. */
+    private val more = linkedMapOf(
+        "a-pairing pc" to DeskState(pairingPc = true, hasPc = true),
+        "b-idle with several" to DeskState(link = ready, devices = listOf(phone, laptop), people = listOf(nick.copy(waiting = 3, asked = true), mum.copy(waiting = 1)), hasPc = true, farPossible = true, tor = 100),
+        "c-who for" to DeskState(link = ready, devices = listOf(phone, laptop), people = listOf(nick, mum), files = picked, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100),
+        "d-chosen nick" to DeskState(link = ready, devices = listOf(phone, laptop), people = listOf(nick, mum), files = picked, to = -1, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100),
+        "e-asked" to DeskState(link = ready, devices = listOf(phone), people = listOf(nick), guests = mapOf(-1 to app.filex.Guest(app.filex.core.Ask(3, 12_000_000), stage)), farPossible = true, tor = 100),
+        "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
+    )
+
     // On the same thread as in real life: drawing from another one can lock up.
     @Test fun draw() = javax.swing.SwingUtilities.invokeAndWait(::drawAll)
 
@@ -52,8 +68,8 @@ class WindowPictures {
         if (which.isEmpty()) return
         val out = File("build/screens").apply { mkdirs() }
         assertEquals(Scene.PEER_ARMED, states.getValue("5-peer").scene)
-        for ((name, s) in states) for (mode in listOf(Mode.DARK, Mode.LIGHT)) {
-            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348") continue
+        for ((name, s) in states + more) for (mode in listOf(Mode.DARK, Mode.LIGHT)) {
+            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348ce") continue
             val scene = ImageComposeScene(480, 840, Density(1f)) {
                 DeskScreen(s.copy(look = Look(mode = mode)), DeskActions()) { if (name == "5-peer") -150f else 1000f }
             }
@@ -63,7 +79,7 @@ class WindowPictures {
         }
         if ('9' !in which) return
         val scene = ImageComposeScene(480, 1500, Density(1f)) {
-            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder), DeskActions(), "0.3.5") {} }
+            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Liv's Laptop", 0, computer = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
         }
         for (t in 0..20) scene.render(t * 100_000_000L).close()
         File(out, "9-settings.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)

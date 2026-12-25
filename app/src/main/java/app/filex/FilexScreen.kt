@@ -319,7 +319,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 scene == Scene.SENT -> Tick(colors, art)
                 scene == Scene.SHARED && s.friends.none { it.progress != null && !it.done } -> Tick(colors, art.offset(y = 44.dp))
                 s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC) ->
-                    Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
+                    Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, if (scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone) Duo.COMPUTER else Duo.PHONES, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
             }
             if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
             if (s.choosing) Targets(targets, colors, act.feel) { id ->

@@ -15,7 +15,10 @@ if (-not (Test-Path $exe)) { throw "Not installed at $exe" }
 
 $entries = @(Get-ItemProperty $places -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'Filex')
 # Something made for another kind of PC would be translated, and slow.
-$wrong = @(Get-ChildItem $home1 -Recurse -Include *.exe, *.dll | Where-Object {
+# Tor is the exception: the Tor Project only makes one Windows version, which Windows on ARM translates.
+$tor = Get-ChildItem $home1 -Recurse -Filter tor.exe
+if (-not $tor) { throw "Tor isn't there" }
+$wrong = @(Get-ChildItem $home1 -Recurse -Include *.exe, *.dll | Where-Object { $_.FullName -ne $tor.FullName } | Where-Object {
   $b = [IO.File]::ReadAllBytes($_.FullName)
   $at = [BitConverter]::ToInt32($b, 0x3c)
   ('{0:X4}' -f [BitConverter]::ToUInt16($b, $at + 4)) -ne $Machine
@@ -30,6 +33,14 @@ $p = Start-Process $exe -ArgumentList '--check' -Wait -PassThru
 if ($p.ExitCode -ne 0) {
   throw "Self-check failed: $($p.ExitCode)`n$((Get-Content "$env:TEMP\filex-check.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n")"
 }
+$p = Start-Process $exe -ArgumentList '--check-far' -Wait -PassThru
+$far = (Get-Content "$env:TEMP\filex-far.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n"
+if ($p.ExitCode -eq 1) { throw "Tor doesn't run`n$far" }
+# The network out there isn't ours to blame Filex for.
+$level = if ($p.ExitCode -eq 0) { 'notice' } else { 'warning' }
+Write-Output "::$level title=${Title} long distance::$($far -replace "`r?`n", '%0A')"
+Start-Sleep 2
+if (Get-Process tor -ErrorAction SilentlyContinue) { throw "Tor was left running" }
 $p = Start-Process $exe -PassThru
 Start-Sleep 15
 $running = Get-Process Filex -ErrorAction SilentlyContinue

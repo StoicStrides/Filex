@@ -33,6 +33,7 @@ import app.filex.core.LinkState
 import app.filex.core.Net
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Radio
 import app.filex.core.Stage
@@ -111,8 +112,18 @@ class Engine(
     )
 
     // People far away come over Tor, which doesn't start before someone is turned on.
+    /** Phones and computers together, because both can be far away. */
+    private val both = object : Peers by prefs {
+        private fun book(id: String) = if (pcs.secret(id) != null) pcs else prefs
+        override val hasPeers get() = prefs.hasPeers || pcs.hasPeers
+        override fun secret(id: String) = book(id).secret(id)
+        override fun name(id: String) = book(id).name(id)
+        override fun remember(id: String, secret: ByteArray) = book(id).remember(id, secret)
+        override fun rename(id: String, name: String) = book(id).rename(id, name)
+        val everyone get() = prefs.everyone + pcs.everyone
+    }
     private val far: Far = Far(
-        prefs, node, { handler.post(it) }, SystemClock::elapsedRealtime,
+        both, node, { handler.post(it) }, SystemClock::elapsedRealtime,
         disk = { peer -> storage.inboxFrom(peer) },
         free = { id -> !link.busy && !crowd.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
         events = { id, _ -> Away(id) },
@@ -162,7 +173,7 @@ class Engine(
 
     init {
         LinkService.onCancel = ::cancel
-        storage.clearInboxes(prefs.everyone)
+        storage.clearInboxes(both.everyone)
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
     }
 
@@ -598,14 +609,14 @@ class Engine(
 
     /** Opens or closes the way to people far away, depending on who is turned on and what network there is. */
     private fun reach() {
-        val everyone = prefs.everyone
+        val everyone = both.everyone
         val on = prefs.far.filter { it in everyone }
         far.set(on)
         _state.update { s ->
             s.copy(people = everyone.map { peer ->
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
-                (before?.takeIf { it.id == id } ?: Person(peer, "", id)).copy(name = prefs.name(peer) ?: "Other phone")
+                (before?.takeIf { it.id == id } ?: Person(peer, "", id, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone")
             }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null })
         }
         val wanted = on.isNotEmpty() && (around || prefs.farAlways)
@@ -719,8 +730,10 @@ class Engine(
     }
 
     fun forgetPcs() {
+        prefs.far = prefs.far - pcs.everyone.toSet()
         pcs.forgetAll()
         hub.stop()
+        reach()
         _state.update { it.copy(hasPc = false, pairingPc = false, pcs = emptyList()) }
         keepConnected()
     }
@@ -763,6 +776,7 @@ class Engine(
     }
 
     fun forgetAll() {
+        prefs.far = prefs.far - prefs.everyone.toSet()
         prefs.forgetAll()
         reach()
         keepConnected()
@@ -807,18 +821,16 @@ class Engine(
                     val others = s.pcs.filter { p -> p.id != id }
                     val there = state is LinkState.Ready || state is LinkState.Code || state is LinkState.Outdated
                     s.copy(
-                        pcs = if (there) (others + Computer(id, state)).sortedBy(Computer::name) else others,
+                        pcs = if (there) (others + Computer(id, state, hub[id]?.peerId)).sortedBy(Computer::name) else others,
                         hasPc = pcs.hasPeers, pairingPc = s.pairingPc && hub.pairing,
                     )
                 } else {
                     s.copy(link = state, pairing = link.pairing, nearby = link.peerId.takeIf { state is LinkState.Ready })
                 }
             }
-            if (!pc) {
-                // Somebody new, or with a new name.
-                if (state is LinkState.Ready) reach()
-                return
-            }
+            // Somebody new, or with a new name.
+            if (state is LinkState.Ready) reach()
+            if (!pc) return
             keepConnected()
             // Its connection is still settling in, so let that finish first.
             if (state is LinkState.Ready) handler.post {
@@ -883,7 +895,7 @@ class Engine(
         private fun guest(change: (Guest) -> Guest) = _state.update { it.copy(guests = it.guests + (id to change(it.guests[id] ?: Guest()))) }
 
         override fun onLink(state: LinkState) {
-            person { it.copy(link = state, name = prefs.name(it.peer) ?: it.name) }
+            person { it.copy(link = state, name = both.name(it.peer) ?: it.name) }
             keepConnected()
         }
 

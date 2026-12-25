@@ -41,21 +41,26 @@ A phone can be connected to several computers at once, and picks which one to se
 **Without opening Filex:** in Settings on the phone, set **When Filex is closed** to **Stay connected**. On the
 PC, Filex can start along with Windows.
 
-**Copied text:** in Settings on the PC, choose **Send it to my phone**. From the phone it takes one tap,
+**From one PC to another:** in Settings, click **Pair another PC** on both, and check that both show the same code.
+If Windows asks, allow Filex. When there's more than one device around, pick who gets the files.
+
+**Copied text:** in Settings on the PC, choose **Send it to my devices**. Another PC needs that on too. From the phone it takes one tap,
 because Android doesn't let apps read the clipboard in the background: use the **Send clipboard** tile, or
 select text and choose **Send to PC**. What password managers mark as private is never sent from the PC.
 
 ## Far away
 
-For people whose phones you've paired: in **Settings**, under **Far away**, turn each other on, on both phones.
+For any phone or PC that you've paired nearby: in **Settings**, under **Far away**, turn each other on, on both devices.
 After choosing files, tap their name and swipe up. When they have Filex open too, they're asked, and the files
 go once they accept. Until then the files wait, and a connection that drops goes on from where it stopped.
 
 It goes over the internet through [Tor](https://www.torproject.org), which runs inside Filex, so there's
 no server. Both phones work out a private address from the secret that they agreed on when they were paired.
 Tor's relays pass everything on, but they can't read it or tell who it's from and for. Files are split over
-seven routes at once, which reaches about 5 MB/s when both internet connections allow it. It keeps to Wi-Fi unless you allow mobile data, and stops when you close Filex unless you
-pick **Always**.
+seven routes at once, which reaches about 5 MB/s when both internet connections allow it.
+
+On a phone, it keeps to Wi-Fi unless you allow mobile data, and stops when you close Filex unless you pick **Always**. A PC
+can be reached while Filex is running. On Windows, Tor is the Tor Project's own program, which comes with Filex.
 
 ## Privacy
 
@@ -66,17 +71,17 @@ pick **Always**.
   toolkits and [Tor](https://github.com/guardianproject/tor-android) (3-clause BSD licence). The build fails if anything else gets in (`gradle/privacy.gradle.kts`).
 - Android shows a network permission because even a direct link between two phones needs it.
   `WifiDirect.kt` and `Lan.kt` refuse addresses on the internet, and `TorNode.kt` only talks to Tor on the
-  phone itself, which is set to refuse everything but private addresses.
+  device itself, which is set to refuse everything but private addresses.
 - Everything between the phones is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 
-- A phone only listens for a computer after you've paired one, and only on the home network.
+- A phone only listens for a computer after you've paired one, and only on the home network. The same goes for a PC.
 - Copied text goes straight to the paired device, encrypted, and is never stored or logged.
 
 ## How it works
 
 `shared` holds the engine and the look, which both apps are built from. `app` is the phone and `desktop`
-is Windows.
+is Windows. Run `.github/get-tor.sh` before building for Windows, or it does without long distance.
 
 - `BleRadio` finds the other phone over Bluetooth and connects to it.
 - `WifiDirect` then opens a private Wi-Fi network between the two, for speed. Files wait a
@@ -90,7 +95,8 @@ is Windows.
 - `Glow` draws the light around the screen with a shader. `Stack` is the pile of cards, and while you
   swipe it, its position goes to the other phone so that the two screens move as one.
 - `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.
-  That way round, Windows Firewall doesn't have to let anything in.
+  That way round, Windows Firewall doesn't have to let anything in. Two PCs both call and answer, so one that's let in is enough.
+- `Far` connects to devices far away, and keeps files until they've arrived. `TorNode` tells Tor what to do.
 - `Hub` looks after the connections to computers. When the phone is out of sight they check on each other
   once a minute, and the phone only answers, so it can sleep in between.
 - `LinkService` keeps a transfer or a connection going when you leave the app.

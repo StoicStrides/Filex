@@ -87,6 +87,31 @@ class FarAwayTest {
         assertTrue(node.isOpen)
     }
 
+    @Test fun `a computer can be far away like a phone`() {
+        val pcs = Prefs(app, computers = true)
+        val desk = "fedcba9876543210"
+        assertEquals("the computer knows this phone by the same number", Prefs(app).myId, pcs.myId)
+        Prefs(app).remember(mum, ByteArray(32))
+        pcs.remember(desk, ByteArray(32) { 1 })
+        pcs.rename(desk, "Desktop")
+        val node = Pretend()
+        val engine = Engine(app, node)
+        engine.setFarAlways(true)
+        engine.setFar(desk, true)
+        wifi(true)
+        assertEquals(setOf("Desktop"), engine.state.value.people.filter { it.computer }.map { it.name }.toSet())
+        assertTrue(node.isOpen)
+        assertEquals(listOf("Desktop"), engine.state.value.away.map { it.name })
+        // Forgetting the phones leaves it alone, and forgetting the computers ends it.
+        engine.forgetAll()
+        settle()
+        assertTrue(node.isOpen)
+        engine.forgetPcs()
+        settle()
+        assertFalse(node.isOpen)
+        assertTrue(engine.state.value.people.isEmpty())
+    }
+
     @Test fun `forgetting the phones ends it`() {
         Prefs(app).remember(mum, ByteArray(32))
         val node = Pretend()
