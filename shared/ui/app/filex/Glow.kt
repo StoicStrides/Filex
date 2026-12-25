@@ -158,7 +158,7 @@ fun Glow(
             Scene.CODE -> 0.16f to 0.6f
             Scene.IDLE, Scene.CHOSEN, Scene.TROUBLE -> 0.13f to 0.8f
             Scene.ARMED -> 1.1f to 0.8f
-            Scene.PEER_ARMED -> 0.30f to 0.9f
+            Scene.PEER_ARMED, Scene.ASKED -> 0.30f to 0.9f
             Scene.SENDING -> (1f - live) to 1f
             Scene.GETTING -> live to 1f
             Scene.SENT, Scene.GOT -> 1.1f to 1.1f

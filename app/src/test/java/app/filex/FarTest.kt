@@ -1,0 +1,517 @@
+package app.filex
+
+import app.filex.core.Ask
+import app.filex.core.LinkState
+import app.filex.core.OutFile
+import app.filex.core.Outcome
+import app.filex.core.Streams
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
+
+class FarTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    /** Stands in for the whole of Tor. */
+    private inner class Net {
+        val hosts = ConcurrentHashMap<String, (Streams) -> Unit>()
+        val sockets = CopyOnWriteArrayList<Socket>()
+        val bytes = AtomicLong()
+        val dials = AtomicInteger()
+        /** Connections that take nothing any more, but haven't closed. */
+        @Volatile var stuck = 0
+        private val made = AtomicInteger()
+        val carried = ConcurrentHashMap<Int, Long>()
+        /** Up to this one, connections look fine, but nothing gets through any more. */
+        @Volatile var mute = 0
+        /** How many milliseconds everything takes to get to the other side. */
+        @Volatile var lag = 0L
+        /** The first one, and then the extra routes. */
+        val connections = AtomicInteger()
+        /** How many milliseconds 64 KB take on each connection. */
+        @Volatile var delay: (Int) -> Long = { 0 }
+        fun cutOne() = sockets.toList().drop(2).randomOrNull()?.let { sockets -= it; it.close() }
+        fun cut() = sockets.toList().forEach { sockets -= it; it.close() }
+        private fun streams(s: Socket, connection: Int) = Streams(s.getInputStream(), object : java.io.FilterOutputStream(s.getOutputStream()) {
+            private val number = made.incrementAndGet()
+            private val line by lazy { Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } } }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (number <= stuck) throw IOException("broken pipe")
+                if (connection <= mute) return
+                bytes.addAndGet(len.toLong())
+                carried.merge(number, len.toLong(), Long::plus)
+                if (len > 1000) Thread.sleep(delay(connection) * len / 65_536)
+                val at = System.nanoTime() + lag * 1_000_000
+                val copy = b.copyOfRange(off, off + len)
+                if (lag > 0) line.execute {
+                    Thread.sleep(((at - System.nanoTime()) / 1_000_000).coerceAtLeast(0))
+                    runCatching { out.write(copy) }
+                } else out.write(b, off, len)
+            }
+        }, s::close)
+
+        inner class Side : Node {
+            @Volatile var up = false
+            override fun open(onProgress: (Int) -> Unit) { up = true; onProgress(40); Thread.sleep(30); onProgress(100) }
+            override fun close() { up = false }
+            override fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable {
+                check(up)
+                val name = Onion.address(seed)
+                hosts[name] = onStreams
+                return AutoCloseable { hosts.remove(name, onStreams) }
+            }
+            override fun dial(address: String, seconds: Long, lane: Int): Streams {
+                dials.incrementAndGet()
+                val host = hosts[address]
+                if (!up || host == null) throw IOException("nobody there")
+                return ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { d ->
+                    val a = Socket(d.inetAddress, d.localPort)
+                    val b = d.accept()
+                    sockets += listOf(a, b)
+                    val n = connections.incrementAndGet()
+                    host(streams(b, n))
+                    streams(a, n)
+                }
+            }
+        }
+    }
+
+    private val net = Net()
+    private val phones = ArrayList<FarPhone>()
+    @After fun stop() = phones.forEach { p -> p.on { far.close() } }
+
+    private fun phone(id: Char, name: String, quietMs: Long = 5_000) = FarPhone(id.toString().repeat(16), name, tmp.newFolder(), net.Side(), quietMs).also { phones += it }
+    private fun pair(a: FarPhone, b: FarPhone) = Random.nextBytes(32).let { a.secrets[b.myId] = it; b.secrets[a.myId] = it }
+    private fun two(open: Boolean = true, quietMs: Long = 5_000): Pair<FarPhone, FarPhone> {
+        val a = phone('a', "Oppo", quietMs)
+        val b = phone('b', "Mum", quietMs)
+        pair(a, b)
+        a.on { far.set(listOf(b.myId)) }
+        b.on { far.set(listOf(a.myId)) }
+        if (open) {
+            listOf(a, b).forEach { it.on { far.open() } }
+            until("connected") { a.ready && b.ready }
+        }
+        return a to b
+    }
+    private fun file(name: String, size: Int) = OutFile(Random.nextBytes(size), name, "image/jpeg", size.toLong())
+    private fun FarPhone.got(f: OutFile) {
+        val mine = saved.filter { it.first == f.name }
+        assertEquals("${f.name} arrived once", 1, mine.size)
+        assertArrayEquals(f.ref as ByteArray, mine[0].second)
+    }
+
+    @Test fun `files arrive once the other person says yes`() {
+        for (swap in listOf(false, true)) {
+            val (a, b) = two().let { (x, y) -> if (swap) y to x else x to y }
+            val files = arrayOf(file("1.jpg", 900_000), file("2.jpg", 0), file("3.jpg", 40))
+            a.send(b, *files)
+            until("asked") { b.ask != null && b.stage != null }
+            assertEquals(Ask(3, 900_040), b.ask)
+            assertEquals("Files", 3, b.stage!!.items.size)
+            Thread.sleep(200)
+            assertNull("nothing moves before that", b.progress)
+            assertFalse("free for something else", a.on { far.busy } || b.on { far.busy })
+            assertTrue(a.waiting.single().asked)
+            b.answer(true)
+            until("sent") { a.progress?.outcome == Outcome.DONE && b.progress?.outcome == Outcome.DONE }
+            files.forEach { b.got(it) }
+            assertTrue(a.waiting.isEmpty())
+            phones.forEach { p -> p.on { far.close() } }
+        }
+    }
+
+    @Test fun `no means no`() {
+        val (a, b) = two()
+        a.send(b, file("1.jpg", 1000))
+        until("asked") { b.ask != null }
+        b.answer(false)
+        until("told") { a.refused == 1 }
+        assertTrue(a.waiting.isEmpty() && b.saved.isEmpty() && a.progress == null && b.ask == null)
+        // And taking it back before they answer.
+        a.send(b, file("2.jpg", 1000))
+        until("asked again") { b.ask != null }
+        a.on { far.person(b.myId)!!.cancel() }
+        until("gone") { b.ask == null }
+        a.send(b, file("3.jpg", 1000))
+        until("asked a third time") { b.ask != null }
+        b.answer(true)
+        until("sent") { b.saved.size == 1 }
+    }
+
+    @Test fun `files wait for someone who isn't there yet`() {
+        val (a, b) = two(open = false)
+        a.on { far.open() }
+        val f = file("1.jpg", 5000)
+        a.send(b, f)
+        a.send(b, file("2.jpg", 10))
+        Thread.sleep(700)
+        assertEquals(2, a.waiting.size)
+        assertFalse(a.waiting[0].asked)
+        b.on { far.open() }
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("one after the other") { b.saved.size == 1 && b.ask != null }
+        b.got(f)
+        b.answer(true)
+        until("both") { b.saved.size == 2 && a.waiting.isEmpty() }
+    }
+
+    @Test fun `a dropped connection goes on where it stopped, without asking again`() {
+        val (a, b) = two()
+        a.slow = 2
+        val first = file("0.jpg", 50_000)
+        val movie = file("a.mp4", 12_000_000)
+        a.send(b, first, movie, file("z.jpg", 3000))
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("halfway") { (b.progress?.doneBytes ?: 0) > 6_000_000 }
+        net.cut()
+        until("noticed") { b.history.isNotEmpty() && a.history.isNotEmpty() }
+        assertEquals(Outcome.LOST, b.history[0].outcome)
+        until("sent", 30) { b.saved.size == 3 && a.waiting.isEmpty() }
+        b.got(first)
+        b.got(movie)
+        assertEquals("asked once", 1, b.asks.get())
+        assertTrue(b.history.last().again && !b.history[0].again)
+        assertTrue("sent ${net.bytes.get()} for 12 MB", net.bytes.get() < 13_500_000)
+        assertEquals("nothing left behind", 0, b.dir.walkTopDown().count { it.isFile })
+    }
+
+    @Test fun `the phone that sends can be the first to notice`() {
+        val (a, b) = two()
+        a.slow = 2
+        val files = List(2) { file("$it.mp4", 6_000_000) }
+        a.send(b, *files.toTypedArray())
+        until("asked") { b.ask != null }
+        b.answer(true)
+        for (n in 1..3) {
+            val before = b.progress?.doneBytes ?: 0
+            until("moving", 20) { b.progress?.let { !it.finished && it.doneBytes > before + 1_000_000 } == true || b.saved.size == 2 }
+            // Everything so far fails when it's written to, while reading just waits.
+            net.stuck = net.dials.get() * 100
+            Thread.sleep(150)
+            net.stuck = 0
+        }
+        until("sent", 40) { b.saved.size == 2 && a.waiting.isEmpty() }
+        files.forEach { b.got(it) }
+        assertTrue("nothing counts as failed", a.history.none { it.failedFiles > 0 })
+    }
+
+    @Test fun `a file that was saved just before the connection dropped doesn't come twice`() {
+        val (a, b) = two()
+        val files = List(5) { file("$it.jpg", 20_000) }
+        val cuts = AtomicInteger()
+        b.onSave = { if (cuts.incrementAndGet() in listOf(1, 3)) net.cut() }
+        a.send(b, *files.toTypedArray())
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("all there", 30) { b.saved.size >= 5 && a.waiting.isEmpty() }
+        Thread.sleep(300)
+        files.forEach { b.got(it) }
+    }
+
+    @Test fun `what's left of one file never ends up in another`() {
+        val (a, b) = two()
+        a.slow = 2
+        val old = file("IMG_1.jpg", 8_000_000)
+        a.send(b, old)
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("started") { (b.progress?.doneBytes ?: 0) > 2_000_000 }
+        b.on { far.close() }
+        a.on { far.person(b.myId)!!.cancel() }
+        assertEquals("the first part is kept", 1, b.dir.walkTopDown().count { it.isFile })
+        // Edited in the meantime: the same name and size, but not the same picture.
+        val new = file("IMG_1.jpg", 8_000_000)
+        a.slow = 0
+        a.send(b, new)
+        b.on { far.open() }
+        until("asked about the new one") { b.ask != null }
+        b.answer(true)
+        until("sent", 30) { b.saved.size == 1 }
+        b.got(new)
+    }
+
+    @Test fun `it only works when both have turned it on`() {
+        val (a, b) = two(open = false)
+        val c = phone('c', "Liv").also { pair(a, it) }
+        b.on { far.set(emptyList()) }
+        a.on { far.set(listOf(b.myId, c.myId)) }
+        c.on { far.set(listOf(a.myId)) }
+        listOf(a, b, c).forEach { it.on { far.open() } }
+        until("Liv") { c.ready }
+        Thread.sleep(600)
+        assertEquals(LinkState.Off, b.link)
+        assertEquals("one door each", 2, net.hosts.size)
+        b.on { far.set(listOf(a.myId)) }
+        until("Mum too") { b.ready }
+        b.on { far.set(emptyList()) }
+        until("and off again") { b.link == LinkState.Off && a.on { far.person(b.myId)!!.link.session == null } }
+    }
+
+    @Test fun `files that may go wait until this phone is free`() {
+        val (a, b) = two()
+        a.free = false
+        a.send(b, file("1.jpg", 1000))
+        until("asked") { b.ask != null }
+        b.answer(true)
+        Thread.sleep(400)
+        assertTrue(b.saved.isEmpty() && a.progress == null)
+        a.free = true
+        a.on { far.go() }
+        until("sent") { b.saved.size == 1 && a.progress?.outcome == Outcome.DONE }
+    }
+
+    @Test fun `a big file goes over several routes, and comes together right`() {
+        for (swap in listOf(false, true)) {
+            val (a, b) = two().let { (x, y) -> if (swap) y to x else x to y }
+            net.delay = { 20 }
+            net.carried.clear()
+            val before = net.bytes.get()
+            val files = List(3) { file("$it.flac", 15_000_000 + it * 777) }
+            a.send(b, *files.toTypedArray())
+            until("asked") { b.ask != null }
+            b.answer(true)
+            until("sent", 60) { b.saved.size == 3 && a.waiting.isEmpty() }
+            files.forEach { b.got(it) }
+            val busy = net.carried.values.count { it > 1_000_000 }
+            assertTrue("$busy routes were used: ${net.carried.values}", busy in 5..8)
+            assertTrue("little is sent twice", net.bytes.get() - before < 47_500_000)
+            assertEquals(45_000_000L + 3 * 777, a.progress!!.doneBytes)
+            net.delay = { 0 }
+            phones.forEach { p -> p.on { far.close() } }
+        }
+    }
+
+    @Test fun `routes that break are replaced, and nobody notices`() {
+        val (a, b) = two()
+        net.delay = { 15 }
+        val movie = file("a.mp4", 60_000_000)
+        a.send(b, movie)
+        until("asked") { b.ask != null }
+        b.answer(true)
+        var cuts = 0
+        while (b.saved.isEmpty() && cuts < 200) {
+            Thread.sleep(150)
+            if (net.cutOne() != null) cuts++
+        }
+        until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(movie)
+        assertTrue("cut $cuts", cuts > 5)
+        assertEquals("the transfer never stopped", listOf(Outcome.DONE), b.history.map { it.outcome })
+    }
+
+    @Test fun `one slow route doesn't hold up the rest`() {
+        val (a, b) = two()
+        // Every third one carries 60 KB/s, the others 3 MB/s.
+        net.delay = { if (it % 3 == 0) 1_000 else 20 }
+        val movie = file("a.mp4", 40_000_000)
+        a.send(b, movie)
+        until("asked") { b.ask != null }
+        b.answer(true)
+        val t = System.nanoTime()
+        until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
+        val took = (System.nanoTime() - t) / 1e9
+        b.got(movie)
+        assertTrue("took $took s", took < 14)
+    }
+
+    @Test fun `a route that stays slow makes way for a new one`() = replaced(4, 8)
+
+    /** The first connection carries less by design, so it isn't a slow one. */
+    @Test fun `routes that are about as fast all stay`() = replaced(0, 7)
+
+    private fun replaced(slow: Int, connections: Int) {
+        val (a, b) = two()
+        net.lag = 900
+        // The slow one carries 30 KB/s, the others 650 KB/s.
+        net.delay = { if (it == slow) 2_000 else 100 }
+        val movie = file("a.mp4", 70_000_000)
+        a.send(b, movie)
+        until("asked") { b.ask != null }
+        until("all routes are there before anyone says yes") { net.connections.get() == 7 }
+        b.answer(true)
+        until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(movie)
+        assertEquals(connections, net.connections.get())
+        assertEquals("it never stopped", listOf(Outcome.DONE), b.history.map { it.outcome })
+    }
+
+    @Test fun `stopping halfway leaves nothing behind, and the next file is fine`() {
+        val (a, b) = two()
+        net.delay = { 20 }
+        a.send(b, file("a.mp4", 40_000_000))
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("halfway", 30) { (b.progress?.doneBytes ?: 0) > 15_000_000 }
+        a.on { far.everyone.first().cancel() }
+        until("stopped") { b.progress?.outcome == Outcome.CANCELLED && a.progress?.outcome == Outcome.CANCELLED }
+        val next = file("b.mp4", 5_000_000)
+        a.send(b, next)
+        until("asked again") { b.ask != null }
+        b.answer(true)
+        until("sent", 30) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(next)
+        until("nothing left") { b.dir.walkTopDown().count { it.isFile } == 0 }
+        // Small enough to be in line completely when it's stopped.
+        net.delay = { 2_000 }
+        a.send(b, file("c.mp4", 400_000))
+        until("asked once more") { b.ask != null }
+        b.answer(true)
+        until("begun") { b.dir.walkTopDown().any { it.isFile } }
+        Thread.sleep(300)
+        b.on { far.everyone.first().link.session!!.cancel() }
+        until("stopped") { b.progress?.outcome == Outcome.CANCELLED && a.progress?.outcome == Outcome.CANCELLED }
+        until("nothing left") { b.dir.walkTopDown().count { it.isFile } == 0 }
+        assertEquals(1, b.saved.size)
+    }
+
+    @Test fun `a phone that Android shuts down halfway goes on from there too`() {
+        val (a, b) = two()
+        net.delay = { 20 }
+        val movie = file("a.mp4", 40_000_000)
+        a.send(b, movie)
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("halfway", 30) { (b.progress?.doneBytes ?: 0) > 20_000_000 }
+        // What's on the storage at some random moment, with holes and all.
+        val copy = tmp.newFolder()
+        b.dir.walkTopDown().filter { it.isFile }.sortedByDescending { it.name.endsWith(".at") }.forEach { f ->
+            val to = File(copy, f.relativeTo(b.dir).path).also { it.parentFile!!.mkdirs() }
+            f.inputStream().use { i -> to.outputStream().use { i.copyTo(it) } }
+        }
+        b.on { far.close() }
+        b.dir.deleteRecursively()
+        copy.copyRecursively(b.dir)
+        val before = net.bytes.get()
+        b.on { far.open() }
+        until("asked, as it can't remember") { b.ask != null || b.saved.isNotEmpty() }
+        b.answer(true)
+        until("sent", 60) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(movie)
+        assertTrue("sent ${net.bytes.get() - before} again", net.bytes.get() - before < 26_000_000)
+    }
+
+    @Test fun `version 0,6,17 on the other phone still works, over one route`() {
+        val (a, b) = two()
+        val conn = a.on { far.everyone.first().link.let { l -> app.filex.core.Link::class.java.getDeclaredField("conn").apply { isAccessible = true }.get(l)!! } }
+        Thread.sleep(300)
+        conn.javaClass.getDeclaredField("canSpread").apply { isAccessible = true }.setBoolean(conn, false)
+        net.carried.clear()
+        val movie = file("a.mp4", 10_000_000)
+        a.send(b, movie)
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("sent", 30) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(movie)
+        assertEquals(1, net.carried.values.count { it > 1_000_000 })
+    }
+
+    @Test fun `it only says that it waits for a yes when the question has arrived`() {
+        for (swap in listOf(false, true)) {
+            val (a, b) = two(quietMs = 60_000).let { (x, y) -> if (swap) y to x else x to y }
+            // What they still had to say to each other.
+            Thread.sleep(500)
+            // One of them changed networks, and neither has noticed.
+            net.mute = net.connections.get()
+            val photo = file("a.jpg", 300_000)
+            a.send(b, photo)
+            until("offered") { a.waiting.singleOrNull()?.asked == true }
+            Thread.sleep(2_000)
+            assertTrue(a.ready && b.ready)
+            assertTrue("nobody has seen the question", b.ask == null && !a.waiting.single().arrived)
+            until("found again, and asked", 20) { b.ask != null }
+            until("now it waits for a yes") { a.waiting.single().arrived }
+            b.answer(true)
+            until("sent") { b.saved.size == 1 && a.waiting.isEmpty() }
+            b.got(photo)
+            assertEquals(1, b.asks.get())
+            phones.forEach { p -> p.on { far.close() } }
+        }
+    }
+
+    @Test fun `coming back to Filex finds out that the connection is gone`() {
+        val (a, b) = two(quietMs = 60_000)
+        listOf(a, b).forEach { it.on { far.rest(true) } }
+        net.mute = net.connections.get()
+        val before = net.connections.get()
+        a.on { far.rest(false) }
+        until("connected again", 20) { net.connections.get() > before && a.ready && b.ready }
+    }
+
+    @Test fun `changing networks halfway goes on without asking again`() {
+        for (mover in 0..1) {
+            val both = two(quietMs = 60_000).toList()
+            val (a, b) = both
+            net.delay = { 30 }
+            val movie = file("a.mp4", 40_000_000)
+            a.send(b, movie)
+            until("asked") { b.ask != null }
+            b.answer(true)
+            until("halfway", 30) { (b.progress?.doneBytes ?: 0) > 15_000_000 }
+            net.mute = net.connections.get()
+            both[mover].on { far.moved() }
+            until("sent", 90) { b.saved.size == 1 && a.waiting.isEmpty() }
+            b.got(movie)
+            assertEquals(1, b.asks.get())
+            phones.forEach { p -> p.on { far.close() } }
+        }
+    }
+
+    @Test fun `opening and closing in a hurry ends the right way`() {
+        val (a, b) = two()
+        repeat(15) { n ->
+            a.on { far.close() }
+            if (n % 3 == 0) Thread.sleep(20)
+            a.on { far.open() }
+        }
+        until("connected") { a.ready && b.ready }
+        a.on { far.close() }
+        until("closed") { a.link == LinkState.Off }
+        Thread.sleep(300)
+        assertEquals("no doors left open on this side", 0, net.hosts.size)
+        val calls = net.dials.get()
+        b.on { far.close() }
+        Thread.sleep(600)
+        assertTrue("no calls after closing", net.dials.get() - calls <= 1)
+    }
+
+    @Test fun `whatever happens to the connection, everything arrives once`() {
+        val (a, b) = two()
+        a.slow = 3
+        val files = List(12) { file("$it.jpg", Random.nextInt(0, 3_000_000)) }
+        a.send(b, *files.toTypedArray())
+        until("asked") { b.ask != null }
+        b.answer(true)
+        var cuts = 0
+        val end = System.nanoTime() + 60_000_000_000
+        while (b.saved.size < 12 && System.nanoTime() < end) {
+            Thread.sleep(Random.nextLong(30, 700))
+            net.cut()
+            cuts++
+        }
+        until("all there after $cuts cuts", 40) { b.saved.size >= 12 && a.waiting.isEmpty() }
+        Thread.sleep(300)
+        files.forEach { b.got(it) }
+        assertEquals(1, b.asks.get())
+        println("$cuts cuts")
+    }
+}

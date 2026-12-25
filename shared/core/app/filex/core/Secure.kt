@@ -150,6 +150,13 @@ class Pipe(
     @Volatile private var quietMs = quietMs
     private val rhythm = AtomicInteger()
 
+    /** How many frames have come in. */
+    @Volatile var heard = 0L
+        private set
+    /** Closed because nothing came from the other side any more, not because either side closed it. */
+    @Volatile var silent = false
+        private set
+
     fun start() {
         thread(name = "filex-read", isDaemon = true, block = ::read)
         beat(rhythm.get())
@@ -165,12 +172,14 @@ class Pipe(
 
     private fun beat(mine: Int) {
         if (closed.get() || mine != rhythm.get()) return
-        if (System.nanoTime() - heardAt > quietMs * 1_000_000) {
-            thread(isDaemon = true) { close() }
-            return
-        }
+        if (System.nanoTime() - heardAt > quietMs * 1_000_000) return giveUp()
         if (!answers) sendBeat()
         timer.schedule({ beat(mine) }, beatMs, TimeUnit.MILLISECONDS)
+    }
+
+    fun giveUp() {
+        silent = true
+        thread(isDaemon = true) { close() }
     }
 
     private fun sendBeat() {
@@ -228,6 +237,7 @@ class Pipe(
                 opener.init(Cipher.DECRYPT_MODE, receiveKey, nonce(frames++))
                 val n = opener.doFinal(sealed, 0, size, plain, 0)
                 heardAt = System.nanoTime()
+                heard = frames
                 if (frames == 1L) handler.onUp(this)
                 val type = plain[0].toInt()
                 if (type == BEAT) {

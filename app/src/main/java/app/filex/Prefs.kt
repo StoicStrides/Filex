@@ -50,7 +50,28 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
 
     override fun rename(id: String, name: String) = p.edit { putString(names + id, name) }
 
-    fun forgetAll() = p.edit { p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove) }
+    fun forgetAll() = p.edit {
+        p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove)
+        if (!computers) remove("far")
+    }
+
+    /** Everyone that this phone is paired with. */
+    val everyone: List<String> get() = p.all.keys.filter { it.startsWith(peer) }.map { it.removePrefix(peer) }
+
+    /** Who may send files from far away, and get them. Nobody, until the person turns someone on. */
+    var far: Set<String>
+        get() = p.getStringSet("far", null).orEmpty().toSet()
+        set(v) = p.edit { putStringSet("far", v) }
+
+    /** Whether that may use mobile data. */
+    var farMobile: Boolean
+        get() = p.getBoolean("farMobile", false)
+        set(v) = p.edit { putBoolean("farMobile", v) }
+
+    /** Whether that goes on while Filex is closed. */
+    var farAlways: Boolean
+        get() = p.getBoolean("farAlways", false)
+        set(v) = p.edit { putBoolean("farAlways", v) }
 
     /** Whether Filex has already asked to show notifications. It asks once. */
     var askedToNotify: Boolean

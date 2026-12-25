@@ -98,9 +98,16 @@ class Actions(
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
     val arm: () -> Unit = {},
-    /** The same for a computer, by its number. */
+    /** The same for a computer or someone far away, by their number. */
     val armPc: (Int) -> Unit = {},
     val setBackground: (Boolean) -> Unit = {},
+    /** Says yes or no to files from far away. */
+    val answer: (Boolean) -> Unit = {},
+    /** Takes back what's waiting for someone, by their number. */
+    val takeBack: (Int) -> Unit = {},
+    val setFar: (String, Boolean) -> Unit = { _, _ -> },
+    val setFarMobile: (Boolean) -> Unit = {},
+    val setFarAlways: (Boolean) -> Unit = {},
     val setTakesClips: (Boolean) -> Unit = {},
     val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},
@@ -145,7 +152,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     val scope = rememberCoroutineScope()
     val scene = s.scene
     var settings by rememberSaveable { mutableStateOf(false) }
-    val theirs = scene == Scene.PEER_ARMED || scene == Scene.GETTING || scene == Scene.GOT
+    val theirs = scene == Scene.PEER_ARMED || scene == Scene.ASKED || scene == Scene.GETTING || scene == Scene.GOT
     // The sender's colours flow into the phone that receives.
     val colors = if (theirs && s.peerGlow.size == 4) s.peerGlow.map { Color(it) } else s.look.colors
     val corner = LocalView.current.rootWindowInsets
@@ -179,7 +186,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     // The phones are top to top, so what goes above their screen comes in under ours.
                     snapshotFlow { peerDrag() }.collect { y.snapTo(with(density) { (-it).dp.toPx() }.coerceIn(off, rest)) }
                 }
-                Scene.GETTING -> {
+                Scene.ASKED, Scene.GETTING -> {
                     if (scale.value < 0.1f || y.value < off) {
                         scale.snapTo(fit)
                         y.snapTo(off)
@@ -273,15 +280,18 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 Spacer(Modifier.weight(1f))
                 Words(s, scene)
                 if (scene == Scene.GOT) Arrived(s, act)
+                if (scene == Scene.IDLE || scene == Scene.CHOSEN) Waiting(s, act)
                 Spacer(Modifier.height(22.dp))
                 Controls(s, scene, act) { launchFiles(-high) }
                 Spacer(Modifier.height(14.dp))
             }
+            // Nobody nearby and no computer, so this phone keeps looking.
+            val alone = s.phoneName == null && s.computers.isEmpty()
             val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
             when {
                 scene == Scene.SENT -> Tick(colors, art)
                 s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC) ->
-                    Hero(scene == Scene.IDLE || scene == Scene.PEER_ARMED, scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
+                    Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
             }
             if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.PAIR_PC) key(s.cardsKey) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
@@ -294,7 +304,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
 
 private fun linkLine(s: UiState): String {
     val phone = (s.link as? LinkState.Ready)?.let { it.name + if (it.fast) ", fast Wi-Fi" else if (it.joining) ", connecting Wi-Fi" else ", Bluetooth (slow)" }
-    return (listOfNotNull(phone) + s.computers.map { it.name }.list()).filter(String::isNotEmpty).joinToString("\n").ifEmpty { "Filex" }
+    return (listOfNotNull(phone) + s.computers.map { it.name }.list() + s.away.filter { it.link is LinkState.Ready }.map { it.name }.list().let { if (it.isEmpty()) it else "$it, far away" }).filter(String::isNotEmpty).joinToString("\n").ifEmpty { "Filex" }
 }
 
 @Composable
@@ -365,6 +375,29 @@ private fun Arrived(s: UiState, act: Actions) {
     }
 }
 
+/** What will go to someone far away as soon as it can. */
+@Composable
+private fun Waiting(s: UiState, act: Actions) {
+    val tone = LocalTone.current
+    val rows = s.people.filter { it.waiting > 0 }
+    if (rows.isEmpty()) return
+    Column(
+        Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 150.dp).clip(RoundedCornerShape(22.dp))
+            .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+    ) {
+        for (p in rows) Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                Text("${files(p.waiting)} for ${p.name}", color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (p.asked) "Waiting for a yes" else if (p.link is LinkState.Ready) "Getting ready" else s.standing(p),
+                    color = tone.soft, fontSize = 14.sp,
+                )
+            }
+            Quiet("Cancel", act.feel) { act.takeBack(p.id) }
+        }
+    }
+}
+
 @Composable
 private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> Unit) {
     val feel = act.feel
@@ -382,6 +415,10 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
             }
             Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
             Scene.PEER_ARMED -> Spacer(Modifier.height(58.dp))
+            Scene.ASKED -> {
+                Big("Accept", feel) { act.answer(true) }
+                Big("No thanks", feel, main = false) { act.answer(false) }
+            }
             Scene.SENDING, Scene.GETTING -> Big("Cancel", feel, main = false, onClick = act.cancel)
             Scene.GOT -> if (s.moving != null) Spacer(Modifier.height(58.dp)) else {
                 val m = s.moved
@@ -406,6 +443,13 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                     }
                 } else {
                     s.computers.forEach { pc -> Big("Send to ${pc.name}", feel) { act.armPc(pc.id) } }
+                    if (s.away.size == 1) {
+                        Big("Send to ${s.away[0].name}", feel, main = s.phoneName == null && s.computers.isEmpty()) { act.armPc(s.away[0].id) }
+                    } else s.away.chunked(2).forEach { two ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            two.forEach { p -> Box(Modifier.weight(1f)) { Big("To ${p.name}", feel, main = s.phoneName == null && s.computers.isEmpty()) { act.armPc(p.id) } } }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.weight(1f)) { Big("+ Photos", feel, main = false, onClick = act.pickMedia) }
                         Box(Modifier.weight(1f)) { Big("+ Files", feel, main = false, onClick = act.pickFiles) }

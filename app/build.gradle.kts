@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "app.filex"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "app.filex"
@@ -14,7 +14,9 @@ android {
         targetSdk = 36
         // GitHub's run number, so every build installs over the previous one.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.5.$versionCode"
+        versionName = "0.6.$versionCode"
+        // Every phone with Android 13 or later has one of these. Tor is big, so leave out the rest.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -30,7 +32,13 @@ android {
         }
     }
 
+    // For running on an Android emulator, see RealTorTest.
+    defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    sourceSets.getByName("test").kotlin.srcDirs("src/sharedTest/java")
+    sourceSets.getByName("androidTest").kotlin.srcDirs("src/sharedTest/java")
+
     buildTypes {
+        debug { ndk { abiFilters += "x86_64" } }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
@@ -42,6 +50,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    packaging { jniLibs.useLegacyPackaging = true }
     // The parts that the Windows app is built from as well.
     sourceSets.getByName("main").kotlin.srcDirs("../shared/core", "../shared/ui")
     testOptions {
@@ -61,6 +70,8 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
+    // Reaches phones that are far away, without a server. Only runs while someone is switched on.
+    implementation("info.guardianproject:tor-android:0.4.9.18.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
@@ -69,6 +80,9 @@ dependencies {
     testImplementation(platform("androidx.compose:compose-bom:2025.10.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test:rules:1.7.0")
 }
 
 extra["shipped"] = "releaseRuntimeClasspath"

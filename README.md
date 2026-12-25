@@ -1,7 +1,7 @@
 # Filex
 
 Bump the tops of two Android phones together to send photos, videos and documents, or swap files with a
-Windows PC. No ads, no account, no internet, no telemetry. Needs Android 13 or newer, and Windows 10 or 11.
+Windows PC. No ads, no account, no server, no telemetry. Needs Android 13 or newer, and Windows 10 or 11.
 
 ## Install
 
@@ -40,13 +40,28 @@ PC, Filex can start along with Windows.
 because Android doesn't let apps read the clipboard in the background: use the **Send clipboard** tile, or
 select text and choose **Send to PC**. What password managers mark as private is never sent from the PC.
 
+## Far away
+
+For people whose phones you've paired: in **Settings**, under **Far away**, turn each other on, on both phones.
+After choosing files, tap their name and swipe up. When they have Filex open too, they're asked, and the files
+go once they accept. Until then the files wait, and a connection that drops goes on from where it stopped.
+
+It goes over the internet through [Tor](https://www.torproject.org), which runs inside Filex, so there's
+no server. Both phones work out a private address from the secret that they agreed on when they were paired.
+Tor's relays pass everything on, but they can't read it or tell who it's from and for. Files are split over
+seven routes at once, which reaches about 5 MB/s when both internet connections allow it. It keeps to Wi-Fi unless you allow mobile data, and stops when you close Filex unless you
+pick **Always**.
+
 ## Privacy
 
+- Filex stays off the internet unless you turn someone on under **Far away**.
+
 - Files go straight from one phone to the other. There is no server, analytics or crash reporting.
-- Filex uses no Google Play services and no third-party libraries, only Android's and Kotlin's own
-  open-source toolkits. The build fails if anything else gets in (`gradle/privacy.gradle.kts`).
+- Filex uses no Google Play services, and no libraries but Android's and Kotlin's own open-source
+  toolkits and [Tor](https://github.com/guardianproject/tor-android) (3-clause BSD licence). The build fails if anything else gets in (`gradle/privacy.gradle.kts`).
 - Android shows a network permission because even a direct link between two phones needs it.
-  `WifiDirect.kt` and `Lan.kt` are the only code that uses it, and they refuse addresses on the internet.
+  `WifiDirect.kt` and `Lan.kt` refuse addresses on the internet, and `TorNode.kt` only talks to Tor on the
+  phone itself, which is set to refuse everything but private addresses.
 - Everything between the phones is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 

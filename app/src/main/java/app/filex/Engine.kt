@@ -9,6 +9,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Handler
@@ -19,6 +22,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import app.filex.core.Ask
 import app.filex.core.BumpDetector
 import app.filex.core.Hub
 import app.filex.core.Lan
@@ -47,7 +51,7 @@ class FilexApp : Application() {
 }
 
 /** Everything that Filex does, apart from drawing it. Runs on the main thread. */
-class Engine(private val app: Application) : SensorEventListener {
+class Engine(private val app: Application, node: Node = Tor(app)) : SensorEventListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
     private val storage = Storage(app, { prefs.place(it) }) { file -> _state.update { it.copy(received = it.received + file) } }
@@ -55,7 +59,7 @@ class Engine(private val app: Application) : SensorEventListener {
     private val radio = BleRadio(app, { s, first -> link.attach(s, first) }, { link.onProblem(it) })
     private val link: Link = Link(
         prefs, storage, radio, WifiDirect(app), { handler.post(it) }, SystemClock::elapsedRealtime, Side(PHONE),
-        free = { !hub.busy },
+        free = { !hub.busy && !far.busy },
     )
 
     // Computers have connections of their own, so that they never keep the other phone out.
@@ -67,11 +71,25 @@ class Engine(private val app: Application) : SensorEventListener {
     private val hub: Hub = Hub(
         pcs, door, { handler.post(it) }, SystemClock::elapsedRealtime,
         disk = { id -> storage.inboxFor("pc$id") },
-        free = { id -> !link.busy && hub.ready.none { it.id != id && it.link.busy } },
+        free = { id -> !link.busy && !far.busy && hub.ready.none { it.id != id && it.link.busy } },
         events = { id -> Side(id) },
     )
-    private val active get() = _state.value.via.let { if (it == PHONE) link else hub[it] }
-    private val busy get() = link.busy || hub.busy
+
+    // People far away come over Tor, which doesn't start before someone is turned on.
+    private val far: Far = Far(
+        prefs, node, { handler.post(it) }, SystemClock::elapsedRealtime,
+        disk = { peer -> storage.inboxFrom(peer) },
+        free = { id -> !link.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
+        events = { id, _ -> Away(id) },
+        onProgress = { percent -> _state.update { it.copy(tor = percent) } },
+    )
+    private val network = app.getSystemService(ConnectivityManager::class.java)
+    private var watching: ConnectivityManager.NetworkCallback? = null
+    /** The network in use, and whether it costs nothing. */
+    private var online: Pair<Network, Boolean>? = null
+
+    private val active get() = _state.value.via.let { if (it == PHONE) link else if (it > 0) hub[it] else null }
+    private val busy get() = link.busy || hub.busy || far.busy
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val detector = BumpDetector(prefs.threshold)
     val haptics = Haptics(app).apply { level = prefs.look.haptics }
@@ -80,6 +98,7 @@ class Engine(private val app: Application) : SensorEventListener {
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
             background = prefs.background, takesClips = prefs.takesClips, places = places(),
+            farMobile = prefs.farMobile, farAlways = prefs.farAlways,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
     )
@@ -95,6 +114,8 @@ class Engine(private val app: Application) : SensorEventListener {
     private val previews = HashMap<Any, ByteArray>()
 
     private var visible = false
+    /** Also for a moment after it isn't [visible] any more, and until transfers are over. */
+    private var around = false
     private var stopping: Job? = null
     private var sync: Job? = null
     private var tidy: Job? = null
@@ -106,13 +127,14 @@ class Engine(private val app: Application) : SensorEventListener {
 
     init {
         LinkService.onCancel = ::cancel
-        storage.clearInboxes()
+        storage.clearInboxes(prefs.everyone)
     }
 
     // --- Lifecycle -------------------------------------------------------------------------
 
     fun onVisible(allowed: Boolean) {
         visible = true
+        around = true
         stopping?.cancel()
         _state.update { it.copy(allowed = allowed) }
         if (!allowed) return
@@ -121,6 +143,9 @@ class Engine(private val app: Application) : SensorEventListener {
         link.retryWifi()
         if (pcs.hasPeers) hub.start()
         hub.rest(false)
+        far.rest(false)
+        reach()
+        LinkService.seen(app)
         keepConnected(again = true)
         _state.update { it.copy(pairing = link.pairing) }
         sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
@@ -147,14 +172,23 @@ class Engine(private val app: Application) : SensorEventListener {
             link.stop()
             stopPairingPc()
             if (prefs.background) hub.rest(true) else hub.stop()
+            around = false
+            far.rest(true)
+            reach()
         }
     }
 
     /** Called when Android starts Filex by itself, after a restart or an update. */
     fun onWokenUp() {
-        if (visible || !prefs.background || !pcs.hasPeers) return
-        hub.start()
-        hub.rest(true)
+        if (visible) return
+        if (prefs.background && pcs.hasPeers) {
+            hub.start()
+            hub.rest(true)
+        }
+        if (prefs.farAlways) {
+            far.rest(true)
+            reach()
+        }
         keepConnected()
     }
 
@@ -163,10 +197,14 @@ class Engine(private val app: Application) : SensorEventListener {
      * started even if it should be there already, in case Android shut it down.
      */
     private fun keepConnected(again: Boolean = false) {
-        val names = _state.value.computers.map { it.name }
+        val s = _state.value
+        val home = prefs.background && pcs.hasPeers
+        val away = if (prefs.farAlways) s.people.filter { it.on } else emptyList()
+        val there = (if (home) s.computers.map { it.name } else emptyList()) + away.filter { it.link is LinkState.Ready }.map { it.name }
+        val hoped = (if (home) listOf("your computer") else emptyList()) + away.map { it.name }
         val before = LinkService.standby.value
-        LinkService.standby.value = if (!prefs.background || !pcs.hasPeers) null else {
-            LinkService.Standby(if (names.isEmpty()) "Ready for your computer" else "Connected to ${names.list()}", names.isNotEmpty())
+        LinkService.standby.value = if (hoped.isEmpty()) null else {
+            LinkService.Standby(if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
         }
         if ((again || before == null) && LinkService.standby.value != null) LinkService.start(app)
     }
@@ -180,6 +218,7 @@ class Engine(private val app: Application) : SensorEventListener {
     /** The screen is gone for good, and with it Android's permission to read the files that were chosen. */
     fun onClosed() {
         if (busy) return
+        far.everyone.forEach { it.cancel() }
         clearFiles()
         finish()
     }
@@ -243,7 +282,7 @@ class Engine(private val app: Application) : SensorEventListener {
             val now = _state.value
             if (now.files.isEmpty() || now.armed) return@launch
             // With only one computer around, there's nothing to bump or choose, so go straight on.
-            if (now.waitingForFiles) arm() else if (now.phoneName == null) now.computers.singleOrNull()?.let { arm(it.id) }
+            if (now.waitingForFiles) arm() else if (now.phoneName == null) now.computers.singleOrNull()?.takeIf { now.away.isEmpty() }?.let { arm(it.id) }
         }
     }
 
@@ -274,16 +313,17 @@ class Engine(private val app: Application) : SensorEventListener {
         disarm()
         previews.clear()
         _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null) }
-        scope.launch(Dispatchers.IO) { storage.clearOutbox() }
+        // Something that's waiting for someone may still need it.
+        if (_state.value.people.none { it.waiting > 0 }) scope.launch(Dispatchers.IO) { storage.clearOutbox() }
     }
 
     /** Gets the files ready to swipe, with the glow but without a bump. */
     fun arm() = arm(PHONE)
 
-    /** The same for [to], which is a computer's number or [PHONE]. */
+    /** The same for [to], which is a computer's or a person's number, or [PHONE]. */
     fun arm(to: Int) {
         val s = _state.value
-        if (busy || if (to == PHONE) s.phoneName == null else s.computers.none { it.id == to }) return
+        if (busy || if (to == PHONE) s.phoneName == null else if (to < 0) s.people.none { it.id == to } else s.computers.none { it.id == to }) return
         haptics.launch()
         _state.update { it.copy(bumps = it.bumps + 1, via = to) }
         show()
@@ -291,12 +331,7 @@ class Engine(private val app: Application) : SensorEventListener {
 
     private fun show() {
         val s = _state.value
-        active?.stage(
-            Stage(
-                s.files.size, s.files.sumOf { it.size.coerceAtLeast(0) },
-                s.bundles.take(Link.MAX_ITEMS).map { it.item }, s.look.colors.map { it.toArgb() },
-            ),
-        )
+        active?.stage(s.stage())
         repeat(Link.MAX_ITEMS, ::sendPreview)
         _state.update { it.copy(armed = true, waitingForFiles = false, progress = null) }
         tidy?.cancel()
@@ -305,6 +340,11 @@ class Engine(private val app: Application) : SensorEventListener {
             disarm()
         }
     }
+
+    /** What the other person gets to see of the files. */
+    private fun UiState.stage() = Stage(
+        files.size, files.sumOf { it.size.coerceAtLeast(0) }, bundles.take(Link.MAX_ITEMS).map { it.item }, look.colors.map { it.toArgb() },
+    )
 
     fun disarm() {
         if (!_state.value.armed) return
@@ -325,15 +365,107 @@ class Engine(private val app: Application) : SensorEventListener {
     fun send() {
         val files = _state.value.files
         tidy?.cancel()
+        if (_state.value.via < 0) return sendFar()
         batch = files
         val going = active?.session?.send(files) == true
         if (!going) active?.stage(null)
         _state.update { it.copy(armed = false, notice = if (going) null else "The connection dropped. Try again in a moment.") }
     }
 
+    /** Leaves the files with the connection, which sends them when the other person is there and says yes. */
+    private fun sendFar() {
+        val s = _state.value
+        val pictures = s.bundles.take(Link.MAX_ITEMS).mapIndexedNotNull { i, b -> previews[b.face.ref]?.let { i to it } }.toMap()
+        far[s.via]?.send(Parcel(s.files, s.stage(), pictures))
+        previews.clear()
+        _state.update { it.copy(armed = false, files = emptyList(), images = emptyMap(), progress = null, notice = null) }
+    }
+
+    /** Takes back what's waiting for someone. */
+    fun takeBack(id: Int) = far[id]?.cancel()
+
+    /** What the person says to files from far away. */
+    fun answer(yes: Boolean) {
+        val (who, guest) = _state.value.guest ?: return
+        _state.update {
+            val rest = it.guests - who.id
+            if (yes) it.tidied().copy(guests = rest, via = who.id, peer = guest.stage, peerImages = guest.images, notice = null) else it.copy(guests = rest)
+        }
+        far[who.id]?.link?.session?.answer(yes)
+        // Gone at the very last moment.
+        if (yes && _state.value.progress == null) _state.update { it.copy(peer = null, peerImages = emptyMap()) }
+    }
+
     fun cancel() {
         link.session?.cancel()
         hub.cancel()
+        far.everyone.forEach { if (it.link.busy) it.link.session?.cancel() }
+    }
+
+    // --- Far away --------------------------------------------------------------------------
+
+    /** Turns someone on or off. It takes both to do that before anything happens. */
+    fun setFar(peer: String, on: Boolean) {
+        prefs.far = if (on) prefs.far + peer else prefs.far - peer
+        reach()
+        keepConnected()
+    }
+
+    fun setFarMobile(on: Boolean) {
+        prefs.farMobile = on
+        _state.update { it.copy(farMobile = on) }
+        reach()
+    }
+
+    fun setFarAlways(on: Boolean) {
+        prefs.farAlways = on
+        _state.update { it.copy(farAlways = on) }
+        keepConnected()
+    }
+
+    /** Opens or closes the way to people far away, depending on who is turned on and what network there is. */
+    private fun reach() {
+        val everyone = prefs.everyone
+        val on = prefs.far.filter { it in everyone }
+        far.set(on)
+        _state.update { s ->
+            s.copy(people = everyone.map { peer ->
+                val before = s.people.firstOrNull { it.peer == peer }
+                val id = far.person(peer)?.id ?: 0
+                (before?.takeIf { it.id == id } ?: Person(peer, "", id)).copy(name = prefs.name(peer) ?: "Other phone")
+            }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null })
+        }
+        val wanted = on.isNotEmpty() && (around || prefs.farAlways)
+        if (wanted) watchNetwork() else {
+            watching?.let { runCatching { network.unregisterNetworkCallback(it) } }
+            watching = null
+            online = null
+        }
+        val open = wanted && online?.let { it.second || prefs.farMobile } == true
+        if (open) far.open() else far.close()
+        _state.update { it.copy(farPaused = wanted && !open) }
+    }
+
+    private fun watchNetwork() {
+        if (watching != null) return
+        val watch = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
+                val now = n to c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                val before = online
+                if (before == now) return
+                online = now
+                val was = far.open
+                reach()
+                if (was && before != null && before.first != n) far.moved()
+            }
+
+            override fun onLost(n: Network) {
+                online = null
+                reach()
+            }
+        }
+        watching = watch
+        runCatching { network.registerDefaultNetworkCallback(watch, handler) }.onFailure { watching = null }
     }
 
     /** Puts away what the last transfer left on the screen. */
@@ -458,6 +590,8 @@ class Engine(private val app: Application) : SensorEventListener {
 
     fun forgetAll() {
         prefs.forgetAll()
+        reach()
+        keepConnected()
         pairNew()
     }
 
@@ -503,10 +637,14 @@ class Engine(private val app: Application) : SensorEventListener {
                         hasPc = pcs.hasPeers, pairingPc = s.pairingPc && hub.pairing,
                     )
                 } else {
-                    s.copy(link = state, pairing = link.pairing)
+                    s.copy(link = state, pairing = link.pairing, nearby = link.peerId.takeIf { state is LinkState.Ready })
                 }
             }
-            if (!pc) return
+            if (!pc) {
+                // Somebody new, or with a new name.
+                if (state is LinkState.Ready) reach()
+                return
+            }
             keepConnected()
             // Its connection is still settling in, so let that finish first.
             if (state is LinkState.Ready) handler.post {
@@ -562,8 +700,75 @@ class Engine(private val app: Application) : SensorEventListener {
         }
     }
 
+    /** The same from someone far away. */
+    private inner class Away(private val id: Int) : FarEvents {
+        private val mine get() = _state.value.via == id
+        private val getting get() = mine && _state.value.progress?.let { !it.sending && !it.finished } == true
+
+        private fun person(change: (Person) -> Person) = _state.update { s -> s.copy(people = s.people.map { if (it.id == id) change(it) else it }) }
+        private fun guest(change: (Guest) -> Guest) = _state.update { it.copy(guests = it.guests + (id to change(it.guests[id] ?: Guest()))) }
+
+        override fun onLink(state: LinkState) {
+            person { it.copy(link = state, name = prefs.name(it.peer) ?: it.name) }
+            keepConnected()
+        }
+
+        override fun onWaiting(parcels: List<Parcel>) = person { p ->
+            p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true)
+        }
+
+        override fun onRefused(parcel: Parcel) {
+            val name = _state.value.people.firstOrNull { it.id == id }?.name ?: return
+            notice("$name said no to ${files(parcel.files.size)}")
+            if (!visible) LinkService.tell(app, "$name said no", files(parcel.files.size))
+        }
+
+        override fun onAsked(ask: Ask?) {
+            if (ask == null) return _state.update { it.copy(guests = it.guests - id) }
+            guest { it.copy(ask = ask) }
+            if (visible) return haptics.land()
+            val name = _state.value.people.firstOrNull { it.id == id }?.name ?: return
+            LinkService.tell(app, "$name has ${files(ask.count)} for you", "Open Filex to take a look.", asks = true)
+        }
+
+        override fun onPeerStage(stage: Stage?) {
+            if (stage == null) {
+                if (_state.value.guests[id]?.ask == null) _state.update { it.copy(guests = it.guests - id) }
+            } else if (getting) {
+                _state.update { it.copy(peer = stage, peerImages = emptyMap()) }
+            } else {
+                guest { it.copy(stage = stage, images = emptyMap()) }
+            }
+        }
+
+        override fun onPeerPreview(index: Int, image: ByteArray) {
+            if (getting) return showPreview(index, image)
+            picture(index, image) { p -> if (id in _state.value.guests) guest { it.copy(images = it.images + (index to p)) } else if (mine) _state.update { it.copy(peerImages = it.peerImages + (index to p)) } }
+        }
+
+        override fun onProgress(progress: Progress) {
+            if (!mine) {
+                if (progress.finished) return
+                _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }
+            }
+            if (!progress.sending || progress.outcome != Outcome.LOST) return this@Engine.onProgress(progress)
+            // Nothing for the person to do about it. It goes on by itself.
+            LinkService.note.value = null
+            _state.update { it.copy(progress = null, notice = "The connection dropped. The rest goes when it's back.") }
+        }
+
+        override fun onUnsent(unsent: List<OutFile>) = Unit
+        override fun onBump() = Unit
+        override fun onPeerDrag(position: Float) = Unit
+    }
+
     private fun showPreview(index: Int, image: ByteArray) {
-        if (_state.value.peer == null || index !in 0 until Link.MAX_ITEMS) return
+        if (_state.value.peer == null) return
+        picture(index, image) { p -> _state.update { if (it.peer == null) it else it.copy(peerImages = it.peerImages + (index to p)) } }
+    }
+
+    private fun picture(index: Int, image: ByteArray, show: (ImageBitmap) -> Unit) {
+        if (index !in 0 until Link.MAX_ITEMS) return
         scope.launch {
             val picture: ImageBitmap = withContext(Dispatchers.Default) {
                 val shape = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -571,7 +776,7 @@ class Engine(private val app: Application) : SensorEventListener {
                 if (shape.outWidth !in 1..1024 || shape.outHeight !in 1..1024) null
                 else BitmapFactory.decodeByteArray(image, 0, image.size)?.asImageBitmap()
             } ?: return@launch
-            _state.update { if (it.peer == null) it else it.copy(peerImages = it.peerImages + (index to picture)) }
+            show(picture)
         }
     }
 
@@ -614,7 +819,7 @@ class Engine(private val app: Application) : SensorEventListener {
             it.copy(
                 progress = progress, speed = if (starting) 0 else speed, notice = null,
                 armed = it.armed && progress.sending && !progress.finished,
-                received = if (starting && !progress.sending) emptyList() else it.received, moved = if (starting) null else it.moved,
+                received = if (starting && !progress.sending && !progress.again) emptyList() else it.received, moved = if (starting) null else it.moved,
             )
         }
         if (progress.finished) ended(progress) else showOutside(progress)
@@ -624,6 +829,8 @@ class Engine(private val app: Application) : SensorEventListener {
         LinkService.note.value = null
         val good = p.outcome == Outcome.DONE && p.failedFiles == 0
         if (good) haptics.done() else haptics.trouble()
+        // Someone far away may have said yes in the meantime.
+        handler.post { far.go() }
         if (!visible) _state.value.words().let { (title, detail) -> LinkService.tell(app, title, detail) }
         // "Sent" has nothing left to do, so it goes by itself.
         if (good && p.sending) later(6_000) { it.tidied() }

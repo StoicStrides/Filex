@@ -112,8 +112,10 @@ class LinkService : Service() {
         private const val CANCEL = "app.filex.CANCEL"
         private const val MOVING = "transfers"
         private const val WAITING = "waiting"
+        private const val ASKING = "asking"
         private const val ID = 1
         private const val ID_ENDED = 2
+        private const val ID_ASKED = 3
 
         fun start(context: Context) {
             // Android refuses when the app is already out of sight. The transfer then goes on without it.
@@ -123,8 +125,11 @@ class LinkService : Service() {
 
         /** Says how a transfer ended when nobody was looking. */
         @SuppressLint("MissingPermission", "NotificationPermission") // Android drops it when notifications are off.
-        fun tell(context: Context, title: String, text: String) =
-            manager(context).notify(ID_ENDED, base(context, title, text, MOVING).setAutoCancel(true).build())
+        fun tell(context: Context, title: String, text: String, asks: Boolean = false) =
+            manager(context).notify(if (asks) ID_ASKED else ID_ENDED, base(context, title, text, if (asks) ASKING else MOVING).setOnlyAlertOnce(!asks).setAutoCancel(true).build())
+
+        /** The question is on the screen now. */
+        fun seen(context: Context) = manager(context).cancel(ID_ASKED)
 
         private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java).apply {
             if (getNotificationChannel(WAITING) == null) {
@@ -133,6 +138,9 @@ class LinkService : Service() {
                 createNotificationChannel(
                     NotificationChannel(WAITING, "Staying connected", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
                 )
+            }
+            if (getNotificationChannel(ASKING) == null) {
+                createNotificationChannel(NotificationChannel(ASKING, "Files from far away", NotificationManager.IMPORTANCE_DEFAULT))
             }
         }
 

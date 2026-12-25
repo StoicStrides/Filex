@@ -1,0 +1,410 @@
+package app.filex
+
+import app.filex.core.Disk
+import app.filex.core.Handshake
+import app.filex.core.Link
+import app.filex.core.LinkState
+import app.filex.core.NoWifi
+import app.filex.core.OutFile
+import app.filex.core.Outcome
+import app.filex.core.Peers
+import app.filex.core.Pipe
+import app.filex.core.Progress
+import app.filex.core.Protocol
+import app.filex.core.Radio
+import app.filex.core.Stage
+import app.filex.core.Streams
+import app.filex.core.Trust
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.SequenceInputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** A private way from one phone to another over the internet. */
+interface Node {
+    /** Opens the way, or closes it. [onProgress] hears on any thread how far that is. It's open at 100. */
+    fun open(onProgress: (Int) -> Unit)
+    fun close()
+
+    /** Forgets the ways to others, which may be out of date. What's connected stays connected. */
+    fun forget() = Unit
+
+    /** Answers at the address that belongs to [seed]. Takes a moment. */
+    fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable
+
+    /** Calls an address, and gives up after so many [seconds]. Every [lane] takes a way of its own through the network. */
+    fun dial(address: String, seconds: Long, lane: Int = 0): Streams
+}
+
+/** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */
+class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap()) {
+    val id = Protocol.hex(Handshake.random(8))
+    /** What still has to go. */
+    var files = files.map { it.copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1) }
+        internal set
+    /** Whether the other person is looking at the question right now. */
+    var asked = false
+        internal set
+    /** Whether the question is known to have got there. */
+    var arrived = false
+        internal set
+}
+
+interface FarEvents : Link.Events {
+    /** What is waiting to go to this person, whenever that changes. */
+    fun onWaiting(parcels: List<Parcel>)
+    /** They'd rather not have it. */
+    fun onRefused(parcel: Parcel)
+}
+
+/**
+ * Connections to paired phones that are far away. Each person gets a [Link] of their own, which finds
+ * its way over [node]. Of two phones, one answers and the other one calls until it gets through.
+ * Runs on the thread behind [main].
+ */
+class Far(
+    private val peers: Peers,
+    private val node: Node,
+    private val main: (() -> Unit) -> Unit,
+    private val now: () -> Long,
+    private val disk: (peer: String) -> Disk,
+    private val free: (id: Int) -> Boolean,
+    private val events: (id: Int, peer: String) -> FarEvents,
+    private val quietMs: Long = 30_000,
+    private val waitMs: LongRange = 4_000L..60_000L,
+    private val againMs: Long = 12_000,
+    /** How far the way out is, from 0 to 100. */
+    private val onProgress: (Int) -> Unit = {},
+) {
+    /** One person, with a number below zero. Computers have the ones above. */
+    inner class Person(val id: Int, val peer: String) : Radio {
+        private val answers = Onion.host(peers.myId, peer) == peers.myId
+        private val out = events(id, peer)
+        private val parcels = ArrayList<Parcel>()
+        private var moving = false
+
+        private val watch = object : Link.Events by out {
+            override fun onLink(state: LinkState) {
+                out.onLink(state)
+                // The connection is still settling in, so let that finish first.
+                if (state is LinkState.Ready) main { offer() }
+            }
+
+            override fun onUnsent(unsent: List<OutFile>) {
+                parcels.firstOrNull()?.files = unsent
+            }
+
+            override fun onProgress(progress: Progress) {
+                if (!progress.sending) return out.onProgress(progress)
+                if (!progress.finished) {
+                    moving = true
+                    return out.onProgress(progress)
+                }
+                val shown = moving
+                moving = false
+                val p = parcels.firstOrNull() ?: return out.onProgress(progress)
+                p.asked = false
+                p.arrived = false
+                when (progress.outcome) {
+                    // The rest goes as soon as the connection is back.
+                    Outcome.LOST -> if (shown) out.onProgress(progress)
+                    Outcome.BUSY -> later(BUSY_MS) { offer() }
+                    else -> {
+                        parcels -= p
+                        if (shown || progress.outcome != Outcome.CANCELLED) out.onProgress(progress) else out.onRefused(p)
+                        main { offer() }
+                    }
+                }
+                tell()
+            }
+        }
+
+        val link: Link = Link(
+            peers, disk(peer), this, NoWifi, main, now, watch, quietMs,
+            direct = true, pairsByItself = false, free = { free(id) }, far = true,
+            dial = if (answers) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
+        )
+        private var door: AutoCloseable? = null
+        private var searching = false
+        /** Whether there was a connection since this was turned on. */
+        private var met = false
+        /** Whether Tor has had a new start since the last connection, because calling only ever hung. */
+        @Volatile private var renewed = false
+        @Volatile private var round = 0
+        private val pause = Object()
+        @Volatile private var calledAt = System.nanoTime() - 3_600_000_000_000
+
+        internal fun start() = link.start()
+        internal fun stop() {
+            link.stop()
+            searching = false
+            met = false
+            close()
+        }
+
+        fun send(parcel: Parcel) {
+            parcels += parcel
+            tell()
+            if (link.session?.trust == Trust.TRUSTED) offer() else go(hurry = true)
+        }
+
+        /** Takes back everything that hasn't arrived. */
+        fun cancel() {
+            val asked = parcels.firstOrNull()?.takeIf { it.asked || moving }
+            parcels.clear()
+            tell()
+            if (asked != null) link.session?.cancel()
+        }
+
+        private fun offer() {
+            val p = parcels.firstOrNull()?.takeIf { !it.asked } ?: return
+            val s = link.session ?: return
+            if (s.send(p.files, p.id)) {
+                p.asked = true
+                // The connection may be gone without anyone having noticed, like after a phone changed networks.
+                link.check {
+                    if (p.asked && p in parcels) {
+                        p.arrived = true
+                        tell()
+                    }
+                }
+                link.stage(p.stage)
+                p.previews.forEach { (i, image) -> link.preview(i, image) }
+                tell()
+            }
+        }
+
+        private fun tell() = out.onWaiting(parcels.toList())
+
+        private fun close() {
+            round++
+            synchronized(pause) { pause.notifyAll() }
+            door?.let { d -> worker.execute { runCatching { d.close() } } }
+            door = null
+        }
+
+        override fun search() {
+            searching = true
+            go()
+            if (met) again(1)
+        }
+
+        /**
+         * After a hiccup in the network, it can take minutes before others find the way to this phone
+         * again. A new door is found at once.
+         */
+        private fun again(tries: Int) {
+            val mine = round
+            if (answers) later(againMs * tries) {
+                if (mine != round || !searching || !ready || !open) return@later
+                close()
+                go()
+                if (tries < 3) again(tries + 1)
+            }
+        }
+
+        override fun rest() {
+            searching = false
+            if (!answers) close()
+        }
+
+        override fun avoidLast(ms: Long) = Unit
+
+        override fun silence() = main { if (!renew(this)) worker.execute { node.forget() } }
+
+        /** Called again whenever something changed. */
+        internal fun go(hurry: Boolean = false) {
+            if (!ready) return close()
+            if (!searching || !open) return
+            val seed = seed() ?: return
+            if (answers) {
+                if (door == null) answer(seed, ++round)
+            } else if (hurry) {
+                synchronized(pause) { pause.notifyAll() }
+            } else {
+                call(seed, ++round)
+            }
+        }
+
+        private fun seed() = peers.secret(peer)?.let { Onion.seed(it, Onion.host(peers.myId, peer)) }
+
+        private fun answer(seed: ByteArray, mine: Int) {
+            // Something to hold on to until the real one is there.
+            door = AutoCloseable {}
+            worker.execute {
+                val made = runCatching {
+                    node.host(seed) { s ->
+                        sort(s) { lane, streams ->
+                            if (mine != round || !open) return@sort shut(streams)
+                            if (lane != null) return@sort link.lane(lane, streams)
+                            // Whoever calls has lost the old connection, even if this phone hasn't noticed yet.
+                            link.disconnect()
+                            meet(streams, false)
+                        }
+                    }
+                }.getOrNull()
+                main {
+                    if (mine != round) return@main worker.execute { runCatching { made?.close() } }
+                    door = made
+                    if (made == null) later(waitMs.first) { if (mine == round) go() }
+                }
+            }
+        }
+
+        /** Finds out whether this is a new connection or one more route for the one that's there. */
+        private fun sort(s: Streams, then: (lane: String?, Streams) -> Unit) = thread(name = "filex-far-sort", isDaemon = true) {
+            val tooLong = Pipe.timer.schedule({ shut(s) }, 60, TimeUnit.SECONDS)
+            val lane = runCatching {
+                val inp = DataInputStream(s.input)
+                val start = ByteArray(Link.LANE_MAGIC.size).also(inp::readFully)
+                if (start.contentEquals(Link.LANE_MAGIC)) Protocol.hex(ByteArray(16).also(inp::readFully)) to s
+                else null to Streams(SequenceInputStream(ByteArrayInputStream(start), s.input), s.output, s.close)
+            }
+            tooLong.cancel(false)
+            lane.onSuccess { (id, streams) -> main { then(id, streams) } }.onFailure { shut(s) }
+        }.let { }
+
+        private fun meet(s: Streams, first: Boolean) {
+            searching = false
+            met = true
+            renewed = false
+            link.attach(s, first)
+        }
+
+        private fun call(seed: ByteArray, mine: Int) = thread(name = "filex-far", isDaemon = true) {
+            val address = Onion.address(seed)
+            var wait = waitMs.first
+            // Tor either gets through quickly or hangs, and then a new call beats waiting. Unless it's just slow here.
+            var patience = 12L
+            // Getting through isn't everything. If it keeps going wrong after that, take it slowly.
+            val early = waitMs.first - (System.nanoTime() - calledAt) / 1_000_000
+            if (early > 0) synchronized(pause) { if (mine == round) pause.wait(early) }
+            while (mine == round) {
+                calledAt = System.nanoTime()
+                val s = runCatching { node.dial(address, patience) }.getOrNull()
+                val hung = System.nanoTime() - calledAt > patience * 900_000_000
+                // Hanging twice means that Tor may be holding on to something that's gone. If not, a new start
+                // now and then would only cost battery, so once has to do.
+                if (s == null && patience > 12 && !renewed && hung) main {
+                    if (mine != round) return@main
+                    renewed = true
+                    renew(this)
+                }
+                val soon = hung && patience < 30
+                patience = (patience + 13).coerceAtMost(75)
+                if (s != null) return@thread main {
+                    if (mine == round && open) meet(s, true) else shut(s)
+                }
+                val since = System.nanoTime()
+                synchronized(pause) { if (mine == round) pause.wait(if (soon) wait / 4 else wait) }
+                // Woken up early means that somebody would like it to be quick.
+                wait = if (soon || System.nanoTime() - since < (wait - 50) * 1_000_000) waitMs.first else (wait * 3 / 2).coerceAtMost(waitMs.last)
+            }
+        }.let { }
+    }
+
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "filex-far-door").apply { isDaemon = true } }
+    private val people = LinkedHashMap<String, Person>()
+    private var last = 0
+    private var ready = false
+    private var resting = false
+    private var turn = 0
+    var open = false
+        private set
+
+    val busy get() = people.values.any { it.link.busy }
+    val everyone: Collection<Person> get() = people.values
+    operator fun get(id: Int) = people.values.firstOrNull { it.id == id }
+    fun person(peer: String) = people[peer]
+
+    /** Something else has ended, so what people agreed to can start. */
+    fun go() = people.values.forEach { it.link.session?.go() }
+
+    /** Sets who can be reached from far away. */
+    fun set(who: Collection<String>) {
+        (people.keys - who.toSet()).forEach { people.remove(it)?.stop() }
+        for (peer in who) if (peer !in people) people[peer] = Person(--last, peer).also { it.link.rest(resting) }
+        settle()
+    }
+
+    fun open() {
+        if (open) return hurry()
+        open = true
+        val mine = ++turn
+        // In order with closing, so that quick changes don't end up the wrong way round.
+        worker.execute {
+            node.open { percent ->
+                main {
+                    if (mine != turn) return@main
+                    onProgress(percent)
+                    if (ready || percent < 100) return@main
+                    ready = true
+                    people.values.forEach { it.go() }
+                }
+            }
+        }
+        settle()
+    }
+
+    fun close() {
+        if (!open) return
+        open = false
+        turn++
+        ready = false
+        onProgress(0)
+        settle()
+        // After the doors, which need it to close.
+        worker.execute { runCatching { node.close() } }
+    }
+
+    /** Somebody is waiting for this, so don't wait with the next try. */
+    fun hurry() = people.values.forEach { it.go(hurry = true) }
+
+    /**
+     * This phone is on another network now. Tor doesn't notice that by itself: it can hold on to its old
+     * connections for a quarter of an hour, although nothing gets through them any more.
+     */
+    fun moved() {
+        if (!open) return
+        renewedAt = now()
+        close()
+        open()
+    }
+
+    private var renewedAt = now() - RENEW_MS
+
+    /** [who] can't be reached. The reason may be Tor on this phone, unless someone else gets through. */
+    private fun renew(who: Person): Boolean {
+        val worth = now() - renewedAt >= RENEW_MS && people.values.none { it !== who && it.link.session != null }
+        if (worth) moved()
+        return worth
+    }
+
+    fun rest(on: Boolean) {
+        resting = on
+        people.values.forEach {
+            it.link.rest(on)
+            // Someone is about to use it.
+            if (!on) it.link.check()
+        }
+    }
+
+    private fun settle() = people.values.forEach { if (open) it.start() else it.stop() }
+
+    private fun later(ms: Long, block: () -> Unit) {
+        Pipe.timer.schedule({ main(block) }, ms, TimeUnit.MILLISECONDS)
+    }
+
+    private fun shut(s: Streams) {
+        thread(isDaemon = true) { runCatching { s.close() } }
+    }
+
+    private companion object {
+        const val BUSY_MS = 20_000L
+        const val RENEW_MS = 120_000L
+    }
+}
