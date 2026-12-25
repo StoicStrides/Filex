@@ -126,32 +126,36 @@ jobs:
         shell: bash
         run: python .github/failed-tests.py desktop/build/test-results
 
-      - name: Install it and try it
-        shell: pwsh
-        run: |
-          $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
-          Copy-Item $msi.FullName ${{ matrix.setup }}
-          ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title ${{ matrix.artifact }}
-
-      # Temporary: whoever has the normal version already installs this one over it.
+      # Temporary: what happens to whoever has the version from before, without the fix.
       - name: Fetch the version from before
-        if: always() && matrix.machine == 'AA64'
         uses: actions/download-artifact@v4
         with:
           name: Filex-Windows
           path: before
           run-id: 51775263121
           github-token: ${{ github.token }}
-      - name: Install it over the version from before
-        if: always() && matrix.machine == 'AA64'
+      - name: Without the fix
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
+          Copy-Item $msi.FullName plain.msi
+          Start-Process msiexec -ArgumentList '/i','before\Filex-Setup.msi','/qn' -Wait
+          ./.github/try-windows.ps1 -Msi plain.msi -Machine ${{ matrix.machine }} -Title "Over the one from before, without the fix"
+      - name: Clean up
         shell: pwsh
         run: |
-          $j = & "$env:JAVA_HOME\bin\java" -XshowSettings:properties -version 2>&1 | Select-String 'os.arch|java.vendor =|java.version =' | ForEach-Object { "$_".Trim() }
-          Write-Output "::notice title=Java::$($j -join ', ')"
-          Start-Process msiexec -ArgumentList '/x','${{ matrix.setup }}','/qn' -Wait
-          Write-Output "::notice title=Left after removing::$(@(Get-ChildItem "$env:LOCALAPPDATA\Filex" -Recurse -File -ErrorAction SilentlyContinue).Count) files"
-          $p = Start-Process msiexec -ArgumentList '/i','before\Filex-Setup.msi','/qn' -Wait -PassThru
-          ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title "Over the normal version"
+          foreach ($m in 'plain.msi', 'before\Filex-Setup.msi') { Start-Process msiexec -ArgumentList '/x',$m,'/qn' -Wait }
+          Remove-Item "$env:LOCALAPPDATA\Filex" -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Install it and try it
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem desktop/build/compose/binaries/main/msi/*.msi | Select-Object -First 1
+          Copy-Item $msi.FullName ${{ matrix.setup }}
+          ./.github/fix-upgrade.ps1 -Msi ${{ matrix.setup }}
+          Start-Process msiexec -ArgumentList '/i','before\Filex-Setup.msi','/qn' -Wait
+          ./.github/try-windows.ps1 -Msi ${{ matrix.setup }} -Machine ${{ matrix.machine }} -Title ${{ matrix.artifact }}
 
       - name: Keep the installer
         uses: actions/upload-artifact@v4
