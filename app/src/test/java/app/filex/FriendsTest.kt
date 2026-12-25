@@ -181,7 +181,8 @@ class FriendsTest {
         until("Sam sees that it's gone") { sam.stage == null }
         engine.send()
         until("sent") { s.scene == Scene.SHARED }
-        assertEquals("Liv and Nick have it.", s.words().second)
+        // In the order in which they came.
+        assertTrue(s.words().second, s.words().second in listOf("Liv and Nick have it.", "Nick and Liv have it."))
         listOf(liv, nick).forEach { assertArrayEquals(game, it.saved) }
         assertEquals(null, sam.saved)
         engine.tap(sam.myId)
