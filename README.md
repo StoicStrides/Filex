@@ -28,7 +28,8 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colou
 
 ## With a Windows PC
 
-1. Under **Actions**, download **Filex-Windows** and run the `Filex-Setup.msi` inside it.
+1. Under **Actions**, download **Filex-Windows** and run the `Filex-Setup.msi` inside it. For a PC with
+   an ARM processor, like Snapdragon, take **Filex-Windows-ARM** instead.
 2. On the phone, open **Settings** in Filex and tap **Pair a computer**. Both need the same home network.
 3. Check that both show the same code.
 
