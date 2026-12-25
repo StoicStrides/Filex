@@ -961,7 +961,10 @@ class Link(
                 }
             }.isSuccess
             if (!ok) lanes.forget(id)
-            if (runCatching { bluetooth.write(WHOLE, ByteBuffer.allocate(16).putLong(id).putLong(if (ok) at else -1).array()) }.isFailure) return bluetooth.close()
+            val whole = ByteBuffer.allocate(16).putLong(id).putLong(if (ok) at else -1).array()
+            // In line behind the message that it was cancelled, or the other phone would think that it failed.
+            if (!ok && !wanted()) control.post(WHOLE, whole)
+            else if (runCatching { bluetooth.write(WHOLE, whole) }.isFailure) return bluetooth.close()
             main {
                 if (conn === this) {
                     if (ok && at == from) session?.onSentBytes(id, at)
