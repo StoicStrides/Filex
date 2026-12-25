@@ -43,6 +43,7 @@ import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
 import java.io.DataInputStream
 import java.io.File
@@ -167,7 +168,8 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
                 chooseFolder = { pickFolder(window, desk.state.folder, "Choose a folder to send", "Send this folder")?.let { desk.add(listOf(it)) } },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
-                stopPairing = desk::stopPairing, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, setFar = desk::setFar,
+                stopPairing = desk::stopPairing, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
+                copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
@@ -251,10 +253,52 @@ fun checkFar(): Int {
         val back = ByteArray(there.size).also { DataInputStream(s.input).readFully(it) }
         check(there.contentEquals(back)) { "It came back different" }
         say("500 KB there and back")
+        tor.quit()
+        meetOverTor(::say)
     }.onFailure { said.append(it.stackTraceToString()) }
     tor.quit()
     File(System.getProperty("java.io.tmpdir"), "filex-far.txt").writeText(said.toString())
     return if (result.isSuccess) 0 else if (runs) 3 else 1
+}
+
+/** Two of these windows' engines, each with its own Tor, that have never been near each other. */
+private fun meetOverTor(say: (String) -> Unit) {
+    class Side(n: Int) {
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+        val home = kotlin.io.path.createTempDirectory("filex side ").toFile()
+        val store = Store(home).apply { folder = File(home, "Downloads") }
+        // Ports of their own, so that they can't meet on this network instead.
+        val desk = Desk(store, home, { main.execute(it) }, 47_810 + n, 47_820 + 4 * n, node = Tor(Tor.program()!!, File(home, "tor")))
+        fun <R> on(f: Desk.() -> R): R = main.submit(java.util.concurrent.Callable { desk.f() }).get()
+        val state get() = on { state }
+    }
+    fun until(what: String, seconds: Int, test: () -> Boolean) {
+        val end = System.nanoTime() + seconds * 1_000_000_000L
+        while (!test()) if (System.nanoTime() > end) error("Still waiting: $what") else Thread.sleep(100)
+    }
+    val sides = List(2) { Side(it) }
+    val (a, b) = sides
+    try {
+        sides.forEach { it.on { start(); meet() } }
+        check(b.on { enter(a.state.meet!!.code) }) { "The code isn't one" }
+        until("both numbers", 240) { sides.all { it.state.code != null } }
+        check(a.state.code!!.code == b.state.code!!.code) { "Different numbers" }
+        say("two strangers met")
+        sides.forEach { it.on { answerCode(true) } }
+        until("paired", 60) { sides.all { it.state.meet == null && it.state.people.size == 1 } }
+        until("the usual way", 180) { sides.all { it.state.people.single().link is app.filex.core.LinkState.Ready } }
+        val file = File(a.home, "a.bin").apply { writeBytes(Handshake.random(3_000_000)) }
+        a.on { add(listOf(file)) }
+        until("chosen", 10) { a.state.files.size == 1 }
+        a.on { send() }
+        until("asked", 60) { b.state.guest != null }
+        b.on { answer(true) }
+        until("arrived", 120) { File(b.store.folder, "a.bin").let { it.isFile && it.length() == file.length() } }
+        check(File(b.store.folder, "a.bin").readBytes().contentEquals(file.readBytes())) { "It arrived different" }
+        say("3 MB from one to the other")
+    } finally {
+        sides.forEach { s -> runCatching { s.on { stop() } } }
+    }
 }
 
 private fun checkDrawing() {

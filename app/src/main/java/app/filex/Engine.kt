@@ -126,9 +126,20 @@ class Engine(
         both, node, { handler.post(it) }, SystemClock::elapsedRealtime,
         disk = { peer -> storage.inboxFrom(peer) },
         free = { id -> !link.busy && !crowd.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
-        events = { id, _ -> Away(id) },
+        events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) },
         onProgress = { percent -> _state.update { it.copy(tor = percent) } },
+        remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
     )
+    private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
+        // Pairing like this is only for reaching each other from far away, so that's on at once.
+        setFar(peer, true)
+        _state.update { it.copy(hasPc = pcs.hasPeers) }
+    }, onDone = { name ->
+        haptics.bump()
+        _state.update { it.copy(bumps = it.bumps + 1) }
+        say("Paired with $name")
+        if (pcs.hasPeers) hub.start()
+    })
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private var watching: ConnectivityManager.NetworkCallback? = null
     /** The network in use, and whether it costs nothing. */
@@ -219,7 +230,7 @@ class Engine(
         // Choosing photos hides the app for a moment, so keep the connection for a while. A transfer
         // carries on for as long as it takes, with LinkService keeping the phone awake.
         stopping = scope.launch {
-            do delay(60_000) while (busy)
+            do delay(60_000) while (busy || _state.value.meet?.over == false)
             disperse()
             link.stop()
             stopPairingPc()
@@ -255,7 +266,7 @@ class Engine(
         val there = (if (home) s.computers.map { it.name } else emptyList()) + away.filter { it.link is LinkState.Ready }.map { it.name }
         val hoped = (if (home) listOf("your computer") else emptyList()) + away.map { it.name }
         val before = LinkService.standby.value
-        LinkService.standby.value = if (hoped.isEmpty()) null else {
+        LinkService.standby.value = if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty()) null else {
             LinkService.Standby(if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
         }
         if ((again || before == null) && LinkService.standby.value != null) LinkService.start(app)
@@ -607,6 +618,29 @@ class Engine(
         keepConnected()
     }
 
+    // To pair with someone who can't come here: see [Meeting].
+    fun meet() {
+        if (busy) return
+        stopPairingPc()
+        _state.update { it.tidied() }
+        meeting.start()
+    }
+    fun enter(code: String) = meeting.enter(code)
+    fun stopMeeting() = meeting.stop()
+
+    private fun onMeet(m: Meet?) {
+        val before = _state.value.meet
+        _state.update { it.copy(meet = m) }
+        if ((m?.over == false) != (before?.over == false)) {
+            reach()
+            keepConnected()
+        }
+        if (m?.link is LinkState.Code && before?.link !is LinkState.Code) {
+            haptics.land()
+            if (!visible) LinkService.tell(app, "Someone is there", "Check the number to pair.", asks = true)
+        }
+    }
+
     /** Opens or closes the way to people far away, depending on who is turned on and what network there is. */
     private fun reach() {
         val everyone = both.everyone
@@ -619,13 +653,15 @@ class Engine(
                 (before?.takeIf { it.id == id } ?: Person(peer, "", id, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone")
             }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null })
         }
-        val wanted = on.isNotEmpty() && (around || prefs.farAlways)
+        // Pairing takes next to no data, and the person has just asked for it.
+        val meets = _state.value.meet?.over == false
+        val wanted = meets || on.isNotEmpty() && (around || prefs.farAlways)
         if (wanted) watchNetwork() else {
             watching?.let { runCatching { network.unregisterNetworkCallback(it) } }
             watching = null
             online = null
         }
-        val open = wanted && online?.let { it.second || prefs.farMobile } == true
+        val open = wanted && online?.let { meets || it.second || prefs.farMobile } == true
         if (open) far.open() else far.close()
         _state.update { it.copy(farPaused = wanted && !open) }
     }
@@ -714,6 +750,7 @@ class Engine(
     fun answerCode(same: Boolean) {
         val asking = _state.value.pcs.firstOrNull { it.link is LinkState.Code }
         if (asking == null) _state.value.newFriend?.let { return crowd.answerCode(it.id, same) }
+        if (asking == null && _state.value.link !is LinkState.Code && _state.value.meet != null) return meeting.answer(same)
         (if (asking != null) hub[asking.id] else link)?.answerCode(same)
     }
 

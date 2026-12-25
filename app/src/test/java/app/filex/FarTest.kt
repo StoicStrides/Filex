@@ -448,6 +448,129 @@ class FarTest {
         }
     }
 
+    /** Two that have never been near each other. */
+    private fun strangers(): Pair<FarPhone, FarPhone> {
+        val a = phone('a', "Desktop")
+        val b = phone('b', "Nick")
+        listOf(a, b).forEach { it.on { far.open(); meeting.start() } }
+        return a to b
+    }
+    private fun FarPhone.type(text: String) = on { meeting.enter(text) }
+    private fun FarPhone.say(yes: Boolean) = on { meeting.answer(yes) }
+
+    @Test fun `strangers meet with a code, compare numbers, and can send from then on`() {
+        for (swap in listOf(false, true)) {
+            val (a, b) = strangers().let { (x, y) -> if (swap) y to x else x to y }
+            assertTrue(a.meet!!.code.matches(Regex("([0-9A-Z]{4}-){3}[0-9A-Z]{4}")) && a.meet!!.code != b.meet!!.code)
+            assertFalse("their own", a.type(a.meet!!.code))
+            assertFalse("not whole", b.type(a.meet!!.code.dropLast(1)))
+            assertTrue(b.type("Hi! Here's the code for Filex: ${a.meet!!.code.lowercase()}, type it in"))
+            until("numbers") { a.number != null && b.number != null }
+            assertEquals(a.number, b.number)
+            assertTrue("nothing yet", a.secrets.isEmpty() && b.secrets.isEmpty())
+            a.say(true)
+            until("waiting") { (a.meet?.link as? LinkState.Code)?.waiting == true }
+            Thread.sleep(300)
+            assertTrue("it takes both", a.secrets.isEmpty() && b.secrets.isEmpty())
+            b.say(true)
+            until("paired") { a.met.isNotEmpty() && b.met.isNotEmpty() }
+            assertEquals(listOf(listOf(b.myName), listOf(a.myName)), listOf(a.met, b.met))
+            assertArrayEquals(a.secrets[b.myId], b.secrets[a.myId])
+            assertEquals("who's a computer", if (swap) listOf(b.myId) to emptyList<String>() else emptyList<String>() to listOf(a.myId), a.computers.toList() to b.computers.toList())
+            until("connected as usual") { a.on { far.person(b.myId)?.link?.session?.trust == app.filex.core.Trust.TRUSTED } && a.meet == null && b.meet == null }
+            val photo = file("a.jpg", 300_000)
+            a.send(b, photo)
+            until("asked") { b.ask != null }
+            b.answer(true)
+            until("there") { b.saved.size == 1 }
+            b.got(photo)
+            until("only the usual way is left") { net.hosts.size == 1 }
+            phones.forEach { p -> p.on { far.close() } }
+            phones.clear()
+        }
+    }
+
+    @Test fun `both type in the other's code`() = repeat(4) {
+        val (a, b) = strangers()
+        val codes = a.meet!!.code to b.meet!!.code
+        if (it % 2 == 0) { a.type(codes.second); b.type(codes.first) } else { b.type(codes.first); Thread.sleep(150L * it); a.type(codes.second) }
+        until("the same number") { a.number != null && a.number == b.number }
+        val number = a.number
+        Thread.sleep(1_500)
+        assertEquals("and it stays", listOf(number, number), listOf(a.number, b.number))
+        a.say(true)
+        b.say(true)
+        until("paired") { a.met.isNotEmpty() && b.met.isNotEmpty() }
+        phones.forEach { p -> p.on { far.close() } }
+        phones.clear()
+    }
+
+    @Test fun `different numbers, so nobody is paired, and the code is used up`() {
+        val (a, b) = strangers()
+        val code = a.meet!!.code
+        b.type(code)
+        until("numbers") { a.number != null && b.number != null }
+        b.say(true)
+        a.say(false)
+        until("ended here, and gone there") { a.meet == null && b.meet?.link == LinkState.Searching }
+        Thread.sleep(1_500)
+        assertTrue(a.secrets.isEmpty() && b.secrets.isEmpty() && b.number == null)
+        assertFalse("nobody answers any more", Onion.address(MeetCode.read(code)!!.seed) in net.hosts.keys)
+        b.on { meeting.stop() }
+        until("nor there") { net.hosts.isEmpty() }
+    }
+
+    @Test fun `someone else with the code can't push in while they compare`() {
+        val (a, b) = strangers()
+        val c = phone('c', "Someone")
+        c.on { far.open(); meeting.start() }
+        b.type(a.meet!!.code)
+        until("numbers") { a.number != null && b.number != null }
+        val number = a.number
+        c.type(a.meet!!.code)
+        Thread.sleep(2_500)
+        assertTrue(a.number == number && b.number == number && c.number == null)
+        a.say(true)
+        b.say(true)
+        until("paired") { a.met.isNotEmpty() && b.met.isNotEmpty() }
+        assertEquals(setOf(b.myId), a.secrets.keys.toSet())
+        Thread.sleep(2_000)
+        assertTrue("and the code is used up", c.number == null && c.secrets.isEmpty())
+    }
+
+    @Test fun `a code runs out, but not while they compare`() {
+        val a = phone('a', "Desktop").apply { lastsMs = 1_500 }
+        val b = phone('b', "Nick")
+        listOf(a, b).forEach { it.on { far.open(); meeting.start() } }
+        val code = a.meet!!.code
+        until("over") { a.meet?.over == true }
+        assertFalse(Onion.address(MeetCode.read(code)!!.seed) in net.hosts.keys)
+        assertFalse("nothing goes any more", a.type(b.meet!!.code))
+        a.on { meeting.start() }
+        assertTrue(a.meet!!.code != code)
+        b.type(a.meet!!.code)
+        until("numbers") { a.number != null && b.number != null }
+        Thread.sleep(2_500)
+        assertTrue(a.number != null && a.number == b.number)
+        // The connection drops, and comes back with another number.
+        net.cut()
+        until("nothing to compare", 5) { a.number == null }
+    }
+
+    @Test fun `codes`() {
+        val codes = List(2_000) { MeetCode.make() }
+        assertEquals(2_000, codes.toSet().size)
+        for (c in codes) assertEquals(c, MeetCode.read(c.text))
+        val c = codes[0]
+        assertEquals(c, MeetCode.read(c.text.replace("-", "")))
+        assertEquals(c, MeetCode.read(c.text.replace('-', ' ').replace('0', 'o').replace('1', 'l')))
+        assertEquals(c, MeetCode.read("Pair with this code please ${c.text.replace("-", " \u2013 ")} thanks"))
+        for (bad in listOf("", "ABCD", "hello", c.text.drop(1), "1234-5678")) assertEquals(null, MeetCode.read(bad))
+        // One wrong letter shows nearly always.
+        val slipped = codes.count { x -> MeetCode.read((if (x.text[0] == 'A') 'B' else 'A') + x.text.drop(1)) != null }
+        assertTrue("$slipped", slipped < 120)
+    }
+
     @Test fun `coming back to Filex finds out that the connection is gone`() {
         val (a, b) = two(quietMs = 60_000)
         listOf(a, b).forEach { it.on { far.rest(true) } }

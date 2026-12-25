@@ -112,6 +112,28 @@ class FarAwayTest {
         assertTrue(engine.state.value.people.isEmpty())
     }
 
+    @Test fun `pairing with someone far away goes online for as long as that takes, on any network`() {
+        val node = Pretend()
+        val engine = Engine(app, node)
+        engine.onVisible(true)
+        settle()
+        assertEquals(0, node.opened)
+        engine.meet()
+        wifi(false)
+        val s = engine.state.value
+        assertEquals(Scene.MEET, s.scene)
+        assertTrue("mobile data will do", node.isOpen && s.tor == 45)
+        assertEquals("Pairing far away", LinkService.standby.value?.text)
+        assertFalse(engine.enter("hello"))
+        assertTrue(engine.enter("Here you go: " + MeetCode.make().text))
+        assertEquals("Looking for them", engine.state.value.words().first)
+        engine.stopMeeting()
+        settle()
+        assertFalse(node.isOpen)
+        assertTrue(engine.state.value.meet == null && LinkService.standby.value == null)
+        assertEquals("nothing left to listen for", 0, shadowOf(network).networkCallbacks.size)
+    }
+
     @Test fun `forgetting the phones ends it`() {
         Prefs(app).remember(mum, ByteArray(32))
         val node = Pretend()

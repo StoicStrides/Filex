@@ -66,6 +66,8 @@ data class UiState(
     val pcs: List<Computer> = emptyList(),
     val hasPc: Boolean = false,
     val pairingPc: Boolean = false,
+    /** Pairing with someone far away, by a code. */
+    val meet: Meet? = null,
     /** Everyone that this phone is paired with. */
     val people: List<Person> = emptyList(),
     val guests: Map<Int, Guest> = emptyMap(),
@@ -124,6 +126,7 @@ data class UiState(
                 !progress.sending && progress.doneFiles > 0 -> Scene.GOT
                 else -> Scene.TROUBLE
             }
+            meet != null && peer == null && !armed -> Scene.MEET
             pairingPc -> Scene.PAIR_PC
             armed -> Scene.ARMED
             peer != null -> Scene.PEER_ARMED
@@ -154,7 +157,7 @@ data class UiState(
     private val pcCode get() = pcs.firstNotNullOfOrNull { it.link as? LinkState.Code }
     /** Someone new among several, whose code hasn't been looked at yet. Never in the middle of sending. */
     val newFriend get() = friends.firstOrNull { (it.link as? LinkState.Code)?.waiting == false }?.takeIf { friends.none { f -> f.moving } }
-    val code get() = pcCode ?: (newFriend?.link as? LinkState.Code) ?: (link as? LinkState.Code)
+    val code get() = pcCode ?: (newFriend?.link as? LinkState.Code) ?: (link as? LinkState.Code) ?: (meet?.link as? LinkState.Code)
 
     /** Whether the person is looking at what they've chosen, and hasn't said who it's for. */
     val choosing get() = files.isNotEmpty() && scene.let { it == Scene.CHOSEN || it == Scene.SEARCHING || it == Scene.TROUBLE || it == Scene.PROBLEM }
@@ -235,7 +238,8 @@ data class UiState(
             } else {
                 "Can't connect yet" to (link as LinkState.Problem).text
             }
-            Scene.CODE -> code!!.let {
+            Scene.MEET -> meet!!.words()
+            Scene.CODE -> if (code == meet?.link) meet!!.words() else code!!.let {
                 "${it.code.take(3)} ${it.code.drop(3)}" to
                     if (pcCode != null) {
                         if (it.waiting) "Now click Yes on the computer." else "Does the computer show the same code?"

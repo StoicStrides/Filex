@@ -51,6 +51,11 @@ select text and choose **Send to PC**. What password managers mark as private is
 ## Far away
 
 For any phone or PC that you've paired nearby: in **Settings**, under **Far away**, turn each other on, on both devices.
+
+**Never been in the same place?** Click **Pair far away** in Settings on both. One of you sends the other the code on
+the screen, and the other types it in. Then call each other: if you both see the same number, say yes. A code works
+once, for 10 minutes.
+
 After choosing files, tap their name and swipe up. When they have Filex open too, they're asked, and the files
 go once they accept. Until then the files wait, and a connection that drops goes on from where it stopped.
 
@@ -97,6 +102,8 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
 - `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.
   That way round, Windows Firewall doesn't have to let anything in. Two PCs both call and answer, so one that's let in is enough.
 - `Far` connects to devices far away, and keeps files until they've arrived. `TorNode` tells Tor what to do.
+- `Meeting` pairs two devices that have never met. Both work out a private address from the code, meet there, and agree on
+  keys as usual. The number that they compare shows if anyone else got hold of the code and sits in between.
 - `Hub` looks after the connections to computers. When the phone is out of sight they check on each other
   once a minute, and the phone only answers, so it can sleep in between.
 - `LinkService` keeps a transfer or a connection going when you leave the app.

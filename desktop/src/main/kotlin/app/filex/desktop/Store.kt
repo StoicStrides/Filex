@@ -51,6 +51,10 @@ class Store(private val home: File) : Peers {
     fun isComputer(id: String) = text("computer:$id") == "true"
     fun setComputer(id: String, computer: Boolean) { if (computer != isComputer(id)) save { setProperty("computer:$id", computer.toString()) } }
 
+    /** Whether it was paired from far away, and has never been here since. */
+    fun isRemote(id: String) = text("remote:$id") == "true"
+    fun setRemote(id: String, remote: Boolean) { if (remote != isRemote(id)) save { setProperty("remote:$id", remote.toString()) } }
+
     /** Who may send files from far away, and get them. Nobody, until the person turns someone on. */
     fun isFar(id: String) = text("far:$id") == "true"
     fun setFar(id: String, on: Boolean) = save { setProperty("far:$id", on.toString()) }
@@ -93,7 +97,7 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:")
     }
 }
 

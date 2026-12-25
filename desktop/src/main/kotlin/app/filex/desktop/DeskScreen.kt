@@ -85,6 +85,7 @@ import app.filex.Hero
 import app.filex.Light
 import app.filex.LocalTone
 import app.filex.Look
+import app.filex.MeetPanel
 import app.filex.LookSettings
 import app.filex.Mode
 import app.filex.Duo
@@ -114,6 +115,11 @@ class DeskActions(
     val pairNew: () -> Unit = {},
     val pairPc: () -> Unit = {},
     val stopPairing: () -> Unit = {},
+    /** Pairs with someone far away. */
+    val meet: () -> Unit = {},
+    val enter: (String) -> Boolean = { true },
+    val stopMeeting: () -> Unit = {},
+    val copy: (String) -> Unit = {},
     /** Picks who the files are for, or nobody yet. */
     val aim: (Int?) -> Unit = {},
     val answer: (Boolean) -> Unit = {},
@@ -204,7 +210,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                     y.animateTo(high * 0.29f, bouncy)
                 }
                 Scene.SENDING -> if (y.value < off) y.animateTo(off, tween(280))
-                Scene.SENT, Scene.CODE, Scene.PROBLEM, Scene.PAIR_PC -> scale.animateTo(0f, tween(150))
+                Scene.SENT, Scene.CODE, Scene.PROBLEM, Scene.PAIR_PC, Scene.MEET -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
                 } else {
@@ -274,14 +280,14 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         val higher by animateFloatAsState(minOf(0f, 60f + room / 2 - tall.value * 0.37f).takeIf { small < fit - 0.01f || 60f + room - tall.value * 0.37f < 165f * fit } ?: 0f, spring(0.8f, 260f))
         when {
             scene == Scene.SENT -> Tick(colors, art)
-            s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PEER_ARMED, Scene.PAIR_PC) ->
+            s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
                 if (small > 0.25f) Hero(
-                    scene != Scene.SEARCHING && scene != Scene.PAIR_PC, if (scene == Scene.PAIR_PC) Duo.COMPUTERS else Duo.COMPUTER, colors,
+                    scene != Scene.SEARCHING && scene != Scene.PAIR_PC && scene != Scene.MEET, if (scene == Scene.PAIR_PC || scene == Scene.MEET) Duo.COMPUTERS else Duo.COMPUTER, colors,
                     art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density },
                 )
         }
         if (names.isNotEmpty()) Targets(names, colors, Still) { act.aim(it) }
-        if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE) key(s.theirs) {
+        if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
             Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
         }
     }
@@ -338,8 +344,8 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
         when (scene) {
             Scene.CODE -> {
-                val waiting = (s.link as LinkState.Code).waiting
-                if (!waiting) Big("Yes, same code", Still) { act.answerCode(true) }
+                val waiting = s.code?.waiting == true
+                if (!waiting) Big("Yes, it's the same", Still) { act.answerCode(true) }
                 Big(if (waiting) "Cancel" else "No", Still, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
@@ -355,6 +361,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big("Accept", Still) { act.answer(true) }
                 Big("No thanks", Still, main = false) { act.answer(false) }
             }
+            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, Still, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Not now", Still, main = false, onClick = act.stopPairing)
             Scene.PEER_ARMED, Scene.PROBLEM -> Spacer(Modifier.height(48.dp))
             Scene.SENDING, Scene.GETTING -> Big("Cancel", Still, main = false, onClick = act.cancel)
@@ -442,9 +449,9 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 "Text only, and only to what's connected on this network. Another PC needs this on too. Filex skips what password managers mark as private, but not all of them do that.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
-            if (s.farPossible && s.people.isNotEmpty()) {
+            if (s.farPossible) {
                 Heading("Far away")
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+                if (s.people.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
                     for (p in s.people) Row(
                         Modifier.fillMaxWidth().toggleable(p.on, role = Role.Switch) { act.setFar(p.peer, it) }.padding(horizontal = 18.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -463,6 +470,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                     }
                 }
                 Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+                Big("Pair far away", Still, main = false) { act.meet(); close() }
             }
             s.startsWithWindows?.let {
                 Heading("When Windows starts")

@@ -94,8 +94,8 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
             }
         }
         Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+        Heading("Far away")
         if (s.people.isNotEmpty()) {
-            Heading("Far away")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
                 for (p in s.people) Row(
                     Modifier.fillMaxWidth().toggleable(p.on, role = Role.Switch) { act.feel.press(); act.setFar(p.peer, it) }.padding(horizontal = 18.dp, vertical = 8.dp),
@@ -120,6 +120,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
                 Choice(listOf("While Filex is open" to false, "Always" to true), s.farAlways, act.feel, act.setFarAlways)
             }
         }
+        Big("Pair far away", act.feel, main = false) { act.meet(); close() }
         Heading("How hard to bump")
         Choice(
             listOf("Gentle" to BumpDetector.GENTLE, "Normal" to BumpDetector.NORMAL, "Firm" to BumpDetector.FIRM),

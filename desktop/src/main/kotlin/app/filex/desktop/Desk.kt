@@ -12,6 +12,8 @@ import app.filex.Far
 import app.filex.FarEvents
 import app.filex.Guest
 import app.filex.Look
+import app.filex.Meet
+import app.filex.Meeting
 import app.filex.Node
 import app.filex.Parcel
 import app.filex.Person
@@ -33,6 +35,7 @@ import app.filex.core.bundles
 import app.filex.files
 import app.filex.size
 import app.filex.time
+import app.filex.words
 import org.jetbrains.skia.Image
 import java.io.File
 import java.net.InetAddress
@@ -53,6 +56,8 @@ data class DeskState(
     /** Waiting for another computer in particular. */
     val pairingPc: Boolean = false,
     val hasPc: Boolean = false,
+    /** Pairing with someone far away, by a code. */
+    val meet: Meet? = null,
     /** Everyone this computer is paired with, as far as long distance goes. */
     val people: List<Person> = emptyList(),
     val guests: Map<Int, Guest> = emptyMap(),
@@ -80,6 +85,9 @@ data class DeskState(
     val startsWithWindows: Boolean? = null,
     val notice: String? = null,
 ) {
+    /** The number to compare, with someone nearby or far away. */
+    val code get() = link as? LinkState.Code ?: meet?.link as? LinkState.Code
+
     val connected get() = devices.filter { it.link is LinkState.Ready }
 
     /** Those who can be sent something from far away. */
@@ -114,7 +122,7 @@ data class DeskState(
 
     val scene: Scene
         get() = when {
-            link is LinkState.Code -> Scene.CODE
+            code != null -> Scene.CODE
             progress != null -> when {
                 !progress.finished -> if (progress.sending) Scene.SENDING else Scene.GETTING
                 progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0 -> Scene.SENT
@@ -122,6 +130,7 @@ data class DeskState(
                 else -> Scene.TROUBLE
             }
             guest != null -> Scene.ASKED
+            meet != null && peer == null -> Scene.MEET
             pairingPc && files.isEmpty() && peer == null -> Scene.PAIR_PC
             link is LinkState.Outdated -> Scene.PROBLEM
             files.isNotEmpty() -> if (aim != null) Scene.ARMED else Scene.CHOSEN
@@ -159,7 +168,8 @@ data class DeskState(
         val p = progress
         val same = "Both need to be on the same home network."
         return when (scene) {
-            Scene.CODE -> (link as LinkState.Code).let {
+            Scene.MEET -> meet!!.words()
+            Scene.CODE -> if (link !is LinkState.Code) meet!!.words() else link.let {
                 "${it.code.take(3)} ${it.code.drop(3)}" to if (it.waiting) "Now say Yes on the other one too." else "Does the other screen show the same code?"
             }
             Scene.PROBLEM -> "Update the other one" to "It has a different version of Filex. Install the same one on both."
@@ -252,10 +262,23 @@ class Desk(
         Far(
             store, it, main, now, disk = { peer -> disk("far/$peer") },
             free = { id -> !hub.busy && theFar().everyone.none { p -> p.id != id && p.link.busy } },
-            events = { id, _ -> Away(id) }, onProgress = { percent -> state = state.copy(tor = percent) },
+            events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) }, onProgress = { percent -> state = state.copy(tor = percent) },
+            computer = true, remember = { peer, secret, computer ->
+                store.remember(peer, secret)
+                store.setComputer(peer, computer)
+            },
         )
     }
     private fun theFar() = far!!
+    private val meeting: Meeting = Meeting(::theFar, main, store::name, ::onMeet, onPaired = { peer ->
+        // Pairing like this is only for reaching each other from far away, so that's on at once.
+        store.setRemote(peer, true)
+        setFar(peer, true)
+    }, onDone = { name ->
+        state = state.copy(flashes = state.flashes + 1)
+        say("Paired with $name")
+        onTell("Paired with $name", "You can send each other files now.")
+    })
     private val busy get() = hub.busy || far?.busy == true
     private val work = Executors.newSingleThreadExecutor { Thread(it, "filex-pictures").apply { isDaemon = true } }
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "filex-tidy").apply { isDaemon = true } }
@@ -269,7 +292,7 @@ class Desk(
 
     fun start() {
         caller.known = store.addresses
-        caller.opens = store.everyone.any(store::isComputer)
+        caller.opens = opens
         hub.start()
         if (!store.hasPeers) hub.pair(true)
         state = state.copy(link = LinkState.Searching, pairing = hub.pairing, hasPc = caller.opens)
@@ -283,6 +306,7 @@ class Desk(
     fun stop() {
         running = false
         hub.stop()
+        if (far != null) meeting.stop()
         far?.close()
         node?.quit()
     }
@@ -433,7 +457,8 @@ class Desk(
     }
 
     fun answerCode(same: Boolean) {
-        state.devices.firstOrNull { it.link is LinkState.Code }?.let { hub[it.id]?.answerCode(same) }
+        val asking = state.devices.firstOrNull { it.link is LinkState.Code }
+        if (asking != null) hub[asking.id]?.answerCode(same) else if (state.meet != null) meeting.answer(same)
     }
 
     /** Lets one new phone in, or one new computer. Whoever is connected stays connected. */
@@ -445,11 +470,15 @@ class Desk(
 
     fun stopPairing() {
         hub.pair(!store.hasPeers)
-        caller.opens = store.everyone.any(store::isComputer)
+        caller.opens = opens
         state = state.copy(pairing = hub.pairing, pairingPc = false)
     }
 
+    /** Whether others may be let in. Windows asks the person about that, so it isn't done for computers that are only ever far away. */
+    private val opens get() = store.everyone.any { store.isComputer(it) && !store.isRemote(it) }
+
     fun forgetAll() {
+        if (far != null) meeting.stop()
         store.forgetAll()
         reach()
         hub.stop()
@@ -505,6 +534,26 @@ class Desk(
         reach()
     }
 
+    // To pair with someone who can't come here: see [Meeting].
+    fun meet() {
+        if (far == null || busy) return
+        if (state.pairingPc) stopPairing()
+        state = state.tidied()
+        meeting.start()
+    }
+    fun enter(code: String) = meeting.enter(code)
+    fun stopMeeting() = meeting.stop()
+
+    private fun onMeet(m: Meet?) {
+        val before = state.meet
+        state = state.copy(meet = m)
+        if ((m?.over == false) != (before?.over == false)) reach()
+        if (m?.link is LinkState.Code && before?.link !is LinkState.Code) {
+            onWanted()
+            onTell("Someone is there", "Check the number to pair.")
+        }
+    }
+
     /** Opens or closes the way to people far away, depending on who is turned on. */
     private fun reach() {
         val far = far ?: return
@@ -517,7 +566,7 @@ class Desk(
             }.sortedBy { it.name },
             guests = state.guests.filterKeys { far[it] != null },
         )
-        if (state.people.any { it.on }) far.open() else far.close()
+        if (state.people.any { it.on } || state.meet?.over == false) far.open() else far.close()
     }
 
     private fun sendFar(id: Int) {
@@ -636,7 +685,8 @@ class Desk(
                 return
             }
             if (peer != null && hub.isComputer(id)) store.setComputer(peer, true)
-            caller.opens = store.everyone.any(store::isComputer) || this@Desk.state.pairingPc
+            if (peer != null) store.setRemote(peer, false)
+            caller.opens = opens || this@Desk.state.pairingPc
             this@Desk.state = this@Desk.state.copy(hasPc = caller.opens)
             hub.at(id)?.let { a -> store.addresses = (listOf(a) + store.addresses).distinct().take(4).also { caller.known = it } }
             reach()

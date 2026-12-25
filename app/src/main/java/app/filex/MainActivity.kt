@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -91,6 +93,10 @@ class MainActivity : ComponentActivity() {
                     shareAgain = vm::shareAgain,
                     pairPc = vm::pairPc,
                     stopPairingPc = vm::stopPairingPc,
+                    meet = vm::meet,
+                    enter = vm::enter,
+                    stopMeeting = vm::stopMeeting,
+                    copy = { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Filex", it)) },
                     forgetPcs = vm::forgetPcs,
                     disarm = vm::disarm,
                     drag = vm::drag,

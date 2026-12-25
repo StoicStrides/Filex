@@ -82,10 +82,19 @@ class Far(
     private val againMs: Long = 12_000,
     /** How far the way out is, from 0 to 100. */
     private val onProgress: (Int) -> Unit = {},
+    /** Whether this is a computer, which someone new has to know. */
+    private val computer: Boolean = false,
+    /** Keeps the secret of someone new. */
+    private val remember: (peer: String, secret: ByteArray, computer: Boolean) -> Unit = { peer, secret, _ -> peers.remember(peer, secret) },
 ) {
-    /** One person, with a number below zero. Computers have the ones above. */
-    inner class Person(val id: Int, val peer: String) : Radio {
-        private val answers = Onion.host(peers.myId, peer) == peers.myId
+    /**
+     * One person, with a number below zero. Computers have the ones above. With a [code], it's someone who
+     * isn't known yet, and [peer] means nothing.
+     */
+    inner class Person(val id: Int, val peer: String, val code: MeetCode? = null) : Radio {
+        private val answers = if (code != null) id == MINE else Onion.host(peers.myId, peer) == peers.myId
+        /** What someone new said that they have. */
+        private var theirComputer = false
         private val out = events(id, peer)
         private val parcels = ArrayList<Parcel>()
         private var moving = false
@@ -127,9 +136,12 @@ class Far(
         }
 
         val link: Link = Link(
-            peers, disk(peer), this, NoWifi, main, now, watch, quietMs,
-            direct = true, pairsByItself = false, free = { free(id) }, far = true,
-            dial = if (answers) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
+            if (code == null) peers else object : Peers by peers {
+                override fun remember(id: String, secret: ByteArray) = remember(id, secret, theirComputer)
+            },
+            disk(peer), this, NoWifi, main, now, watch, quietMs,
+            direct = true, pairsByItself = false, free = { code == null && free(id) }, far = true,
+            dial = if (answers || code != null) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
         )
         private var door: AutoCloseable? = null
         private var searching = false
@@ -233,7 +245,7 @@ class Far(
             }
         }
 
-        private fun seed() = peers.secret(peer)?.let { Onion.seed(it, Onion.host(peers.myId, peer)) }
+        private fun seed() = if (code != null) code.seed else peers.secret(peer)?.let { Onion.seed(it, Onion.host(peers.myId, peer)) }
 
         private fun answer(seed: ByteArray, mine: Int) {
             // Something to hold on to until the real one is there.
@@ -241,8 +253,14 @@ class Far(
             worker.execute {
                 val made = runCatching {
                     node.host(seed) { s ->
-                        sort(s) { lane, streams ->
+                        sort(s) { lane, streams, pc ->
                             if (mine != round || !open) return@sort shut(streams)
+                            if (code != null) {
+                                // Nobody gets to take the place of whoever the person is just looking at. And if both typed in
+                                // the other's code, only one of the two ways counts.
+                                if (lane != null || link.taken || codeOf(THEIRS)?.let { it < code } == true) shut(streams) else meet(streams, false, pc)
+                                return@sort
+                            }
                             if (lane != null) return@sort link.lane(lane, streams)
                             // Whoever calls has lost the old connection, even if this phone hasn't noticed yet.
                             link.disconnect()
@@ -259,23 +277,43 @@ class Far(
         }
 
         /** Finds out whether this is a new connection or one more route for the one that's there. */
-        private fun sort(s: Streams, then: (lane: String?, Streams) -> Unit) = thread(name = "filex-far-sort", isDaemon = true) {
+        private fun sort(s: Streams, then: (lane: String?, Streams, computer: Boolean) -> Unit) = thread(name = "filex-far-sort", isDaemon = true) {
             val tooLong = Pipe.timer.schedule({ shut(s) }, 60, TimeUnit.SECONDS)
+            var pc = false
             val lane = runCatching {
+                if (code != null) pc = greet(s)
                 val inp = DataInputStream(s.input)
                 val start = ByteArray(Link.LANE_MAGIC.size).also(inp::readFully)
                 if (start.contentEquals(Link.LANE_MAGIC)) Protocol.hex(ByteArray(16).also(inp::readFully)) to s
                 else null to Streams(SequenceInputStream(ByteArrayInputStream(start), s.input), s.output, s.close)
             }
             tooLong.cancel(false)
-            lane.onSuccess { (id, streams) -> main { then(id, streams) } }.onFailure { shut(s) }
+            lane.onSuccess { (id, streams) -> main { then(id, streams, pc) } }.onFailure { shut(s) }
         }.let { }
 
-        private fun meet(s: Streams, first: Boolean) {
+        /** Two that have never met tell each other whether they're computers. */
+        private fun greet(s: Streams): Boolean {
+            val tooLong = Pipe.timer.schedule({ shut(s) }, 45, TimeUnit.SECONDS)
+            try {
+                s.output.write(HELLO + (if (computer) 1 else 0).toByte())
+                s.output.flush()
+                val theirs = ByteArray(HELLO.size + 1).also { DataInputStream(s.input).readFully(it) }
+                if (!theirs.copyOf(HELLO.size).contentEquals(HELLO)) throw IOException("not Filex")
+                return theirs.last().toInt() == 1
+            } catch (e: Exception) {
+                shut(s)
+                throw e
+            } finally {
+                tooLong.cancel(false)
+            }
+        }
+
+        private fun meet(s: Streams, first: Boolean, pc: Boolean = false) {
+            theirComputer = pc
             searching = false
             met = true
             renewed = false
-            link.attach(s, first)
+            link.attach(s, first, stranger = code != null)
         }
 
         private fun call(seed: ByteArray, mine: Int) = thread(name = "filex-far", isDaemon = true) {
@@ -288,7 +326,8 @@ class Far(
             if (early > 0) synchronized(pause) { if (mine == round) pause.wait(early) }
             while (mine == round) {
                 calledAt = System.nanoTime()
-                val s = runCatching { node.dial(address, patience) }.getOrNull()
+                var pc = false
+                val s = runCatching { node.dial(address, patience).also { if (code != null) pc = greet(it) } }.getOrNull()
                 val hung = System.nanoTime() - calledAt > patience * 900_000_000
                 // Hanging twice means that Tor may be holding on to something that's gone. If not, a new start
                 // now and then would only cost battery, so once has to do.
@@ -300,18 +339,21 @@ class Far(
                 val soon = hung && patience < 30
                 patience = (patience + 13).coerceAtMost(75)
                 if (s != null) return@thread main {
-                    if (mine == round && open) meet(s, true) else shut(s)
+                    if (mine == round && open) meet(s, true, pc) else shut(s)
                 }
                 val since = System.nanoTime()
                 synchronized(pause) { if (mine == round) pause.wait(if (soon) wait / 4 else wait) }
                 // Woken up early means that somebody would like it to be quick.
-                wait = if (soon || System.nanoTime() - since < (wait - 50) * 1_000_000) waitMs.first else (wait * 3 / 2).coerceAtMost(waitMs.last)
+                wait = if (soon || System.nanoTime() - since < (wait - 50) * 1_000_000) waitMs.first else (wait * 3 / 2).coerceAtMost(if (code == null) waitMs.last else waitMs.first * 2)
             }
         }.let { }
     }
 
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "filex-far-door").apply { isDaemon = true } }
     private val people = LinkedHashMap<String, Person>()
+    /** Up to two ways to someone new: one with the code from here, and one with theirs. */
+    private var meetings = emptyList<Person>()
+    private val all get() = people.values + meetings
     private var last = 0
     private var ready = false
     private var resting = false
@@ -334,6 +376,28 @@ class Far(
         settle()
     }
 
+    /**
+     * Looks for someone new, who has the code [mine] or showed the code [theirs]. Without either, nobody
+     * new gets in.
+     */
+    fun meet(mine: MeetCode?, theirs: MeetCode?) {
+        val wanted = listOfNotNull(mine?.let { MINE to it }, theirs?.let { THEIRS to it })
+        val (stay, go) = meetings.partition { p -> wanted.any { it.first == p.id && it.second == p.code } }
+        meetings = stay + wanted.filter { (id, _) -> stay.none { it.id == id } }.map { (id, code) -> Person(id, "new", code) }
+        go.forEach { it.stop() }
+        settle()
+    }
+
+    fun meeting(id: Int) = meetings.firstOrNull { it.id == id }
+    private fun codeOf(id: Int) = meeting(id)?.code
+
+    /** This is the way that led to someone, so the other one isn't needed. */
+    fun keep(id: Int) {
+        val (stay, go) = meetings.partition { it.id == id }
+        meetings = stay
+        go.forEach { it.stop() }
+    }
+
     fun open() {
         if (open) return hurry()
         open = true
@@ -346,7 +410,7 @@ class Far(
                     onProgress(percent)
                     if (ready || percent < 100) return@main
                     ready = true
-                    people.values.forEach { it.go() }
+                    all.forEach { it.go() }
                 }
             }
         }
@@ -382,7 +446,7 @@ class Far(
 
     /** [who] can't be reached. The reason may be Tor on this phone, unless someone else gets through. */
     private fun renew(who: Person): Boolean {
-        val worth = now() - renewedAt >= RENEW_MS && people.values.none { it !== who && it.link.session != null }
+        val worth = now() - renewedAt >= RENEW_MS && all.none { it !== who && it.link.session != null }
         if (worth) moved()
         return worth
     }
@@ -396,7 +460,7 @@ class Far(
         }
     }
 
-    private fun settle() = people.values.forEach { if (open) it.start() else it.stop() }
+    private fun settle() = all.forEach { if (open) it.start() else it.stop() }
 
     private fun later(ms: Long, block: () -> Unit) {
         Pipe.timer.schedule({ main(block) }, ms, TimeUnit.MILLISECONDS)
@@ -406,8 +470,13 @@ class Far(
         thread(isDaemon = true) { runCatching { s.close() } }
     }
 
-    private companion object {
-        const val BUSY_MS = 20_000L
-        const val RENEW_MS = 120_000L
+    companion object {
+        /** The numbers of [meetings]. */
+        const val MINE = Int.MIN_VALUE
+        const val THEIRS = Int.MIN_VALUE + 1
+        /** With the version of how two new ones greet each other. */
+        private val HELLO = "FILEXM1".toByteArray()
+        private const val BUSY_MS = 20_000L
+        private const val RENEW_MS = 120_000L
     }
 }

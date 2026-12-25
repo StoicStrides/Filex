@@ -134,6 +134,8 @@ class Link(
     var pairing = false
         private set
     val session get() = conn?.session
+    /** Whether anyone is there, even if it isn't clear yet who. */
+    val taken get() = conn != null
 
     /** Who is connected, once they've said so. */
     val peerId get() = conn?.peerId

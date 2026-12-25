@@ -238,7 +238,7 @@ class ScreenTest {
     @Test fun `the code buttons answer`() {
         val answers = ArrayList<Boolean>()
         rule.setContent { FilexScreen(states.getValue("03-code"), Actions(answerCode = { answers += it })) }
-        rule.onNodeWithText("Yes, same code").performClick()
+        rule.onNodeWithText("Yes, it's the same").performClick()
         rule.onNodeWithText("No").performClick()
         assertEquals(listOf(true, false), answers)
     }

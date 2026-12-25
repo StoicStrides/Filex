@@ -130,6 +130,29 @@ class TorTest {
         if (phones.isNotEmpty()) Thread.sleep(1_500)
     }
 
+    @Test fun `strangers meet with a code`() {
+        val (a, b) = listOf('a' to "Desktop", 'b' to "Nick").mapIndexed { i, (c, name) ->
+            FarPhone(c.toString().repeat(16), name, tmp.newFolder(), nodes[i], quietMs = 20_000, waitMs = 4_000L..60_000L)
+        }.also { phones += it }
+        for (both in listOf(false, true)) {
+            listOf(a, b).forEach { p ->
+                p.secrets.clear()
+                p.met.clear()
+                p.on { far.set(emptyList()); far.open(); meeting.start() }
+            }
+            timed("meeting, with ${if (both) "both codes" else "one code"} typed in") {
+                b.on { meeting.enter(a.meet!!.code) }
+                if (both) a.on { meeting.enter(b.meet!!.code) }
+                until("numbers", 120) { a.number != null && a.number == b.number }
+            }
+            listOf(a, b).forEach { it.on { meeting.answer(true) } }
+            until("paired", 30) { a.met.isNotEmpty() && b.met.isNotEmpty() }
+            timed("and then the usual way") { until("connected", 120) { a.ready && b.ready } }
+            Thread.sleep(1_500)
+        }
+        a.give(b, OutFile(Random.nextBytes(1_000_000), "a.jpg", "image/jpeg", 1_000_000))
+    }
+
     private fun timed(what: String, block: () -> Unit) {
         val t = System.nanoTime()
         block()

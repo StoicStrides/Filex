@@ -522,6 +522,40 @@ class PhoneAndPcTest {
         assertTrue(a.state.targets.isEmpty())
     }
 
+    @Test fun `two PCs that have never been near each other pair with a code`() {
+        val net = Internet()
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        listOf(a, b).forEach { it.on { start() } }
+        a.on { meet() }
+        b.on { meet() }
+        assertEquals(listOf(Scene.MEET, Scene.MEET), listOf(a.state.scene, b.state.scene))
+        assertFalse(a.on { enter("no code") })
+        assertTrue(b.on { enter(a.state.meet!!.code) })
+        assertEquals("Looking for them", b.state.words().first)
+        until("numbers", 30) { a.state.scene == Scene.CODE && b.state.scene == Scene.CODE }
+        assertEquals(a.state.code!!.code, b.state.code!!.code)
+        assertTrue(a.told.contains("Someone is there"))
+        a.on { answerCode(true) }
+        b.on { answerCode(true) }
+        until("paired") { listOf(a, b).all { it.state.meet == null && it.state.people.size == 1 } }
+        assertTrue("paired as computers, and turned on", listOf(a, b).all { p -> p.state.people.single().let { it.computer && it.on } && p.told.any { it.startsWith("Paired with ") } })
+        assertTrue("Windows has nothing to ask about", listOf(a, b).none { it.state.hasPc })
+        until("connected as usual", 30) { listOf(a, b).all { it.state.people.single().link is LinkState.Ready } }
+        val sent = a.choose("song.flac", 2_000_000)
+        a.on { send() }
+        until("asked") { b.state.scene == Scene.ASKED }
+        b.on { answer(true) }
+        until("arrived") { b.state.scene == Scene.GOT }
+        assertArrayEquals(sent, b.got("song.flac"))
+        // Saying no, or giving up, leaves nothing behind, and those who are connected stay so.
+        a.on { finish(); meet() }
+        assertEquals(Scene.MEET, a.state.scene)
+        a.on { stopMeeting() }
+        assertTrue(a.state.meet == null && a.state.scene != Scene.MEET)
+        Thread.sleep(500)
+        assertTrue(a.state.people.single().link is LinkState.Ready)
+    }
+
     @Test fun `someone who's on this network isn't far away as well`() {
         val net = Internet()
         val (a, b) = twoPcs { net.Way() }.pair()

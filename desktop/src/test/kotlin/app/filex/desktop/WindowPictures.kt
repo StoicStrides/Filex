@@ -56,6 +56,10 @@ class WindowPictures {
         "c-who for" to DeskState(link = ready, devices = listOf(phone, laptop), people = listOf(nick, mum), files = picked, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100),
         "d-chosen nick" to DeskState(link = ready, devices = listOf(phone, laptop), people = listOf(nick, mum), files = picked, to = -1, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100),
         "e-asked" to DeskState(link = ready, devices = listOf(phone), people = listOf(nick), guests = mapOf(-1 to app.filex.Guest(app.filex.core.Ask(3, 12_000_000), stage)), farPossible = true, tor = 100),
+        "g-meet" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN"), farPossible = true, tor = 45),
+        "h-meet looking" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", calling = true), farPossible = true, tor = 100),
+        "i-meet number" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", link = LinkState.Code("482913", false)), farPossible = true, tor = 100),
+        "j-meet over" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", over = true), farPossible = true, tor = 100),
         "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
     )
 
@@ -69,7 +73,7 @@ class WindowPictures {
         val out = File("build/screens").apply { mkdirs() }
         assertEquals(Scene.PEER_ARMED, states.getValue("5-peer").scene)
         for ((name, s) in states + more) for (mode in listOf(Mode.DARK, Mode.LIGHT)) {
-            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348ce") continue
+            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348ceg") continue
             val scene = ImageComposeScene(480, 840, Density(1f)) {
                 DeskScreen(s.copy(look = Look(mode = mode)), DeskActions()) { if (name == "5-peer") -150f else 1000f }
             }
