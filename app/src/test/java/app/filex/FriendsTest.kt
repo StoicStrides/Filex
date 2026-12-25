@@ -144,7 +144,7 @@ class FriendsTest {
     private fun until(what: String, f: () -> Boolean) {
         val end = System.nanoTime() + 30_000_000_000
         while (!f()) {
-            if (System.nanoTime() > end) throw AssertionError("never happened: $what. ${s.scene} ${s.friends} ${pals.map { "${it.myName} ${it.state}" }}")
+            if (System.nanoTime() > end) throw AssertionError("never happened: $what. ${s.scene} ${s.notice} ${s.friends} ${pals.map { "${it.myName} ${it.state}" }}")
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
             Thread.sleep(5)
         }
@@ -159,9 +159,10 @@ class FriendsTest {
             readPermission = android.Manifest.permission.MANAGE_DOCUMENTS
             writePermission = android.Manifest.permission.MANAGE_DOCUMENTS
         })
-        File(FakeStorage.home, "game.apk").writeBytes(game)
+        File(FakeStorage.home, "Game").mkdir()
+        File(FakeStorage.home, "Game/game.apk").writeBytes(game)
         engine.onVisible(true)
-        engine.add(listOf(DocumentsContract.buildDocumentUri(FakeStorage.AUTHORITY, "primary:game.apk")))
+        engine.addFolder(DocumentsContract.buildTreeDocumentUri(FakeStorage.AUTHORITY, "primary:Game"))
         until("chosen") { s.files.size == 1 && !s.adding }
     }
 
