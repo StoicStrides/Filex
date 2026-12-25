@@ -270,7 +270,8 @@ class Far(
                             meet(streams, false)
                         }
                     }
-                }.getOrNull()
+                }.onFailure { app.filex.core.trace("host: $it") }.getOrNull()
+                app.filex.core.trace("host ready ${made != null}")
                 main {
                     if (mine != round) return@main worker.execute { runCatching { made?.close() } }
                     door = made
@@ -301,6 +302,8 @@ class Far(
         private fun greet(s: Streams): Boolean {
             val tooLong = Pipe.timer.schedule({ shut(s) }, 45, TimeUnit.SECONDS)
             try {
+                val here = if (answers) "host" else "caller"
+                app.filex.core.trace("$here greets")
                 fun say() {
                     s.output.write(HELLO + (if (computer) 1 else 0).toByte())
                     s.output.flush()
@@ -309,6 +312,7 @@ class Far(
                 val theirs = ByteArray(HELLO.size + 1).also { DataInputStream(s.input).readFully(it) }
                 if (!theirs.copyOf(HELLO.size).contentEquals(HELLO)) throw IOException("not Filex")
                 if (answers) say()
+                app.filex.core.trace("$here greeted")
                 return theirs.last().toInt() == 1
             } catch (e: Exception) {
                 shut(s)
@@ -420,6 +424,7 @@ class Far(
                 main {
                     if (mine != turn) return@main
                     onProgress(percent)
+                    app.filex.core.trace("tor $percent")
                     if (ready || percent < 100) return@main
                     ready = true
                     all.forEach { it.go() }

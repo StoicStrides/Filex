@@ -26,7 +26,7 @@ abstract class TorNode : Node {
     protected abstract fun door(onStreams: (Streams) -> Unit): Pair<String, AutoCloseable>
 
     @Volatile private var turn = 0
-    private val forgetting = Forgetting { runCatching { control().signal("NEWNYM") } }
+    private val forgetting = Forgetting { app.filex.core.trace("NEWNYM"); runCatching { control().signal("NEWNYM") } }
 
     override fun open(onProgress: (Int) -> Unit) {
         val mine = ++turn

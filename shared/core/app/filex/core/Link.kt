@@ -238,7 +238,6 @@ class Link(
         if (!running || conn != null) return closeQuietly(streams)
         thread(name = "filex-handshake", isDaemon = true) {
             val tooLong = Pipe.timer.schedule({ closeQuietly(streams) }, if (far) 60 else 15, TimeUnit.SECONDS)
-            trace("handshake starts, first=$first")
             val keys = runCatching { Handshake.run(streams.input, streams.output, first) }.onFailure { trace("handshake first=$first: $it") }.getOrNull()
             trace("handshake done first=$first ok=${keys != null} running=$running taken=${conn != null}")
             tooLong.cancel(false)
@@ -678,7 +677,7 @@ class Link(
         }
 
         private fun onIntro(id: String) {
-            trace("intro first=$first $id")
+            trace("intro first=$first")
             if (session != null) return
             if (!id.matches(Regex("[0-9a-f]{16}")) || id == peers.myId) return drop(this, avoidMs = 60_000)
             val secret = peers.secret(id)

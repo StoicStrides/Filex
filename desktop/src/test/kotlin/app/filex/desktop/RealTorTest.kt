@@ -77,21 +77,22 @@ class RealTorTest {
 
     private fun meetings() {
         trace = { note("    $it") }
-        val sides = List(2) { Side(it) }
-        val (a, b) = sides
-        sides.forEach { it.on { start() } }
-        for (round in 1..8) {
-            sides.forEach { if (round > 1) it.on { forgetAll() }; it.on { meet() } }
-            b.on { enter(a.state.meet!!.code) }
+        for (round in 1..9) {
+            val sides = List(2) { Side(it) }
+            val (a, b) = sides
             note("round $round")
-            val end = System.nanoTime() + 130_000_000_000
+            val from = synchronized(out) { out.length }
+            sides.forEach { it.on { start(); meet() } }
+            b.on { enter(a.state.meet!!.code) }
+            val end = System.nanoTime() + 150_000_000_000
             while (System.nanoTime() < end && !sides.all { it.state.code != null }) Thread.sleep(50)
-            note("round $round met=${sides.all { it.state.code != null }}")
-            sides.forEach { it.on { if (state.code != null) answerCode(true) else stopMeeting() } }
-            Thread.sleep(12_000)
-            note("round $round people ${sides.map { it.state.people.map { p -> p.link } }}")
+            val met = sides.all { it.state.code != null }
+            note("round $round met=$met ${sides.map { "tor=${it.state.tor} meet=${it.state.meet?.link}" }}")
+            // Only the details of what went wrong.
+            if (met) synchronized(out) { val end = out.substring(out.lastIndexOf("\n", out.length - 2) + 1); out.setLength(from); out.append(end) }
+            sides.forEach { it.on { stop() } }
+            Thread.sleep(2_000)
         }
-        sides.forEach { it.on { stop() } }
     }
 
     @Test fun tryIt() {
