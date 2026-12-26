@@ -25,7 +25,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
@@ -47,7 +46,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private val pickMedia = registerForActivityResult(PickPhotos(), ::add)
+    // Not Android's own photo picker: that one takes the place out of photos, and their names.
+    private val pickMedia = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addFolder) }
@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 state,
                 Actions(
                     allow = { askPermissions.launch(NEEDED + Manifest.permission.POST_NOTIFICATIONS) },
-                    pickMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    pickMedia = { pickMedia.launch(arrayOf("image/*", "video/*")) },
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
                     pickFolder = { pickFolder.launch(null) },
                     move = { pickMove.launch(TreeDocs.start((vm.state.value.received.firstOrNull()?.kind ?: Kind.FILES).start)) },
@@ -242,12 +242,6 @@ class MainActivity : ComponentActivity() {
         file.isApp -> "application/vnd.android.package-archive"
         file.mime != "application/octet-stream" -> file.mime
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase()) ?: file.mime
-    }
-
-    /** Android's own picker, which leaves out where photos were taken unless it's asked for. Then the person decides. */
-    private class PickPhotos : ActivityResultContracts.PickMultipleVisualMedia() {
-        override fun createIntent(context: Context, input: PickVisualMediaRequest) =
-            super.createIntent(context, input).putExtra("android.provider.extra.REQUEST_LOCATION_METADATA_ACCESS", true)
     }
 
     private companion object {

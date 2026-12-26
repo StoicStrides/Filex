@@ -24,9 +24,8 @@ Files are copied byte for byte, and keep their date. Photos go to `Pictures/File
 place. An album goes with the music, and any other folder to `Download/Filex`. After something
 arrives it can be moved to another folder, and **Settings** has a place to save for each kind.
 
-Android takes the location out of photos before other apps see them. To keep it, allow that when you share a photo with
-Filex for the first time, or choose **Include location** in Android's photo picker, on phones that have that. What's
-chosen with the Files button always has it. In a folder that you picked yourself, Android gives files today's date.
+Photos keep their location too. When you share them from another app, Android takes it out unless you allow Filex to have
+it, so say yes when it asks the first time. In a folder that you picked yourself, Android gives files today's date.
 
 Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
