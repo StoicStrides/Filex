@@ -241,7 +241,7 @@ class ScreenTest {
     @Test fun `files from someone can come in without asking`() {
         val done = ArrayList<String>()
         var state by mutableStateOf(UiState(people = listOf(Person("mum", "Mum"))))
-        rule.setContent { SettingsScreen(state, Actions(setNoAsk = { who, on -> done += "$who $on" })) }
+        rule.setContent { SettingsContent(state, Actions(setNoAsk = { who, on -> done += "$who $on" })) }
         rule.onNodeWithText("Don't ask").assertDoesNotExist()
         state = state.copy(people = listOf(Person("mum", "Mum", -1)))
         rule.onNodeWithText("Don't ask").performScrollTo().performClick()

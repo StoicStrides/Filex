@@ -592,9 +592,8 @@ class PhoneAndPcTest {
         }
         a.on { start() }
         val sent = a.choose("while you were out.bin", 3_000_000)
-        a.on { aim(state.people.single().id); send() }
-        until("waiting") { a.state.people.single().waiting == 1 }
-        a.on { stop() }
+        // Quit right after that.
+        a.on { aim(state.people.single().id); send(); stop() }
         // The same PC the next day.
         val main = java.util.concurrent.Executors.newSingleThreadExecutor()
         val next = Desk(a.store, a.home, { main.execute(it) }, 47_910, 47_920, node = net.Way())

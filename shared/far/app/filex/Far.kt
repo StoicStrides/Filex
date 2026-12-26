@@ -53,6 +53,8 @@ class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, Byte
         internal set
     /** False while it's still being put on the [Shelf]. */
     internal var ready = true
+    /** What the [Shelf] made of it. */
+    @Volatile internal var kept: List<OutFile>? = null
     /** Filex was closed in the meantime, so this is over if it can't be kept. */
     internal var orLost = false
     /** Whether it only waits for as long as Filex is open, because there's no room to keep it. */
@@ -207,22 +209,28 @@ class Far(
                 parcel.ready = false
                 val files = parcel.files
                 shelving.execute {
-                    val kept = shelf.keep(parcel.id, files, parcel.previews)
-                    main {
-                        parcel.ready = true
-                        if (parcel !in parcels) return@main drop(parcel)
-                        if (kept != null) parcel.files = kept else {
-                            parcel.loose = true
-                            if (parcel.orLost) return@main cancel(onlyLoose = true)
-                        }
-                        tell()
-                        if (link.session?.trust == Trust.TRUSTED) offer()
-                    }
+                    parcel.kept = shelf.keep(parcel.id, files, parcel.previews)
+                    main { shelved(parcel) }
                 }
             }
             tell()
             if (link.session?.trust == Trust.TRUSTED) offer() else go(hurry = true)
         }
+
+        private fun shelved(parcel: Parcel) {
+            if (parcel.ready) return
+            parcel.ready = true
+            if (parcel !in parcels) return drop(parcel)
+            parcel.kept?.let { parcel.files = it } ?: run {
+                parcel.loose = true
+                if (parcel.orLost) return cancel(onlyLoose = true)
+            }
+            tell()
+            if (link.session?.trust == Trust.TRUSTED) offer()
+        }
+
+        /** Filex is about to be gone, so there's no time to wait for the news from the shelf. */
+        internal fun shelved() = parcels.toList().forEach(::shelved)
 
         /** Takes back everything that hasn't arrived, or only what can't wait any longer. */
         fun cancel(onlyLoose: Boolean = false) {
@@ -473,7 +481,10 @@ class Far(
 
     /** Waits a moment for what's still being written down, before Filex is gone. */
     fun written() {
-        runCatching { shelving.submit {}.get(5, TimeUnit.SECONDS) }
+        val done = { runCatching { shelving.submit {}.get(5, TimeUnit.SECONDS) }.isSuccess }
+        // What was sent at the last moment first has to be there, and then on the list.
+        if (done()) people.values.forEach { it.shelved() }
+        done()
     }
 
     /** Sets who can be reached from far away. */
