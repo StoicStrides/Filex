@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
+import java.io.InputStream
 
 /**
  * Lasting access to files that were chosen. Android gives that for what was picked, but not for what another app
@@ -18,13 +19,9 @@ class HeldUris(
     override fun write(ref: Any) = (ref as? File)?.let { Uri.fromFile(it) }?.toString() ?: ref.toString()
     override fun read(text: String): Any = Uri.parse(text).let { if (it.scheme == "file") File(it.path!!) else it }
 
-    override fun there(ref: Any) = when (ref) {
-        is File -> ref.isFile
-        is Uri -> resolver.openAssetFileDescriptor(ref, "r")?.use { true } == true
-        else -> false
-    }
+    override fun there(ref: Any) = if (ref is File) ref.isFile else open(ref)?.use { true } == true
 
-    override fun open(ref: Any) = when (ref) {
+    override fun open(ref: Any): InputStream? = when (ref) {
         is File -> ref.inputStream()
         is Uri -> resolver.openInputStream(ref)
         else -> null
