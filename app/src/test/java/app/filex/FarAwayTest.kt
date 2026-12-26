@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import androidx.test.core.app.ApplicationProvider
 import app.filex.core.OutFile
+import app.filex.core.Stage
 import app.filex.core.Streams
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -190,7 +191,7 @@ class FarAwayTest {
 
     private fun Engine.wait(vararg files: OutFile) {
         val far = Engine::class.java.getDeclaredField("far").apply { isAccessible = true }.get(this) as Far
-        far.person(mum)!!.send(Parcel(files.toList(), app.filex.core.Stage(files.size, 10, emptyList())))
+        far.person(mum)!!.send(Parcel(files.toList(), Stage(files.size, 10, emptyList())))
         settle()
     }
 
