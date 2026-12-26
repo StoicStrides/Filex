@@ -4,9 +4,12 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import app.filex.Storage.Companion.date
 import app.filex.core.FOLDER
+import app.filex.core.Handshake
 import app.filex.core.Msg
 import app.filex.core.NOT_WORTH_SENDING
+import app.filex.core.Protocol
 import java.io.InputStream
 
 /** What arrives, sorted by where people keep it. Each kind can have a folder of its own. */
@@ -37,6 +40,10 @@ interface Docs {
     /** Returns how many bytes were written. */
     fun write(doc: Doc, from: InputStream): Long
     fun delete(doc: Doc)
+    /** Gives it another name. Null where that isn't possible. */
+    fun rename(doc: Doc, name: String): Doc? = null
+    /** Gives it the date that it had on the other device, in milliseconds since 1970. */
+    fun date(doc: Doc, time: Long) = Unit
 }
 
 /** Every file in [folder] and the folders inside it, with the path that leads there, starting with [name]. */
@@ -51,7 +58,7 @@ fun Docs.files(folder: String, name: String, most: Int): List<Pair<Doc, String>>
     return found
 }
 
-private const val DEEPEST = 12
+private const val DEEPEST = 60
 
 /** A folder that the person picked for things to be saved in. */
 class Place(private val docs: Docs, private val root: String) {
@@ -64,18 +71,34 @@ class Place(private val docs: Docs, private val root: String) {
 
     /** Saves a file in [dir] inside this folder, never over another one. Null when that didn't work. */
     @Synchronized
-    fun put(name: String, dir: String, size: Long, open: () -> InputStream): Doc? = runCatching {
+    fun put(name: String, dir: String, size: Long, time: Long = 0, open: () -> InputStream): Doc? = runCatching {
         val folder = folder(dir) ?: return null
         val taken = names(folder)
-        val doc = docs.create(folder, free(name, taken), ANY) ?: return null
-        val written = runCatching { open().use { docs.write(doc, it) } }.onFailure { problem = it }.getOrNull()
-        if (written == null || size >= 0 && written != size) {
+        val free = free(name, taken)
+        fun write(name: String): Doc? {
+            val doc = docs.create(folder, name, ANY) ?: return null
+            val written = runCatching { open().use { docs.write(doc, it) } }.onFailure { problem = it }.getOrNull()
+            if (written != null && (size < 0 || written == size)) {
+                if (time > 0) runCatching { docs.date(doc, time) }
+                return doc
+            }
             runCatching { docs.delete(doc) }
             return null
         }
+        // It only gets its name once all of it is there, in case this phone goes off in the middle.
+        val doc = (if (renames) write("$HALF$RUN-${++count}$PART") ?: return null else null)?.let { half ->
+            runCatching { docs.rename(half, free) }.getOrNull() ?: null.also {
+                renames = false
+                runCatching { docs.delete(half) }
+            }
+        } ?: write(free) ?: return null
         taken += doc.name.lowercase()
         doc
     }.onFailure { problem = it }.getOrNull()
+
+    /** Not every place that can be picked lets files be renamed, like some in the cloud. */
+    private var renames = true
+    private var count = 0
 
     /** Finds the way to [dir], and makes the folders that aren't there yet. An album that is there gets the rest. */
     private fun folder(dir: String): String? {
@@ -89,7 +112,12 @@ class Place(private val docs: Docs, private val root: String) {
         return id
     }
 
-    private fun names(folder: String) = names.getOrPut(folder) { docs.list(folder).mapTo(HashSet()) { it.name.lowercase() } }
+    private fun names(folder: String) = names.getOrPut(folder) { 
+        // What was cut short when Filex or the phone went off isn't worth keeping.
+        val (halves, whole) = docs.list(folder).partition { it.name.startsWith(HALF) && it.name.endsWith(PART) && RUN !in it.name }
+        halves.forEach { runCatching { docs.delete(it) } }
+        whole.mapTo(HashSet()) { it.name.lowercase() }
+    }
 
     private fun free(name: String, taken: Set<String>): String {
         if (name.lowercase() !in taken) return name
@@ -100,6 +128,11 @@ class Place(private val docs: Docs, private val root: String) {
     private companion object {
         /** Android puts an ending on names that don't match their type. With this one it leaves them alone. */
         const val ANY = "application/octet-stream"
+
+        /** What a file is called while it's being saved, with a number that changes each time Filex starts. */
+        const val HALF = "filex-"
+        const val PART = ".part"
+        val RUN = Protocol.hex(Handshake.random(4))
     }
 }
 
@@ -133,6 +166,10 @@ class TreeDocs(private val resolver: ContentResolver, private val tree: Uri) : D
     override fun delete(doc: Doc) {
         DocumentsContract.deleteDocument(resolver, uri(doc.id))
     }
+
+    override fun rename(doc: Doc, name: String) = DocumentsContract.renameDocument(resolver, uri(doc.id), name)?.let { doc.copy(id = DocumentsContract.getDocumentId(it), name = name) }
+
+    override fun date(doc: Doc, time: Long) = resolver.date(uri(doc.id), time)
 
     companion object {
         /** What people call the folder, like "Music/Albums". */

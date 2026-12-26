@@ -112,6 +112,7 @@ class Actions(
     val answer: (Boolean) -> Unit = {},
     /** Takes back what's waiting for someone, by their number. */
     val takeBack: (Int) -> Unit = {},
+    val again: (Int) -> Unit = {},
     val setFar: (String, Boolean) -> Unit = { _, _ -> },
     val setFarMobile: (Boolean) -> Unit = {},
     val setFarAlways: (Boolean) -> Unit = {},
@@ -440,11 +441,9 @@ private fun Waiting(s: UiState, act: Actions) {
         for (p in rows) Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                 Text("${files(p.waiting)} for ${p.name}", color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (p.asked) "Waiting for a yes" else if (p.link is LinkState.Ready) "Getting ready" else s.standing(p),
-                    color = tone.soft, fontSize = 14.sp,
-                )
+                Text(p.waitingWords(s.standing(p)), color = tone.soft, fontSize = 14.sp)
             }
+            if (p.stuck != null) Quiet("Try again", act.feel) { act.again(p.id) }
             Quiet("Cancel", act.feel) { act.takeBack(p.id) }
         }
     }
@@ -468,7 +467,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 SwipeHint(feel, launchFiles)
                 Quiet("Not now", feel, act.disarm)
             }
-            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, feel, act.copy, act.enter, act.meet, act.stopMeeting) }
+            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, s.trouble, feel, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
             Scene.PEER_ARMED -> Spacer(Modifier.height(58.dp))
             Scene.ASKED -> {
@@ -494,6 +493,10 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 Big("Done", feel, onClick = act.finish)
             }
             Scene.SENT -> Big("Done", feel, onClick = act.finish)
+            Scene.TROUBLE if s.retry != null -> {
+                Big("Try again", feel) { act.again(s.retry!!.id) }
+                Big("Not now", feel, main = false, onClick = act.finish)
+            }
             else -> AnimatedContent(s.files.isEmpty() || adding, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "add") { kinds ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (kinds) {

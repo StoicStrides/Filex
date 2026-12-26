@@ -4,9 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
-import android.content.ComponentName
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -15,6 +16,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.view.WindowManager
@@ -44,7 +46,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(), ::add)
+    private val pickMedia = registerForActivityResult(PickPhotos(), ::add)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addFolder) }
@@ -53,6 +55,13 @@ class MainActivity : ComponentActivity() {
     private val pickPlace = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { folder -> vm.setPlace(placeFor, folder) } }
 
     private fun add(uris: List<Uri>) = vm.add(uris)
+
+    /** Android takes the place out of photos that are shared, unless it may be read. What was shared waits for the answer. */
+    private var shared = emptyList<Uri>()
+    private val askForPlaces = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        add(shared)
+        shared = emptyList()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,6 +128,7 @@ class MainActivity : ComponentActivity() {
                     setBackground = { on -> vm.setBackground(on); if (on) stayAwake() },
                     answer = vm::answer,
                     takeBack = { vm.takeBack(it) },
+                    again = vm::again,
                     setFar = vm::setFar,
                     setFarMobile = vm::setFarMobile,
                     setNoAsk = vm::setNoAsk,
@@ -177,7 +187,13 @@ class MainActivity : ComponentActivity() {
         }
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         when {
-            uris.isNotEmpty() -> vm.add(uris)
+            uris.isNotEmpty() ->
+                if (uris.any { it.authority == MediaStore.AUTHORITY } && checkSelfPermission(PLACES) != PackageManager.PERMISSION_GRANTED && vm.shouldAskForPlaces()) {
+                    shared = uris
+                    askForPlaces.launch(PLACES)
+                } else {
+                    vm.add(uris)
+                }
             !text.isNullOrBlank() && vm.state.value.hasPc -> vm.sendClip(text)
             else -> vm.notice("Text and links can only go to a computer. You can pair one in Settings.")
         }
@@ -223,7 +239,15 @@ class MainActivity : ComponentActivity() {
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase()) ?: file.mime
     }
 
+    /** Android's own picker, which leaves out where photos were taken unless it's asked for. Then the person decides. */
+    private class PickPhotos : ActivityResultContracts.PickMultipleVisualMedia() {
+        override fun createIntent(context: Context, input: PickVisualMediaRequest) =
+            super.createIntent(context, input).putExtra("android.provider.extra.REQUEST_LOCATION_METADATA_ACCESS", true)
+    }
+
     private companion object {
+        const val PLACES = Manifest.permission.ACCESS_MEDIA_LOCATION
+
         /** Filex also asks for notifications, but works without them. */
         val NEEDED = arrayOf(
             Manifest.permission.BLUETOOTH_ADVERTISE,

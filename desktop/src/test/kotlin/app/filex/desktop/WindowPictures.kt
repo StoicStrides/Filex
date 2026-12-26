@@ -60,6 +60,9 @@ class WindowPictures {
         "h-meet looking" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", calling = true), farPossible = true, tor = 100),
         "i-meet number" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", link = LinkState.Code("482913", false)), farPossible = true, tor = 100),
         "j-meet over" to DeskState(meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", over = true), farPossible = true, tor = 100),
+        "k-didn't make it" to DeskState(link = ready, people = listOf(nick.copy(waiting = 1, stuck = running.copy(outcome = Outcome.DONE, failedFiles = 1))), via = -1, progress = running.copy(outcome = Outcome.DONE, doneFiles = 2, failedFiles = 1), farPossible = true, tor = 100),
+        "l-stuck" to DeskState(link = ready, devices = listOf(phone), people = listOf(nick.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)), mum.copy(waiting = 2)), hasPc = true, farPossible = true, tor = 14, trouble = app.filex.Trouble.BLOCKED),
+        "m-quitting" to DeskState(link = ready, files = picked, progress = running, speed = 48_000_000, quitting = true),
         "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
     )
 

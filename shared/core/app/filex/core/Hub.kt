@@ -144,8 +144,8 @@ class Hub(
     /** Whether something from that address is connected, or about to be. */
     fun has(a: InetAddress) = slots.any { it.taken && it.from == a }
 
-    /** Hands something that was copied to every computer. Returns the names of those that got it. */
-    fun clip(text: String): List<String> = ready.filter { it.link.clip(text) }.map { (it.state as LinkState.Ready).name }
+    /** Hands something that was copied to everyone who [gets] it. Returns the names of those that got it. */
+    fun clip(text: String, gets: (peer: String) -> Boolean = { true }): List<String> = ready.filter { s -> s.link.peerId?.let(gets) == true && s.link.clip(text) }.map { (it.state as LinkState.Ready).name }
 
     fun cancel() = slots.forEach { it.link.session?.cancel() }
 

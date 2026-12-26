@@ -84,6 +84,14 @@ val states = mapOf(
         link = LinkState.Searching, people = family, via = -1, peer = Stage(12, 412_000_000, listOf(Stage.Item("Holocene", FOLDER, 12)), stage.glow),
         received = arrived, progress = albumDone.copy(count = 4, doneFiles = 4, again = true),
     ),
+    "27-far-stuck" to UiState(
+        link = LinkState.Searching, people = family.map { if (it.peer == "mum") it.copy(waiting = 1, stuck = running.copy(outcome = Outcome.DONE, failedFiles = 1)) else it }, via = -1,
+        progress = running.copy(outcome = Outcome.DONE, doneFiles = 2, failedFiles = 1),
+    ),
+    "28-far-later" to UiState(
+        link = ready, nearby = "liv", trouble = Trouble.CLOCK, tor = 40,
+        people = family.map { if (it.peer == "mum") it.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)) else if (it.peer == "dad") it.copy(waiting = 2) else it },
+    ),
     "22-connecting-wifi" to UiState(link = LinkState.Ready("Galaxy S25 FE", fast = false, joining = true), files = picked, progress = running.copy(doneFiles = 0, doneBytes = 0)),
 )
 
@@ -211,6 +219,20 @@ class ScreenTest {
         state = state.copy(files = album, people = state.people.filter { it.peer != "dad" })
         rule.onNodeWithText("Mum").performClick()
         assertEquals(listOf("to -1", "to -2", "back -1", "to -1"), done)
+    }
+
+    @Test fun `what didn't get to someone far away goes again when that's wanted`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(states.getValue("27-far-stuck"))
+        rule.setContent { FilexScreen(state, Actions(again = { done += "again $it" }, finish = { done += "finish" }, takeBack = { done += "back $it" })) }
+        rule.onNodeWithText("Try again and only that one goes.").assertExists()
+        rule.onNodeWithText("Try again").performClick()
+        rule.onNodeWithText("Not now").performClick()
+        state = states.getValue("28-far-later")
+        rule.onNodeWithText("Not enough room there").assertExists()
+        rule.onNodeWithText("Check the date and time here").assertExists()
+        rule.onNodeWithText("Try again").performClick()
+        assertEquals(listOf("again -1", "finish", "again -1"), done)
     }
 
     @Test fun `files from far away are asked about first`() {

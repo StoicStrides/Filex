@@ -3,6 +3,8 @@ package app.filex
 import androidx.compose.ui.graphics.ImageBitmap
 import app.filex.core.Ask
 import app.filex.core.LinkState
+import app.filex.core.Outcome
+import app.filex.core.Progress
 import app.filex.core.Stage
 
 /** Someone whose phone is paired with this device, or a computer that is, and what's going on with them from far away. */
@@ -16,8 +18,28 @@ data class Person(
     val computer: Boolean = false,
     /** Whether their files are saved without asking. */
     val noAsk: Boolean = false,
+    /** Why what's waiting didn't get there. It goes once more when the person says so. */
+    val stuck: Progress? = null,
+    /** Whether what's copied on this computer goes there too. */
+    val getsClips: Boolean = true,
 ) {
     val on get() = id != 0
+
+    /** What it says below the files that are waiting. */
+    fun waitingWords(standing: String) = when {
+        stuck?.outcome == Outcome.NO_ROOM -> "Not enough room there"
+        stuck != null -> if (stuck.unread == stuck.failedFiles) "Couldn't be read" else "Didn't get there"
+        asked -> "Waiting for a yes"
+        link is LinkState.Ready -> "Getting ready"
+        else -> standing
+    }
+}
+
+/** What to do about files that didn't make it. [again] is whether they wait for another try, or are still chosen. */
+fun Progress.advice(again: Boolean): String {
+    val one = failedFiles == 1
+    return if (unread == failedFiles) (if (one) "It couldn't be read. Make sure it's still there." else "They couldn't be read. Make sure they're still there.")
+    else (if (again) "Try again" else "Send again") + " and only " + (if (one) "that one goes." else "those go.")
 }
 
 /** What someone far away would like to send. */

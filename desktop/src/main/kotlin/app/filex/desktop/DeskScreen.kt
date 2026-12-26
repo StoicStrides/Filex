@@ -73,7 +73,10 @@ import androidx.compose.ui.unit.sp
 import app.filex.Big
 import app.filex.CardHeight
 import app.filex.Choice
+import app.filex.ClipPeople
 import app.filex.Dark
+import app.filex.Duo
+import app.filex.FarPeople
 import app.filex.Feel
 import app.filex.Glow
 import app.filex.Heading
@@ -81,11 +84,9 @@ import app.filex.Hero
 import app.filex.Light
 import app.filex.LocalTone
 import app.filex.Look
-import app.filex.FarPeople
-import app.filex.MeetPanel
 import app.filex.LookSettings
+import app.filex.MeetPanel
 import app.filex.Mode
-import app.filex.Duo
 import app.filex.Quiet
 import app.filex.Scene
 import app.filex.Stack
@@ -95,8 +96,8 @@ import app.filex.Tick
 import app.filex.core.LinkState
 import app.filex.files
 import app.filex.list
-import kotlinx.coroutines.launch
 import java.io.File
+import kotlinx.coroutines.launch
 
 class DeskActions(
     val choose: () -> Unit = {},
@@ -123,6 +124,10 @@ class DeskActions(
     val aim: (Int?) -> Unit = {},
     val answer: (Boolean) -> Unit = {},
     val takeBack: (Int) -> Unit = {},
+    val again: (Int) -> Unit = {},
+    val keepGoing: () -> Unit = {},
+    val quit: () -> Unit = {},
+    val setGetsClips: (String, Boolean) -> Unit = { _, _ -> },
     val setFar: (peer: String, on: Boolean) -> Unit = { _, _ -> },
     val forgetAll: () -> Unit = {},
     val setLook: (Look) -> Unit = {},
@@ -156,6 +161,9 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
             Place(s, act, over, peerDrag) { settings = true }
             AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskSettings(s, act, version) { settings = false }
+            }
+            AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+                Quitting(s, act)
             }
         }
     }
@@ -360,7 +368,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big("Accept", Still) { act.answer(true) }
                 Big("No thanks", Still, main = false) { act.answer(false) }
             }
-            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, Still, act.copy, act.enter, act.meet, act.stopMeeting) }
+            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, s.trouble, Still, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Not now", Still, main = false, onClick = act.stopPairing)
             Scene.PEER_ARMED, Scene.PROBLEM -> Spacer(Modifier.height(48.dp))
             Scene.SENDING, Scene.GETTING -> Big("Cancel", Still, main = false, onClick = act.cancel)
@@ -369,7 +377,10 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big("Show in folder", Still, onClick = act.showFolder)
                 Quiet("Done", Still, act.finish)
             }
-            Scene.TROUBLE -> Big(if (s.files.isEmpty()) "OK" else "Back to your files", Still, onClick = act.finish)
+            Scene.TROUBLE -> if (s.retry != null) {
+                Big("Try again", Still) { act.again(s.retry!!.id) }
+                Big("Not now", Still, main = false, onClick = act.finish)
+            } else Big(if (s.files.isEmpty()) "OK" else "Back to your files", Still, onClick = act.finish)
             Scene.CHOSEN -> Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Quiet("Clear", Still, act.clear)
                 Quiet("Add files", Still, act.choose)
@@ -381,6 +392,32 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big("Choose files", Still, onClick = act.choose)
                 Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
             }
+        }
+    }
+}
+
+/** Asks before files on their way are cut off. */
+@Composable
+private fun Quitting(s: DeskState, act: DeskActions) {
+    val tone = LocalTone.current
+    Column(
+        // Takes the clicks, so that nothing underneath gets them.
+        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.padding(30.dp),
+        Arrangement.spacedBy(10.dp, Alignment.Bottom), Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "Files are on their way", color = tone.ink, fontSize = 32.sp, lineHeight = 37.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = (-1).sp, textAlign = TextAlign.Center,
+            )
+            Text(
+                if (s.via < 0) "The rest goes when Filex is open again." else "Quitting stops them.", Modifier.padding(top = 10.dp, bottom = 12.dp),
+                color = tone.soft, fontSize = 16.sp, lineHeight = 23.sp, textAlign = TextAlign.Center,
+            )
+        }
+        Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(10.dp)) {
+            Big("Keep going", Still, onClick = act.keepGoing)
+            Big("Quit anyway", Still, main = false, onClick = act.quit)
         }
     }
 }
@@ -397,8 +434,9 @@ private fun Waiting(s: DeskState, act: DeskActions) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text("${files(p.waiting)} for ${p.name}", color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (p.asked) "Waiting for a yes" else if (p.link is LinkState.Ready) "Getting ready" else s.standing(p), color = tone.soft, fontSize = 13.sp)
+                Text(p.waitingWords(s.standing(p)), color = tone.soft, fontSize = 13.sp)
             }
+            if (p.stuck != null) Quiet("Try again", Still) { act.again(p.id) }
             Quiet("Cancel", Still) { act.takeBack(p.id) }
         }
     }
@@ -444,6 +482,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             Big("Change folder", Still, main = false, onClick = act.pickFolder)
             Heading("When you copy something here")
             Choice(listOf("Keep it here" to false, "Send it to my devices" to true), s.sharesClips, Still, act.setSharesClips)
+            if (s.sharesClips && s.people.isNotEmpty()) ClipPeople(s.people, Still, act.setGetsClips)
             Text(
                 "Text only, and only to what's connected on this network. Another PC needs this on too. Filex skips what password managers mark as private, but not all of them do that.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,

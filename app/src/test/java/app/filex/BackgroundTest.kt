@@ -36,4 +36,23 @@ class BackgroundTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         assertTrue(shadowOf(service).isStoppedBySelf)
     }
+
+    @Test fun `a phone stays awake for as long as files are moving, however long that takes`() {
+        LinkService.note.value = LinkService.Note("Getting 1 file from Oppo", "", 10)
+        val service = Robolectric.buildService(LinkService::class.java, Intent()).create().startCommand(0, 1)
+        fun wait(time: java.time.Duration) = shadowOf(Looper.getMainLooper()).idleFor(time)
+        fun awake() = org.robolectric.shadows.ShadowPowerManager.getLatestWakeLock()?.isHeld == true
+        wait(java.time.Duration.ofSeconds(1))
+        assertTrue(awake())
+        for (n in 1..50) {
+            wait(java.time.Duration.ofMinutes(5))
+            LinkService.note.value = LinkService.Note("Getting 1 file from Oppo", "", 10 + n)
+            wait(java.time.Duration.ofSeconds(1))
+            assertTrue("after ${n * 5} minutes", awake())
+        }
+        LinkService.note.value = null
+        wait(java.time.Duration.ofSeconds(2))
+        assertTrue(!awake())
+        service.destroy()
+    }
 }

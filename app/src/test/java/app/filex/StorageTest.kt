@@ -50,6 +50,11 @@ class FakeStorage : DocumentsProvider() {
         return id(f)
     }
     override fun deleteDocument(documentId: String) { check(file(documentId).delete()) }
+    override fun renameDocument(documentId: String, displayName: String): String {
+        val to = File(file(documentId).parentFile, displayName)
+        check(!to.exists() && file(documentId).renameTo(to))
+        return id(to)
+    }
     override fun isChildDocument(parent: String, documentId: String) = documentId.startsWith(parent)
 
     companion object {

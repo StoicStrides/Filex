@@ -43,7 +43,7 @@ fun Meet.words(): Pair<String, String> = when {
 
 /** The code to give to someone far away, and a place for theirs. */
 @Composable
-fun MeetPanel(m: Meet, tor: Int, feel: Feel, copy: (String) -> Unit, enter: (String) -> Boolean, again: () -> Unit, stop: () -> Unit) {
+fun MeetPanel(m: Meet, tor: Int, trouble: Trouble?, feel: Feel, copy: (String) -> Unit, enter: (String) -> Boolean, again: () -> Unit, stop: () -> Unit) {
     val tone = LocalTone.current
     var typed by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
@@ -61,7 +61,7 @@ fun MeetPanel(m: Meet, tor: Int, feel: Feel, copy: (String) -> Unit, enter: (Str
                 Quiet(if (copied) "Copied" else "Copy", feel) { copy(m.code); copied = true }
             }
             if (!m.calling || tor < 100) Text(
-                if (wrong) "That isn't the whole code from their screen." else if (tor < 100) "Connecting to Tor, $tor%" else "Works once, for 10 minutes.",
+                if (wrong) "That isn't the whole code from their screen." else if (tor < 100) torWords(tor, trouble) else "Works once, for 10 minutes.",
                 color = if (wrong) tone.ink else tone.soft, fontSize = 14.sp, textAlign = TextAlign.Center,
             )
             if (!m.calling) {

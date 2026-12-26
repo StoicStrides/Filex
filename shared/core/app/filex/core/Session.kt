@@ -1,5 +1,6 @@
 package app.filex.core
 
+import java.nio.ByteBuffer
 import java.security.SecureRandom
 
 /** A file waiting to be sent. [ref] is whatever the transport needs to open it. */
@@ -16,12 +17,20 @@ data class OutFile(
     val tag: Long = 0,
 )
 
-/** Files that someone far away would like to send. */
-data class Ask(val count: Int, val bytes: Long)
+/** Marks files that haven't been sent before. */
+fun OutFile.marked() = if (tag != 0L) this else copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1)
+
+internal fun OutFile.meta(id: Long, time: Long = 0) = Msg.Meta(id, Protocol.safeName(name), mime, size, dir, album, time, tag)
+
+/** Files that someone far away would like to send. [again] is when the same question came before, on a connection that dropped. */
+data class Ask(val count: Int, val bytes: Long, val again: Boolean = false)
 
 /** What a session needs from the link below it. All calls and callbacks happen on one thread. */
 interface Transport {
     fun send(bytes: ByteArray)
+
+    /** Whether [sendFile] also says what the file is, because it has another look at it just before it goes. */
+    val describes: Boolean get() = false
 
     /** Sends a file in the background, then reports to [Session.onSent]. */
     fun sendFile(id: Long, file: OutFile)
@@ -37,6 +46,8 @@ interface Transport {
     /** Whether this is the rest of something that was taken before. */
     fun knows(parcel: String) = false
     fun agreed(parcel: String) = Unit
+    /** Whether the file with this [OutFile.tag] has been saved before. */
+    fun had(tag: Long) = false
 
     /** False while something else is going on, so that a batch that may go waits its turn. */
     fun clear() = true
@@ -65,6 +76,8 @@ data class Progress(
     val needed: Long = 0,
     /** The rest of something that was cut short before. */
     val again: Boolean = false,
+    /** How many of the [failedFiles] couldn't be read on this side. */
+    val unread: Int = 0,
 ) {
     val finished get() = outcome != Outcome.RUNNING
     val share get() = if (totalBytes > 0) (doneBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
@@ -115,6 +128,7 @@ class Session(
         val sentBytes = HashMap<Long, Long>()
         val saved = HashSet<Long>()
         val failed = HashSet<Long>()
+        var unread = 0
     }
 
     private class Incoming(val first: Long, var progress: Progress) {
@@ -215,6 +229,7 @@ class Session(
             is Msg.Offer -> onOffer(msg)
             is Msg.Meta -> {
                 val i = accepting(msg.id) ?: return
+                if (msg.tag != 0L && transport.had(msg.tag)) return onKnown(msg.id, msg.size.coerceAtLeast(0))
                 i.metas[msg.id] = msg
                 saveIfReady(i, msg.id)
             }
@@ -252,7 +267,7 @@ class Session(
     /** With a [parcel], the other person is asked first. Until they agree, this phone is free for other things. */
     fun send(files: List<OutFile>, parcel: String = ""): Boolean {
         if (trust != Trust.TRUSTED || busy || outgoing != null || files.isEmpty()) return false
-        val o = Outgoing(lastId + 1, files, parcel)
+        val o = Outgoing(lastId + 1, files.map(OutFile::marked), parcel)
         lastId += files.size
         outgoing = o
         tx(Msg.Offer(o.first, files.size, o.total, files.maxOf { it.size }.coerceAtLeast(0), parcel))
@@ -273,14 +288,17 @@ class Session(
         val o = outgoing ?: return
         val f = o.files.getOrNull(o.next) ?: return
         val id = o.first + o.next++
-        tx(Msg.Meta(id, Protocol.safeName(f.name), f.mime, f.size, f.dir, f.album))
+        if (!transport.describes) tx(f.meta(id))
         transport.sendFile(id, f)
     }
 
     /** The file has left this phone, or couldn't. It counts as sent once the other phone stored it. */
     fun onSent(id: Long, ok: Boolean) {
         val o = outgoing?.takeIf { id in it.ids } ?: return
-        if (!ok && id !in o.saved && o.failed.add(id)) reportSending(o)
+        if (!ok && id !in o.saved && o.failed.add(id)) {
+            o.unread++
+            reportSending(o)
+        }
         if (outgoing === o) sendNext()
     }
 
@@ -291,7 +309,7 @@ class Session(
     }
 
     private fun Outgoing.progress(outcome: Outcome = Outcome.RUNNING, needed: Long = 0) =
-        Progress(true, files.size, total, saved.size, failed.size, sentBytes.values.sum(), outcome, needed)
+        Progress(true, files.size, total, saved.size, failed.size, sentBytes.values.sum(), outcome, needed, unread = unread)
 
     private fun reportSending(o: Outgoing) {
         if (o.saved.size + o.failed.size >= o.files.size) endSending(o, Outcome.DONE) else listener.onProgress(o.progress())

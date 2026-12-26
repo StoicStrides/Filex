@@ -2,6 +2,7 @@ package app.filex
 
 import app.filex.core.Ask
 import app.filex.core.Disk
+import app.filex.core.Facts
 import app.filex.core.LinkState
 import app.filex.core.Msg
 import app.filex.core.OutFile
@@ -29,6 +30,9 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
 
     val saved = CopyOnWriteArrayList<Pair<String, ByteArray>>()
     @Volatile var onSave: () -> Unit = {}
+    @Volatile var room: () -> Long = { 10_000_000_000L }
+    @Volatile var saves: (Msg.Meta) -> Boolean = { true }
+    @Volatile var reads: () -> Boolean = { true }
     @Volatile var slow = 0L
     @Volatile var free = true
     @Volatile var link: LinkState = LinkState.Off
@@ -54,16 +58,18 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
 
     val far: Far = Far(this, node, { exec.execute(it) }, { System.nanoTime() / 1_000_000 }, disk = { peer ->
         object : Disk {
-            override val room = 10_000_000_000L
+            override val room get() = this@FarPhone.room()
             override val inbox = File(dir, peer)
-            override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as? ByteArray ?: (ref as File).readBytes()) {
+            override fun open(ref: Any): java.io.InputStream? = if (!reads()) null else object : java.io.ByteArrayInputStream(ref as? ByteArray ?: (ref as File).readBytes()) {
                 /** [slow] is how many milliseconds 16 KB take. */
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
                     if (slow > 0) Thread.sleep((slow * len + 8_191) / 16_384)
                     return super.read(b, off, len)
                 }
             }
+            override fun look(ref: Any) = (ref as? File)?.takeIf(File::isFile)?.let { Facts(it.length(), it.lastModified()) }
             override fun save(file: File, meta: Msg.Meta): Boolean {
+                if (file.length() != meta.size || !saves(meta)) return false
                 saved += meta.name to file.readBytes()
                 onSave()
                 return true

@@ -9,8 +9,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.filex.Card
 import app.filex.Far
-import app.filex.FileRefs
 import app.filex.FarEvents
+import app.filex.FileRefs
 import app.filex.Guest
 import app.filex.Look
 import app.filex.Meet
@@ -21,29 +21,32 @@ import app.filex.Person
 import app.filex.Scene
 import app.filex.Shelf
 import app.filex.Target
+import app.filex.Trouble
+import app.filex.advice
 import app.filex.core.Ask
-import app.filex.core.Lan
 import app.filex.core.Hub
+import app.filex.core.Lan
 import app.filex.core.LanCaller
 import app.filex.core.Link
 import app.filex.core.LinkState
+import app.filex.core.NOT_WORTH_SENDING
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Stage
-import app.filex.core.NOT_WORTH_SENDING
 import app.filex.core.asFolder
 import app.filex.core.bundles
 import app.filex.files
 import app.filex.size
 import app.filex.time
+import app.filex.torWords
 import app.filex.words
-import org.jetbrains.skia.Image
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import org.jetbrains.skia.Image
 
 /** A phone or computer on the same network, with its connection's number. */
 data class Device(val id: Int, val link: LinkState, val peer: String? = null, val computer: Boolean = false) {
@@ -65,9 +68,12 @@ data class DeskState(
     val guests: Map<Int, Guest> = emptyMap(),
     /** How far the way out is, from 0 to 100, and whether this computer can do that at all. */
     val tor: Int = 0,
+    val trouble: Trouble? = null,
     val farPossible: Boolean = false,
     /** Who the chosen files are for, and who the last transfer was with. */
     val to: Int? = null,
+    /** Who that is. The number alone could belong to somebody else after they've gone. */
+    val toPeer: String? = null,
     val via: Int = 0,
     val files: List<OutFile> = emptyList(),
     val images: Map<Any, ImageBitmap> = emptyMap(),
@@ -83,6 +89,8 @@ data class DeskState(
     val folder: File = File("."),
     val staysOpen: Boolean = true,
     val sharesClips: Boolean = false,
+    /** The person wants to quit, but files are on their way. */
+    val quitting: Boolean = false,
     /** Null where that isn't possible. */
     val startsWithWindows: Boolean? = null,
     val notice: String? = null,
@@ -97,11 +105,14 @@ data class DeskState(
 
     val targets: List<Target>
         get() = (if (devices.isEmpty() && link is LinkState.Ready) listOf(Target(0, link.name, "Connected")) else emptyList()) +
-            connected.map { Target(it.id, it.name, if (it.computer) "Computer" else "Phone", screen = it.computer) } +
-            away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer) }
+            connected.map { Target(it.id, it.name, if (it.computer) "Computer" else "Phone", screen = it.computer, peer = it.peer) } +
+            away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer, it.peer) }
 
-    /** Who gets the files with the next click. With only one around, there's nothing to choose. */
-    val aim get() = targets.firstOrNull { it.id == to } ?: targets.singleOrNull()
+    /** Who gets the files with the next click. With only one around, there's nothing to choose. Once it's clear who it is, never anyone else. */
+    val aim get() = if (toPeer != null) targets.firstOrNull { it.peer == toPeer } else if (to != null) targets.firstOrNull { it.id == to } else targets.singleOrNull()
+
+    /** Who's still to get what didn't make it, when that's on the screen. */
+    val retry get() = people.firstOrNull { it.id == via && it.stuck != null }?.takeIf { scene == Scene.TROUBLE }
 
     /** The first one who would like to send something from far away. */
     val guest get() = guests.entries.firstOrNull { it.value.ask != null }?.let { (id, g) -> people.firstOrNull { it.id == id }?.let { it to g } }
@@ -115,7 +126,7 @@ data class DeskState(
 
     fun standing(p: Person) = when {
         p.link is LinkState.Ready -> "Connected"
-        tor < 100 -> "Connecting to Tor, $tor%"
+        tor < 100 -> torWords(tor, trouble)
         else -> if (p.computer) "Looking for it" else "Looking for their phone"
     }
 
@@ -199,11 +210,11 @@ data class DeskState(
                 } else {
                     "Not enough space" to "Free up space until you have ${size(p.needed)}, then try again."
                 }
-                Outcome.CANCELLED -> "Stopped" to if (p.sending) arrived(p) + " Your files are still here." else "Nothing was saved."
+                Outcome.CANCELLED -> "Stopped" to if (p.sending) arrived(p) + (if (files.isEmpty()) "" else " Your files are still here.") else "Nothing was saved."
                 Outcome.LOST -> "Connection lost" to if (p.sending) arrived(p) + " The rest are still here." else "The files are still chosen on $other."
                 Outcome.BUSY -> "$other is busy" to "It's in the middle of something else. Try again in a moment."
                 else -> if (p.sending) {
-                    "${files(p.failedFiles)} didn't make it" to "Send again and only ${if (p.failedFiles == 1) "that one goes" else "those go"}."
+                    "${files(p.failedFiles)} didn't make it" to p.advice(again = files.isEmpty())
                 } else {
                     "That didn't work" to "The files are still chosen on $other."
                 }
@@ -264,7 +275,7 @@ class Desk(
         Far(
             store, it, main, now, disk = { peer -> disk("far/$peer") },
             free = { id -> !hub.busy && theFar().everyone.none { p -> p.id != id && p.link.busy } },
-            events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) }, onProgress = { percent -> state = state.copy(tor = percent) },
+            events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) }, onProgress = { percent -> state = state.copy(tor = percent, trouble = it.trouble) },
             computer = true, remember = { peer, secret, computer ->
                 store.remember(peer, secret)
                 store.setComputer(peer, computer)
@@ -302,6 +313,7 @@ class Desk(
         reach()
         if (running) return
         running = true
+        work.execute { disk("").tidy() }
         if (clips != null) thread(name = "filex-clips", isDaemon = true) { watch(clips) }
         if (far != null) thread(name = "filex-network", isDaemon = true) { watchNetwork() }
     }
@@ -324,22 +336,26 @@ class Desk(
             seen = number
             val s = state
             if (!s.sharesClips || s.connected.isEmpty()) continue
-            val text = clips.read()?.replace("\r\n", "\n") ?: continue
+            val text = runCatching { clips.read()?.replace("\r\n", "\n") }.getOrNull() ?: continue
             // What just came from another device doesn't need to go back.
-            if (text != fromPhone) main { hub.clip(text) }
+            if (text == fromPhone) continue
+            main { if (Link.tooLong(text)) say("That's too much text to copy across") else hub.clip(text) { store.getsClips(it) } }
         }
     }
 
     /** Tor doesn't notice when a laptop wakes up or changes networks. */
     private fun watchNetwork() {
         var before = Lan.addresses().map { it.address }.toSet()
+        var away = false
         var at = System.currentTimeMillis()
         while (running) {
             Thread.sleep(3_000)
             val addresses = Lan.addresses().map { it.address }.toSet()
             val time = System.currentTimeMillis()
-            if (addresses != before && addresses.isNotEmpty() || time - at > 30_000) main { far?.moved() }
-            if (addresses.isNotEmpty()) before = addresses
+            // Also when it's back with the same address, like after the router was off.
+            if (addresses.isNotEmpty() && (addresses != before || away) || time - at > 30_000) main { far?.moved() }
+            away = addresses.isEmpty()
+            if (!away) before = addresses
             at = time
         }
     }
@@ -352,8 +368,13 @@ class Desk(
         work.execute {
             val read = dropped.map(::read)
             main {
+                // For whoever was picked last time, if they're still there.
+                if (state.files.isEmpty() && state.aim == null) state = state.copy(to = null, toPeer = null)
                 var files = state.files
-                for (part in read) files = (files + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(files)).distinctBy(OutFile::ref)
+                // Something that's chosen again may have changed.
+                for (part in read) part.mapTo(HashSet(), OutFile::ref).let { new -> files.filter { it.ref !in new } }.let { rest ->
+                    files = rest + if (part.firstOrNull()?.dir.isNullOrEmpty()) part.distinctBy(OutFile::ref) else part.asFolder(rest)
+                }
                 val many = files.size > MOST
                 state = state.copy(
                     adding = false, files = files.take(MOST),
@@ -399,6 +420,7 @@ class Desk(
     private fun show() {
         val s = state
         if (s.files.isEmpty() || s.aim == null || busy) return
+        state = s.copy(toPeer = s.aim?.peer)
         val link = aimed() ?: return
         shown = s.aim?.id
         link.stage(s.stage())
@@ -418,7 +440,7 @@ class Desk(
     fun aim(id: Int?) {
         if (busy) return
         hide()
-        state = state.copy(to = id, flashes = state.flashes + if (id != null && id < 0) 1 else 0)
+        state = state.copy(to = id, toPeer = state.targets.firstOrNull { it.id == id }?.peer, flashes = state.flashes + if (id != null && id < 0) 1 else 0)
         show()
     }
 
@@ -426,7 +448,7 @@ class Desk(
         if (busy) return
         hide()
         previews.clear()
-        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null)
+        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null)
     }
 
     /** [position] is how far the middle of the pile is above the bottom of the window, in dp. */
@@ -445,6 +467,21 @@ class Desk(
         state = state.copy(via = id)
         val going = hub[id]?.session?.send(state.files) == true
         if (!going) state = state.copy(notice = "The connection dropped. Try again in a moment.")
+    }
+
+    /** Whether files are on their way right now. */
+    val moving get() = busy
+
+    /** False when files are on their way. Then the person is asked first. */
+    fun mayQuit(): Boolean {
+        if (!busy) return true
+        state = state.copy(quitting = true)
+        onWanted()
+        return false
+    }
+
+    fun keepGoing() {
+        state = state.copy(quitting = false)
     }
 
     fun cancel() {
@@ -489,7 +526,7 @@ class Desk(
         caller.known = emptyList()
         caller.opens = false
         hub.start()
-        state = state.copy(devices = emptyList(), link = LinkState.Searching, hasPc = false, to = null)
+        state = state.copy(devices = emptyList(), link = LinkState.Searching, hasPc = false, to = null, toPeer = null)
         pairNew()
     }
 
@@ -511,6 +548,12 @@ class Desk(
     fun setSharesClips(shares: Boolean) {
         store.sharesClips = shares
         state = state.copy(sharesClips = shares)
+    }
+
+    /** Whether what's copied here goes to this device too. */
+    fun setGetsClips(peer: String, gets: Boolean) {
+        store.setGetsClips(peer, gets)
+        reach()
     }
 
     fun setStartsWithWindows(starts: Boolean) {
@@ -566,16 +609,17 @@ class Desk(
 
     /** Opens or closes the way to people far away, depending on who is turned on. */
     private fun reach() {
-        val far = far ?: return
+        val far = far
         val everyone = store.everyone
-        far.set(everyone.filter(store::isFar))
+        far?.set(everyone.filter(store::isFar))
         state = state.copy(
             people = everyone.map { peer ->
-                val id = far.person(peer)?.id ?: 0
-                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer), noAsk = store.isNoAsk(peer))
+                val id = far?.person(peer)?.id ?: 0
+                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far?.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer), noAsk = store.isNoAsk(peer), getsClips = store.getsClips(peer))
             }.sortedBy { it.name },
-            guests = state.guests.filterKeys { far[it] != null },
+            guests = state.guests.filterKeys { far?.get(it) != null },
         )
+        if (far == null) return
         if (state.people.any { it.on } || state.meet?.over == false) far.open() else far.close()
     }
 
@@ -584,11 +628,18 @@ class Desk(
 
     private fun sendFar(id: Int) {
         val s = state
+        if (s.files.isEmpty()) return
         val pictures = s.bundles.take(Link.MAX_ITEMS).mapIndexedNotNull { i, b -> previews[b.face.ref]?.let { i to it } }.toMap()
         far?.get(id)?.send(Parcel(s.files, s.stage(), pictures))
         previews.clear()
         // Not from [s]: what's waiting has just been added.
-        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, via = id)
+        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null, via = id)
+    }
+
+    /** What didn't get to someone goes once more. */
+    fun again(id: Int) {
+        far?.get(id)?.again()
+        finish()
     }
 
     /** Takes back what's waiting for someone. */
@@ -626,7 +677,7 @@ class Desk(
         override fun onLink(state: LinkState) = person { it.copy(link = state, name = store.name(it.peer) ?: it.name) }
 
         override fun onWaiting(parcels: List<Parcel>) = person { p ->
-            p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true)
+            p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true, stuck = parcels.firstOrNull()?.stuck)
         }
 
         override fun onRefused(parcel: Parcel) {
@@ -640,7 +691,7 @@ class Desk(
                 return
             }
             guest { it.copy(ask = ask) }
-            onTell("$name has ${files(ask.count)} for you", "Open Filex to take a look.")
+            if (!ask.again) onTell("$name has ${files(ask.count)} for you", "Open Filex to take a look.")
         }
 
         override fun onPeerStage(stage: Stage?) {
@@ -765,13 +816,28 @@ class Desk(
     }
 
     private var noticeRound = 0
+    /** The other way, while both send at once. Its turn on the screen comes when the first one is over. */
+    private var aside: Progress? = null
+    private var getting = false
     private val pace = ArrayDeque<Pair<Long, Long>>()
     private var shownAt = 0L
 
     private fun onProgress(progress: Progress) {
+        if (!progress.sending) {
+            if (!getting) state = state.copy(received = emptyList())
+            getting = !progress.finished
+        }
+        show(progress)
+    }
+
+    private fun show(progress: Progress) {
         val before = state.progress
+        if (before?.finished == false && before.sending != progress.sending) {
+            aside = progress
+            return
+        }
         val now = System.nanoTime() / 1_000_000
-        val starting = before == null || before.finished || before.sending != progress.sending
+        val starting = before == null || before.finished
         if (starting) {
             pace.clear()
             shownAt = 0
@@ -787,11 +853,16 @@ class Desk(
             state.speed
         }
         state = state.copy(
-            progress = progress, speed = if (starting) 0 else speed, notice = null,
-            received = if (starting && !progress.sending) emptyList() else state.received,
+            progress = progress, speed = if (starting) 0 else speed, notice = null, quitting = state.quitting && !progress.finished,
         )
-        // Someone far away may have been waiting for this one to finish.
-        if (progress.finished) main { far?.go() }
+        if (progress.finished) {
+            // Someone far away may have been waiting for this one to finish.
+            main { far?.go() }
+            val bad = state.scene == Scene.TROUBLE
+            if (bad) state.words().let { (title, detail) -> onTell(title, detail) }
+            aside?.let { next -> if (!bad || !next.finished) main { show(next) } }
+            aside = null
+        }
         // "Sent" has nothing left to do, so it goes by itself.
         if (progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0) {
             val round = ++tidyRound

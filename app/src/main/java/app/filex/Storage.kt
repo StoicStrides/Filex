@@ -1,5 +1,6 @@
 package app.filex
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -10,14 +11,18 @@ import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import android.util.Size
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import app.filex.core.Disk
+import app.filex.core.Facts
 import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Protocol
@@ -25,6 +30,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.nio.file.attribute.FileTime
 import java.util.concurrent.ConcurrentHashMap
 
 /** Reads the files being sent and stores the ones that arrive. Call these off the main thread. */
@@ -57,10 +65,19 @@ class Storage(
     }
 
     override fun open(ref: Any): InputStream? = when (ref) {
-        is Uri -> resolver.openInputStream(ref)
+        is Uri -> resolver.openWhole(ref)
         is File -> ref.inputStream()
         else -> null
     }
+
+    override fun look(ref: Any): Facts? = when (ref) {
+        is Uri -> runCatching { resolver.openFileDescriptor(ref, "r")?.use(::facts) }.getOrNull()
+        is File -> if (ref.isFile) Facts(ref.length(), ref.lastModified()) else null
+        else -> null
+    }
+
+    /** Null for what another app makes up as it goes, which has no length yet. */
+    private fun facts(fd: ParcelFileDescriptor) = Os.fstat(fd.fileDescriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }?.let { Facts(it.st_size, it.st_mtime * 1000) }
 
     fun describe(uri: Uri): OutFile? = runCatching {
         // Sharing apps can hand over file:// links to anything; only accept proper shared content.
@@ -140,15 +157,15 @@ class Storage(
     /** Moves an arrived file to the folder chosen for its kind, or else to the usual one. */
     override fun save(file: File, meta: Msg.Meta): Boolean {
         val kind = Kind.of(meta)
-        val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, file::inputStream) } ?: usual(file, meta, kind)
+        val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, file::inputStream) } ?: usual(file, meta, kind)
         result?.let(onReceived)
         return result != null
     }
 
-    private fun put(tree: Uri, name: String, mime: String, dir: String, kind: Kind, size: Long, open: () -> InputStream): Received? =
+    private fun put(tree: Uri, name: String, mime: String, dir: String, kind: Kind, size: Long, time: Long, open: () -> InputStream): Received? =
         runCatching {
             val place = place(tree)
-            val saved = place.put(name, dir, size, open)
+            val saved = place.put(name, dir, size, time, open)
             if (saved == null) Log.w("Filex", "Can't save in the chosen folder", place.problem)
             saved?.let { Received(TreeDocs(resolver, tree).uri(it.id), it.name, mime, dir, TreeDocs.label(tree), kind) }
         }.getOrNull()
@@ -185,6 +202,8 @@ class Storage(
                 (resolver.openOutputStream(uri) ?: throw IOException("no target")).use { i.copyTo(it, 1 shl 18) }
             }
             if (meta.size >= 0 && copied != meta.size) throw IOException("size differs")
+            // Before Android takes it in, or the gallery would show it among today's.
+            resolver.date(uri, meta.time)
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             Received(uri, meta.name, meta.mime, meta.dir, "$folder/Filex", kind)
         } catch (e: Exception) {
@@ -200,9 +219,9 @@ class Storage(
     fun move(files: List<Received>, tree: Uri, onDone: (Int) -> Unit): List<Received> {
         lookAgain()
         return files.mapIndexed { i, f ->
-            val size = runCatching { resolver.openFileDescriptor(f.uri, "r")!!.use { it.statSize } }.getOrDefault(-1)
-            val moved = if (size < 0) null else {
-                put(tree, f.name, f.mime, f.dir, f.kind, size) { resolver.openInputStream(f.uri) ?: throw IOException("gone") }
+            val facts = look(f.uri)
+            val moved = if (facts == null) null else {
+                put(tree, f.name, f.mime, f.dir, f.kind, facts.size, facts.changed) { resolver.openInputStream(f.uri) ?: throw IOException("gone") }
             }
             if (moved != null) remove(f)
             onDone(i + 1)
@@ -224,6 +243,18 @@ class Storage(
     }
 
     companion object {
+        /** Opens a photo with everything that's in it. Otherwise, Android blanks out where it was taken. */
+        fun ContentResolver.openWhole(uri: Uri): InputStream? =
+            (if (uri.authority == MediaStore.AUTHORITY) runCatching { openInputStream(MediaStore.setRequireOriginal(uri)) }.getOrNull() else null) ?: openInputStream(uri)
+
+        /** Gives a file the date that it had on the other device, as far as Android lets Filex do that. */
+        fun ContentResolver.date(uri: Uri, time: Long) {
+            if (time !in 1..System.currentTimeMillis() + 86_400_000) return
+            runCatching {
+                openFileDescriptor(uri, "rw")!!.use { Files.setLastModifiedTime(Paths.get("/proc/self/fd/${it.fd}"), FileTime.fromMillis(time)) }
+            }.onFailure { Log.i("Filex", "The date stays as it is: $it") }
+        }
+
         /** How many files can go at once from a folder. */
         const val MOST = 5_000
         private const val SIDE = 640

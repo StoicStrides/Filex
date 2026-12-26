@@ -72,12 +72,12 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getBoolean("farMobile", false)
         set(v) = p.edit { putBoolean("farMobile", v) }
 
-    /** Whether that goes on while Filex is closed. */
     /** Whether Android has asked the person if Filex may keep going out of sight. Once is enough. */
     var askedToStay: Boolean
         get() = p.getBoolean("askedToStay", false)
         set(v) = p.edit { putBoolean("askedToStay", v) }
 
+    /** Whether that goes on while Filex is closed. */
     var farAlways: Boolean
         get() = p.getBoolean("farAlways", false)
         set(v) = p.edit { putBoolean("farAlways", v) }
@@ -86,6 +86,11 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     var askedToNotify: Boolean
         get() = p.getBoolean("askedToNotify", false)
         set(v) = p.edit { putBoolean("askedToNotify", v) }
+
+    /** Whether Filex has already asked to see where photos were taken. It asks once. */
+    var askedForPlaces: Boolean
+        get() = p.getBoolean("askedForPlaces", false)
+        set(v) = p.edit { putBoolean("askedForPlaces", v) }
 
     /** Whether computers can reach this phone while Filex is closed. Off until the person wants it. */
     var background: Boolean

@@ -78,6 +78,7 @@ data class UiState(
     val farAlways: Boolean = false,
     /** How far this phone is with connecting to Tor. It's there at 100. */
     val tor: Int = 0,
+    val trouble: Trouble? = null,
     /** Someone is turned on, but there's no Wi-Fi, and mobile data isn't allowed. */
     val farPaused: Boolean = false,
     /** Who the files on the screen are for, or from: a computer's or a person's number, or [Engine.PHONE]. */
@@ -141,7 +142,7 @@ data class UiState(
     fun standing(p: Person) = when {
         p.link is LinkState.Ready -> "Connected"
         farPaused -> "Waiting for Wi-Fi"
-        tor < 100 -> "Connecting to Tor, $tor%"
+        tor < 100 -> torWords(tor, trouble)
         else -> if (p.computer) "Looking for it" else "Looking for their phone"
     }
 
@@ -169,6 +170,9 @@ data class UiState(
                 away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer) } +
                 Target(Target.SEVERAL, "Several phones", "Nearby")
         }
+
+    /** Who's still to get what didn't make it, when that's on the screen. */
+    val retry get() = people.firstOrNull { it.id == via && it.stuck != null }?.takeIf { scene == Scene.TROUBLE }
 
     /** Those who get the files with the next swipe. */
     val chosen get() = friends.filter { it.there && !it.out }
@@ -308,11 +312,11 @@ data class UiState(
                 } else {
                     "Not enough space" to "Free up space until you have ${size(p.needed)}, then try again."
                 }
-                Outcome.CANCELLED -> "Stopped" to if (p.sending) arrived(p) + " Your files are still chosen." else "Nothing was saved."
+                Outcome.CANCELLED -> "Stopped" to if (p.sending) arrived(p) + (if (files.isEmpty()) "" else " Your files are still chosen.") else "Nothing was saved."
                 Outcome.LOST -> "Connection lost" to if (p.sending) arrived(p) + " The rest are still chosen." else if (via < 0) "The files will follow by themselves." else "The rest are still chosen on $other."
                 Outcome.BUSY -> "$other is busy" to "It's in the middle of something else. Try again in a moment."
                 else -> if (p.sending) {
-                    "${files(p.failedFiles)} didn't make it" to "Send again and only ${if (p.failedFiles == 1) "that one goes" else "those go"}."
+                    "${files(p.failedFiles)} didn't make it" to p.advice(again = files.isEmpty())
                 } else {
                     "That didn't work" to "The files are still chosen on $other."
                 }

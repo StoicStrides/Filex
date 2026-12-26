@@ -39,7 +39,7 @@ class ClickTest {
         choose = { done += "choose" }, chooseFolder = { done += "folder in" }, clear = { done += "clear" }, send = { done += "send" }, cancel = { done += "cancel" },
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
-        takeBack = { done += "back $it" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
+        takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" },
@@ -129,6 +129,9 @@ class ClickTest {
         state = state.copy(people = listOf(Person("nick", "Nick", -1)))
         rule.onNodeWithText("Don't ask").performScrollTo()
         expect("no ask nick true", "Don't ask")
+        state = DeskState(link = ready, sharesClips = true, people = listOf(Person("liv", "Liv")))
+        rule.onNodeWithText("Liv").performScrollTo()
+        expect("copies liv false", "Liv")
     }
 
     @Test fun `pairing with someone far away`() {
@@ -173,5 +176,25 @@ class ClickTest {
         expect("answer false", "No thanks")
         state = DeskState(pairingPc = true)
         expect("stop pairing", "Not now")
+    }
+
+    @Test fun `what didn't make it goes again, and quitting is asked about`() {
+        val left = Progress(true, 3, 9_000_000, 2, 1, 9_000_000, Outcome.DONE)
+        val nick = Person("nick", "Nick", -1, LinkState.Ready("Nick", true), waiting = 1, stuck = left)
+        state = DeskState(people = listOf(nick), via = -1, progress = left)
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.onNodeWithText("Try again and only that one goes.").assertExists()
+        expect("again -1", "Try again")
+        expect("finish", "Not now")
+        state = state.copy(progress = null)
+        rule.onNodeWithText("Didn't get there").assertExists()
+        expect("again -1", "Try again")
+        expect("back -1", "Cancel")
+        state = DeskState(people = listOf(nick), via = -1, progress = left.copy(outcome = Outcome.RUNNING), quitting = true)
+        rule.onNodeWithText("The rest goes when Filex is open again.").assertExists()
+        expect("keep going", "Keep going")
+        expect("quit", "Quit anyway")
+        state = state.copy(quitting = false)
+        expect("cancel", "Cancel")
     }
 }

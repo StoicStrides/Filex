@@ -27,6 +27,8 @@ abstract class TorNode : Node {
     protected abstract fun door(onStreams: (Streams) -> Unit): Pair<String, AutoCloseable>
 
     @Volatile private var turn = 0
+    @Volatile final override var trouble: Trouble? = null
+        private set
     /** The latest door for each address. */
     private val doors = ConcurrentHashMap<String, AutoCloseable>()
     private val forgetting = Forgetting { runCatching { control().signal("NEWNYM") } }
@@ -35,7 +37,9 @@ abstract class TorNode : Node {
         val mine = ++turn
         thread(name = "filex-tor", isDaemon = true) {
             var told = -1
+            var toldAt = System.nanoTime()
             while (mine == turn) {
+                var clock = false
                 val now = runCatching {
                     val c = control()
                     if (mine == turn && c.getConf("DisableNetwork").firstOrNull()?.value != "0") {
@@ -43,13 +47,20 @@ abstract class TorNode : Node {
                         // Forget the ways to others from last time. They're often out of date by now.
                         forgetting.now()
                     }
-                    val percent = Regex("PROGRESS=(\\d+)").find(c.getInfo("status/bootstrap-phase"))?.groupValues?.get(1)?.toInt() ?: 0
+                    val line = c.getInfo("status/bootstrap-phase")
+                    clock = line.contains("clock skew", ignoreCase = true) || line.contains("CLOCK_SKEW")
+                    val percent = Regex("PROGRESS=(\\d+)").find(line)?.groupValues?.get(1)?.toInt() ?: 0
                     if (percent == 100 && c.getInfo("status/circuit-established") != "1") 99 else percent
                 }.getOrDefault(0)
                 // Tor finds a new way by itself after a hiccup. What's connected is still connected.
-                if (now > told && mine == turn) {
-                    told = now
-                    onProgress(now)
+                val why = if (maxOf(now, told) == 100) null else if (clock) Trouble.CLOCK else if (now <= told && System.nanoTime() - toldAt > STUCK_NS) Trouble.BLOCKED else null
+                if ((now > told || why != trouble) && mine == turn) {
+                    if (now > told) {
+                        told = now
+                        toldAt = System.nanoTime()
+                    }
+                    trouble = why
+                    onProgress(told)
                 }
                 Thread.sleep(if (told == 100) 30_000 else 500)
             }
@@ -59,6 +70,7 @@ abstract class TorNode : Node {
     /** Tor stays in memory without a connection, which costs nothing and makes the next start quick. */
     override fun close() {
         turn++
+        trouble = null
         runCatching { control().setConf("DisableNetwork", "1") }
     }
 
@@ -129,6 +141,9 @@ abstract class TorNode : Node {
     companion object {
         /** This phone, where Tor listens. Not getLoopbackAddress(), which is ::1 on Android, and nobody answers there. */
         val HERE: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+
+        /** Getting no further for this long means that something is in the way. */
+        private const val STUCK_NS = 45_000_000_000
 
         /** On the private address, so it can't clash with anything. */
         const val PORT = 47_802

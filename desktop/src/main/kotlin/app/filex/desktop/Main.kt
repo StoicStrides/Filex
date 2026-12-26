@@ -34,8 +34,6 @@ import app.filex.Onion
 import app.filex.core.Handshake
 import app.filex.core.LinkState
 import app.filex.list
-import kotlinx.coroutines.delay
-import org.jetbrains.skia.Image
 import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.FileDialog
@@ -47,16 +45,20 @@ import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
 import java.io.DataInputStream
 import java.io.File
+import java.io.IOException
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.swing.JFileChooser
+import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
+import kotlinx.coroutines.delay
+import org.jetbrains.skia.Image
 
 private val version = System.getProperty("filex.version") ?: "test"
 
@@ -75,7 +77,13 @@ fun main(args: Array<String>) {
     show.delete()
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
     val clips = if (onWindows) runCatching { WindowsClips() }.getOrNull() else null
-    val desk = Desk(Store(home), home, { SwingUtilities.invokeLater(it) }, clips = clips, node = Tor.program()?.let { Tor(it, home) })
+    val store = try {
+        Store(home)
+    } catch (_: IOException) {
+        JOptionPane.showMessageDialog(null, "Another program is using Filex's settings. Try again in a moment.", "Filex", JOptionPane.ERROR_MESSAGE)
+        exitProcess(1)
+    }
+    val desk = Desk(store, home, { SwingUtilities.invokeLater(it) }, clips = clips, node = Tor.program()?.let { Tor(it, home) })
     SwingUtilities.invokeLater(desk::start)
     // Started along with Windows, it waits by the clock instead of opening a window.
     run(desk, show, quiet = "--quiet" in args)
@@ -95,6 +103,19 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         width = 480.dp, height = minOf(840, room.height - 40).dp, position = WindowPosition(androidx.compose.ui.Alignment.Center),
     )
     val s = desk.state
+    // Windows shuts down, or an update is about to replace Filex.
+    val ending = remember {
+        if (!onWindows) null else runCatching {
+            Ending {
+                val done = CountDownLatch(1)
+                SwingUtilities.invokeLater { runCatching(desk::stop); done.countDown() }
+                done.await(3, TimeUnit.SECONDS)
+                thread { exitProcess(0) }
+            }
+        }.getOrNull()
+    }
+    val moving = s.progress?.finished == false
+    LaunchedEffect(moving) { ending?.moving = moving }
     fun quit() {
         desk.stop()
         exitApplication()
@@ -113,9 +134,9 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
-            if (leaving && !desk.waits) {
+            if (leaving && !desk.waits && !desk.moving) {
                 delay(5_000)
-                if (leaving && !desk.waits) quit()
+                if (leaving && !desk.waits && !desk.moving) quit()
             }
         }
     }
@@ -123,11 +144,14 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         icon, tray, tooltip = "Filex" + if (s.names.isEmpty()) "" else ", connected to ${s.names.list()}", onAction = ::bringBack,
     ) {
         Item("Open Filex", onClick = ::bringBack)
-        Item("Quit", onClick = ::quit)
+        Item("Quit") { if (desk.mayQuit()) quit() }
     }
     Window(
         onCloseRequest = {
-            if (!desk.state.staysOpen && !desk.waits) return@Window quit()
+            if (!desk.state.staysOpen) {
+                if (!desk.mayQuit()) return@Window
+                if (!desk.waits) return@Window quit()
+            }
             visible = false
             leaving = !desk.state.staysOpen
             if (!desk.store.saidItStays || leaving) {
@@ -177,7 +201,7 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
                 stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
-                copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, setFar = desk::setFar,
+                copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, again = desk::again, keepGoing = desk::keepGoing, quit = ::quit, setGetsClips = desk::setGetsClips, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },

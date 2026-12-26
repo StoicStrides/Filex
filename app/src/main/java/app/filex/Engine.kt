@@ -128,7 +128,7 @@ class Engine(
         disk = { peer -> storage.inboxFrom(peer) },
         free = { id -> !link.busy && !crowd.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
         events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) },
-        onProgress = { percent -> _state.update { it.copy(tor = percent) } },
+        onProgress = { percent -> _state.update { it.copy(tor = percent, trouble = node.trouble) } },
         remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
         asks = { it !in prefs.noAsk },
         shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver) { Kind.entries.mapNotNull(prefs::place) }),
@@ -167,6 +167,9 @@ class Engine(
 
     /** Asks once, for people who gave the other permissions before this one existed. */
     fun shouldAskToNotify() = !prefs.askedToNotify.also { prefs.askedToNotify = true }
+
+    /** Asks once, when photos are shared, whether their place can stay in them. */
+    fun shouldAskForPlaces() = !prefs.askedForPlaces.also { prefs.askedForPlaces = true }
 
     /** Where the other phone's pile is. Apart from the rest, because it changes with every frame. */
     val peerDrag = mutableFloatStateOf(FAR)
@@ -268,7 +271,7 @@ class Engine(
         val away = if (prefs.farAlways) s.people.filter { it.on } else emptyList()
         val there = (if (home) s.computers.map { it.name } else emptyList()) + away.filter { it.link is LinkState.Ready }.map { it.name }
         val hoped = (if (home) listOf("your computer") else emptyList()) + away.map { it.name }
-        val queue = s.people.filter { it.waiting > 0 }
+        val queue = s.people.filter { it.waiting > 0 && it.stuck == null }
         val before = LinkService.standby.value
         LinkService.standby.value = if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty() && !far.waits) null else {
             LinkService.Standby(if (queue.isNotEmpty()) "${files(queue.sumOf { it.waiting })} waiting for ${queue.map { it.name }.list()}" else if (hoped.isEmpty()) "Files are waiting" else if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
@@ -343,9 +346,12 @@ class Engine(
             _state.update { it.tidied().copy(adding = true) }
             val (found, problem) = withContext(Dispatchers.IO) { read() }
             _state.update {
+                // Something that's chosen again may have changed.
+                val new = found.mapTo(HashSet(), OutFile::ref)
+                val rest = it.files.filter { f -> f.ref !in new }
                 it.copy(
                     adding = false, notice = problem ?: it.notice,
-                    files = (it.files + if (found.firstOrNull()?.dir.isNullOrEmpty()) found else found.asFolder(it.files)).distinctBy(OutFile::ref),
+                    files = rest + if (found.firstOrNull()?.dir.isNullOrEmpty()) found.distinctBy(OutFile::ref) else found.asFolder(rest),
                 )
             }
             loadImages()
@@ -564,6 +570,8 @@ class Engine(
     fun send() {
         if (_state.value.gathering) return share(_state.value.chosen)
         val files = _state.value.files
+        // Whoever it was for has gone just now.
+        if (!_state.value.armed) return
         tidy?.cancel()
         if (_state.value.via < 0) return sendFar()
         batch = files
@@ -575,6 +583,7 @@ class Engine(
     /** Leaves the files with the connection, which sends them when the other person is there and says yes. */
     private fun sendFar() {
         val s = _state.value
+        if (s.files.isEmpty()) return
         val pictures = s.bundles.take(Link.MAX_ITEMS).mapIndexedNotNull { i, b -> previews[b.face.ref]?.let { i to it } }.toMap()
         far[s.via]?.send(Parcel(s.files, s.stage(), pictures))
         previews.clear()
@@ -585,6 +594,12 @@ class Engine(
 
     /** Whether to ask now if Filex may keep going out of sight. Only the first time that something has to wait. */
     fun asksToStay() = (far.waits && !prefs.askedToStay).also { if (it) prefs.askedToStay = true }
+
+    /** What didn't get to someone goes once more. */
+    fun again(id: Int) {
+        far[id]?.again()
+        finish()
+    }
 
     /** Takes back what's waiting for someone. */
     fun takeBack(id: Int) = far[id]?.cancel()
@@ -967,7 +982,7 @@ class Engine(
         }
 
         override fun onWaiting(parcels: List<Parcel>) {
-            person { p -> p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true) }
+            person { p -> p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true, stuck = parcels.firstOrNull()?.stuck) }
             if (parcels.any { it.loose } && visible) notice("There's no room to keep these, so leave Filex open")
             keepConnected()
             if (!far.waits) windDown()
@@ -983,6 +998,8 @@ class Engine(
             if (ask == null) return _state.update { it.copy(guests = it.guests - id) }
             guest { it.copy(ask = ask) }
             if (visible) return haptics.land()
+            // The notification is there already, or they've seen it.
+            if (ask.again) return
             val name = _state.value.people.firstOrNull { it.id == id }?.name ?: return
             LinkService.tell(app, "$name has ${files(ask.count)} for you", "Open Filex to take a look.", asks = true)
         }
@@ -1046,16 +1063,33 @@ class Engine(
 
     private val pace = ArrayDeque<Pair<Long, Long>>()
     private var shownAt = 0L
+    /** The other way, while both send at once. Its turn on the screen comes when the first one is over. */
+    private var aside: Progress? = null
+    private var getting = false
 
     private fun onProgress(progress: Progress) {
+        if (!progress.sending) {
+            if (!getting) {
+                storage.lookAgain()
+                if (!progress.again) _state.update { it.copy(received = emptyList()) }
+            }
+            getting = !progress.finished
+        }
+        show(progress)
+    }
+
+    private fun show(progress: Progress) {
         val before = _state.value.progress
+        if (before?.finished == false && before.sending != progress.sending) {
+            aside = progress
+            return
+        }
         val now = SystemClock.elapsedRealtime()
-        val starting = before == null || before.finished || before.sending != progress.sending
+        val starting = before == null || before.finished
         if (starting) {
             pace.clear()
             shownAt = 0
             tidy?.cancel()
-            if (!progress.sending) storage.lookAgain()
             // In a pocket, one buzz at the end is enough.
             if (visible && !progress.sending && !progress.finished) haptics.land()
         } else if (visible && progress.doneFiles > before!!.doneFiles && !progress.finished) {
@@ -1075,7 +1109,7 @@ class Engine(
             it.copy(
                 progress = progress, speed = if (starting) 0 else speed, notice = null,
                 armed = it.armed && progress.sending && !progress.finished,
-                received = if (starting && !progress.sending && !progress.again) emptyList() else it.received, moved = if (starting) null else it.moved,
+                moved = if (starting) null else it.moved,
             )
         }
         if (progress.finished) ended(progress) else showOutside(progress)
@@ -1088,6 +1122,8 @@ class Engine(
         // Someone far away may have said yes in the meantime.
         handler.post { far.go() }
         if (!visible) _state.value.words().let { (title, detail) -> LinkService.tell(app, title, detail) }
+        aside?.let { next -> if (_state.value.scene != Scene.TROUBLE || !next.finished) handler.post { show(next) } }
+        aside = null
         // "Sent" has nothing left to do, so it goes by itself.
         if (good && p.sending) later(6_000) { it.tidied() }
     }

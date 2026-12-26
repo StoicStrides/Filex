@@ -19,10 +19,13 @@ both phones. Both need the same version.
 up with their name, and one swipe sends to all of them, up to seven. Tap a name to leave someone out. Your
 phone opens a private Wi-Fi network for everybody, so it works anywhere.
 
-Files are copied byte for byte. Photos go to `Pictures/Filex`, videos to `Movies/Filex`, music to
+Files are copied byte for byte, and keep their date. Photos go to `Pictures/Filex`, videos to `Movies/Filex`, music to
 `Music/Filex` and everything else to `Download/Filex`. Whole folders arrive with everything in its
 place. An album goes with the music, and any other folder to `Download/Filex`. After something
 arrives it can be moved to another folder, and **Settings** has a place to save for each kind.
+
+Android takes the location out of photos before other apps see them. To keep it, allow that when you share a photo with
+Filex for the first time, or choose **Include location** in Android's photo picker, on phones that have that.
 
 Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
@@ -44,7 +47,8 @@ PC, Filex can start along with Windows.
 **From one PC to another:** in Settings, click **Pair another PC** on both, and check that both show the same code.
 If Windows asks, allow Filex. When there's more than one device around, pick who gets the files.
 
-**Copied text:** in Settings on the PC, choose **Send it to my devices**. Another PC needs that on too. From the phone it takes one tap,
+**Copied text:** in Settings on the PC, choose **Send it to my devices**. Another PC needs that on too. Below it, turn off
+any device that shouldn't get it. From the phone it takes one tap,
 because Android doesn't let apps read the clipboard in the background: use the **Send clipboard** tile, or
 select text and choose **Send to PC**. What password managers mark as private is never sent from the PC.
 
@@ -65,7 +69,8 @@ Tor's relays pass everything on, but they can't read it or tell who it's from an
 seven routes at once, which reaches about 5 MB/s when both internet connections allow it.
 
 Once you've sent something, you can close Filex. It stays around until everything has gone, picks up where it was after a
-restart, and tells you how it went. If you restart the device, Filex has to run again for that.
+restart, and tells you how it went. If you restart the device, Filex has to run again for that. Whatever couldn't be saved
+over there stays in the list with **Try again**.
 
 **For devices of your own**, like a PC at home while you're out with your laptop: turn on **Don't ask** for the laptop on
 that PC, and its files are saved without anyone there to say yes. Leave it off for everyone else.
@@ -86,6 +91,7 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 - Everything between the phones is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 
+- The phone app asks to see where photos were taken, only so that it can pass them on whole. It never reads that itself.
 - A phone only listens for a computer after you've paired one, and only on the home network. The same goes for a PC.
 - Copied text goes straight to the paired device, encrypted, and is never stored or logged.
 

@@ -59,11 +59,16 @@ data class Stage(val count: Int, val bytes: Long, val items: List<Item>, val glo
     data class Item(val name: String, val mime: String, val count: Int = 0)
 }
 
+/** How long a file is right now, and when it was last changed, in milliseconds since 1970. */
+data class Facts(val size: Long, val changed: Long)
+
 interface Disk {
     val room: Long
     /** Holds files while they arrive. */
     val inbox: File
     fun open(ref: Any): InputStream?
+    /** Has another look at a file, as it can have changed since it was chosen. Null when that can't be told. */
+    fun look(ref: Any): Facts? = null
     /** Moves an arrived file to where the person will find it. */
     fun save(file: File, meta: Msg.Meta): Boolean
 }
@@ -148,6 +153,8 @@ class Link(
 
     /** Parcels that the person has said yes to, and files that were saved from them. */
     private val agreed = HashSet<String>()
+    /** Parcels that the person was asked about, whatever they said. */
+    private val askedFor = HashSet<String>()
     private val savedTags = Collections.synchronizedSet(LinkedHashSet<Long>())
 
     /** Saves files one by one. It outlives a connection, so that the next one knows what was saved. */
@@ -162,7 +169,11 @@ class Link(
         if (far) {
             // What was cut short stays for a while, in case the rest still comes.
             val old = System.currentTimeMillis() - KEEP_MS
-            disk.inbox.listFiles { f -> !f.name.endsWith(PART) && !Basket.isMark(f) || f.lastModified() < old }?.forEach { it.delete() }
+            disk.inbox.listFiles { f -> !f.name.endsWith(PART) && !Basket.isMark(f) && f.name != TAGS || f.lastModified() < old }?.forEach { it.delete() }
+            // Also from before Filex was closed, or something could come twice.
+            val tags = runCatching { File(disk.inbox, TAGS).readLines().mapNotNull(String::toLongOrNull) }.getOrDefault(emptyList())
+            savedTags += tags.takeLast(MOST_TAGS)
+            if (tags.size > MOST_TAGS * 2) runCatching { File(disk.inbox, TAGS).writeText(tags.takeLast(MOST_TAGS).joinToString("") { "$it\n" }) }
         } else {
             disk.inbox.deleteRecursively()
         }
@@ -332,15 +343,14 @@ class Link(
         @Volatile var gaveUpWifi = false
             private set
 
-        private inner class Incoming(val file: File, @Volatile var pipe: Pipe, from: Long = 0, val tag: Long = 0, val basket: Basket? = null) {
-            private val stream = if (basket == null) FileOutputStream(file, from > 0) else null
+        private inner class Incoming(val file: File, @Volatile var pipe: Pipe, from: Long = 0, val tag: Long = 0, val basket: Basket? = null, @Volatile var failed: Boolean = false) {
+            private val stream = if (basket == null && !failed) FileOutputStream(file, from > 0) else null
             val out: OutputStream get() = stream!!
             private var read = from
             /** How much of it is here. */
             var bytes: Long
                 get() = basket?.bytes ?: read
                 set(v) { read = v }
-            @Volatile var failed = false
             @Volatile var unwanted = false
             var reportedAt = 0L
 
@@ -362,6 +372,8 @@ class Link(
         @Volatile private var ending = false
         private var theyRest = false
         private val mark = Protocol.hex(Handshake.random(4))
+        /** Which file goes by which name while it's on its way. Two can be called the same, and be as long. */
+        private val names = HashMap<String, Long>()
         private val tags = ConcurrentHashMap<Long, Long>()
 
         // Several routes at once, from far away.
@@ -510,13 +522,25 @@ class Link(
                 return main { if (conn === this) session?.onKnown(id, size) }
             }
             tags[id] = tag
-            val file = File(disk.inbox, key + PART)
             incoming.remove(id)?.fail()
+            // Another one with the same name and size may still be coming in.
+            val file = File(disk.inbox, key + PART).takeIf { f -> incoming.values.none { it.file == f } } ?: File(disk.inbox, "$mark-$id$PART")
             val inPieces = data.hasRemaining() && data.get().toInt() == 1
             Basket.clean(file)
             val start = if (from > 0 && file.length() >= from && cut(file, from)) from else 0
-            incoming[id] = Incoming(file, pipe, start, tag, if (inPieces) Basket(file, start, size) else null).also { if (start != from) it.fail() }
+            incoming[id] = fresh(file, pipe, start, tag, if (inPieces) size else null).also { if (start != from) it.fail() }
             began(id)
+        }
+
+        /** With a [size], it comes in pieces. When there's no place for it, that's only the end of this one file. */
+        private fun fresh(file: File, pipe: Pipe, start: Long = 0, tag: Long = 0, size: Long? = null): Incoming {
+            // Android can empty the place where files come in.
+            disk.inbox.mkdirs()
+            return try {
+                Incoming(file, pipe, start, tag, size?.let { Basket(file, start, it) })
+            } catch (_: java.io.IOException) {
+                Incoming(file, pipe, start, tag, failed = true)
+            }
         }
 
         private fun began(id: Long) = synchronized(begun) {
@@ -540,7 +564,8 @@ class Link(
                     f.fail()
                 }
                 report(id, f)
-                if (f.basket.complete) finish(id, f, true)
+                // What says that this was all of it can be here before the last pieces are.
+                if (f.basket.complete) finish(id, f, true) else if (f.failed && f.basket.total >= 0) finish(id, f, false)
             }
             // Also when it isn't needed any more, so that the route has room for something else.
             val n = if (pipe === bluetooth) ++mainPieces else pieces.computeIfPresent(pipe) { _, n -> n + 1 } ?: return
@@ -573,16 +598,19 @@ class Link(
         private fun onResume(pipe: Pipe, data: ByteBuffer) {
             val id = data.long
             val from = data.long
-            val f = incoming.computeIfAbsent(id) { Incoming(File(disk.inbox, "$id.part"), bluetooth) }
+            val f = incoming.computeIfAbsent(id) { fresh(place(id), bluetooth) }
             val end = System.nanoTime() + 15_000_000_000
             while (f.bytes < from && !f.failed && !f.unwanted && System.nanoTime() < end) Thread.sleep(5)
             if (f.bytes != from && !f.failed && !f.unwanted) return pipe.close()
             f.pipe = pipe
         }
 
+        /** The last connection may still be busy saving a file with the same number. */
+        private fun place(id: Long) = File(disk.inbox, "$mark-$id$PART")
+
         private fun onChunk(pipe: Pipe, data: ByteBuffer) {
             val id = data.long
-            val f = incoming.computeIfAbsent(id) { Incoming(File(disk.inbox, "$id.part"), pipe) }
+            val f = incoming.computeIfAbsent(id) { fresh(place(id), pipe) }
             if (f.failed) return
             if (f.unwanted) return f.fail()
             val size = data.remaining()
@@ -608,7 +636,7 @@ class Link(
             val id = data.long
             val complete = data.get().toInt() == 1
             // An empty file has no chunks.
-            finish(id, incoming[id] ?: Incoming(File(disk.inbox, "$id.part"), pipe).also { incoming[id] = it }, complete)
+            finish(id, incoming[id] ?: fresh(place(id), pipe).also { incoming[id] = it }, complete)
         }
 
         private fun finish(id: Long, f: Incoming, complete: Boolean) {
@@ -732,11 +760,14 @@ class Link(
         override fun onUnsent(unsent: List<OutFile>) = events.onUnsent(unsent)
 
         override fun onAsked(ask: Ask?) {
-            events.onAsked(ask)
+            events.onAsked(ask?.copy(again = !askedFor.add(asking)))
             expect(ask?.bytes ?: 0)
         }
-        override fun asks(parcel: String) = far && parcel !in agreed && asks()
+        override fun asks(parcel: String) = (far && parcel !in agreed && asks()).also { if (it) asking = parcel }
+        private var asking = ""
         override fun knows(parcel: String) = parcel in agreed
+        override fun had(tag: Long) = tag in savedTags
+        override val describes get() = true
         override fun agreed(parcel: String) {
             if (far) agreed += parcel
         }
@@ -872,11 +903,13 @@ class Link(
             incoming.values.forEach { it.unwanted = true }
         }
 
-        override fun room() = if (free()) disk.room else Transport.BUSY
+        /** What came before the connection dropped is there already, so there has to be room only for the rest. */
+        override fun room() = if (!free()) Transport.BUSY else disk.room + if (far) disk.inbox.listFiles { f -> f.name.endsWith(PART) }.orEmpty().sumOf { it.length() } else 0
 
-        override fun sendFile(id: Long, file: OutFile) {
+        override fun sendFile(id: Long, chosen: OutFile) {
             val stop = stops.get()
             val head = ByteBuffer.allocate(8).putLong(id).array()
+            var file = chosen
             if (!direct && holdUntil == 0L) {
                 holdUntil = System.nanoTime() + holdMs * 1_000_000
                 hurryWifi()
@@ -890,9 +923,12 @@ class Link(
                     while (!direct && file.size > SMALL && control === bluetooth && !gaveUpWifi && stops.get() == stop && System.nanoTime() < holdUntil) Thread.sleep(20)
                     pipe = control
                     carrying = pipe
+                    val facts = disk.look(file.ref)
+                    if (facts != null && facts.size >= 0) file = file.copy(size = facts.size)
+                    pipe.write(SESSION, Protocol.encode(file.meta(id, facts?.changed ?: 0)))
                     if (far) {
                         total = begin(pipe, id, file, stop)
-                        if (total != KNOWN && canSpread) return@execute inPieces(id, file, total, stop)
+                        if (total != KNOWN && canSpread) return@execute inPieces(id, file, facts, total, stop)
                         if (total == KNOWN) return@execute main { if (conn === this) session?.run { onSentBytes(id, file.size); onSent(id, true) } }
                     }
                     (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
@@ -906,8 +942,9 @@ class Link(
                                 carrying = pipe
                                 buffer = ByteArray(pipe.chunk)
                             }
-                            val n = input.read(buffer)
-                            if (n < 0) break
+                            // Never more than was said, even if it grows in the meantime.
+                            val n = input.read(buffer, 0, if (file.size < 0) buffer.size else minOf(buffer.size.toLong(), file.size - total).toInt())
+                            if (n <= 0) break
                             if (stops.get() != stop) throw java.io.IOException("cancelled")
                             pipe.write(CHUNK, head, buffer, n)
                             total += n
@@ -919,6 +956,7 @@ class Link(
                             }
                         }
                     }
+                    same(file, facts, total)
                     true
                 } catch (_: Exception) {
                     false
@@ -936,10 +974,19 @@ class Link(
             }
         }
 
+        /** A file that was changed while it was being read is neither the old one nor the new one. */
+        private fun same(file: OutFile, facts: Facts?, read: Long) {
+            if (file.size >= 0 && read != file.size || facts != null && disk.look(file.ref) != facts) throw java.io.IOException("changed in the meantime")
+        }
+
+        /** What a file goes by on the other side while only part of it is there. */
+        private fun nameOf(file: OutFile): String =
+            generateSequence(1) { it + 1 }.map { key(file, it) }.first { names.getOrPut(it) { file.tag } == file.tag }
+
         /** Says which file comes now, and returns how much of it the other phone already has. */
         private fun begin(pipe: Pipe, id: Long, file: OutFile, stop: Int): Long {
             val there = runCatching { have.get(60, TimeUnit.SECONDS) }.getOrDefault(Have(emptyMap(), emptySet()))
-            val name = key(file)
+            val name = nameOf(file)
             val from = if (file.tag != 0L && file.tag in there.saved) KNOWN else there.parts[name]?.let { (bytes, theirs) ->
                 // It has to be the same file up to there, and not another one with the same name.
                 bytes.takeIf { it in 1..file.size && stops.get() == stop }
@@ -950,15 +997,16 @@ class Link(
         }
 
         /** Hands a file to the routes, piece by piece. Returns when they have all of it, so that the next one can follow. */
-        private fun inPieces(id: Long, file: OutFile, from: Long, stop: Int) {
+        private fun inPieces(id: Long, file: OutFile, facts: Facts?, from: Long, stop: Int) {
             sizes[id] = from to file.size
             val wanted = { stops.get() == stop }
             var at = from
             val ok = runCatching {
                 (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
                     if (from > 0) skip(input, from)
-                    while (true) {
-                        val buffer = ByteArray(Lanes.PIECE)
+                    // Never more than was said, even if it grows in the meantime.
+                    while (at != file.size) {
+                        val buffer = ByteArray(if (file.size < 0) Lanes.PIECE else minOf(Lanes.PIECE.toLong(), file.size - at).toInt())
                         var n = 0
                         while (n < buffer.size) {
                             val got = input.read(buffer, n, buffer.size - n)
@@ -971,6 +1019,7 @@ class Link(
                         if (n < buffer.size) break
                     }
                 }
+                same(file, facts, at)
             }.isSuccess
             if (!ok) lanes.forget(id)
             val whole = ByteBuffer.allocate(16).putLong(id).putLong(if (ok) at else -1).array()
@@ -1097,9 +1146,10 @@ class Link(
 
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
             val file = arrived.remove(id) ?: return done(false)
-            val tag = tags.remove(id) ?: 0
+            val tag = tags.remove(id) ?: meta.tag
             saver.execute {
                 val ok = runCatching { disk.save(file, meta) }.getOrDefault(false)
+                if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
                 if (ok && tag != 0L) synchronized(savedTags) {
                     savedTags += tag
                     if (savedTags.size > MOST_TAGS) savedTags.iterator().run { next(); remove() }
@@ -1129,8 +1179,8 @@ class Link(
     }.getOrDefault(Have(emptyMap(), emptySet()))
 
     /** What a file is called while only part of it is there. */
-    private fun key(f: OutFile) = Protocol.hex(
-        MessageDigest.getInstance("SHA-256").digest("${f.dir}/${f.name}\n${f.size}".toByteArray()).copyOf(16),
+    private fun key(f: OutFile, n: Int) = Protocol.hex(
+        MessageDigest.getInstance("SHA-256").digest(("${f.dir}/${f.name}\n${f.size}" + if (n > 1) "\n$n" else "").toByteArray()).copyOf(16),
     )
 
     /** The SHA-256 of the first [most] bytes, with how many there were. */
@@ -1197,6 +1247,7 @@ class Link(
         private const val CLIP = 12
         private const val RESTING = 13
         private const val MAX_CLIP = 900_000
+        fun tooLong(text: String) = text.length > MAX_CLIP || text.toByteArray().size > MAX_CLIP
 
         /** Once a minute is enough to notice that a phone has gone, and lets it sleep in between. */
         private const val REST_BEAT_MS = 60_000L
@@ -1228,6 +1279,8 @@ class Link(
         private const val MUCH = 15_000_000L
         private const val MOST_SWAPS = 10
         private const val PART = ".part"
+        /** Remembers what has been saved. */
+        const val TAGS = "saved"
         private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
         private const val MOST_PARTS = 20
         private const val MOST_TAGS = 5_000

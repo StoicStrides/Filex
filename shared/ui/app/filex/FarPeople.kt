@@ -33,6 +33,14 @@ fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, se
     }
 }
 
+/** Which devices get what's copied here. */
+@Composable
+fun ClipPeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
+        for (p in people) Toggle(p.name, null, p.getsClips) { feel.press(); set(p.peer, it) }
+    }
+}
+
 @Composable
 private fun Toggle(title: String, detail: String?, on: Boolean, inside: Boolean = false, set: (Boolean) -> Unit) {
     val tone = LocalTone.current

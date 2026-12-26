@@ -121,6 +121,8 @@ class FarTest {
         return a to b
     }
     private fun file(name: String, size: Int) = OutFile(Random.nextBytes(size), name, "image/jpeg", size.toLong())
+    /** What's still lying where files come in, apart from the list of what has been saved. */
+    private fun FarPhone.left() = dir.walkTopDown().filter { it.isFile && it.name != "saved" }.toList()
     private fun FarPhone.got(f: OutFile) {
         val mine = saved.filter { it.first == f.name }
         assertEquals("${f.name} arrived once", 1, mine.size)
@@ -201,7 +203,7 @@ class FarTest {
         assertEquals("asked once", 1, b.asks.get())
         assertTrue(b.history.last().again && !b.history[0].again)
         assertTrue("sent ${net.bytes.get()} for 12 MB", net.bytes.get() < 13_500_000)
-        assertEquals("nothing left behind", 0, b.dir.walkTopDown().count { it.isFile })
+        assertTrue("nothing left behind", b.left().isEmpty())
     }
 
     @Test fun `the phone that sends can be the first to notice`() {
@@ -379,7 +381,7 @@ class FarTest {
         b.answer(true)
         until("sent", 30) { b.saved.size == 1 && a.waiting.isEmpty() }
         b.got(next)
-        until("nothing left") { b.dir.walkTopDown().count { it.isFile } == 0 }
+        until("nothing left") { b.left().isEmpty() }
         // Small enough to be in line completely when it's stopped.
         net.delay = { 2_000 }
         a.send(b, file("c.mp4", 400_000))
@@ -389,7 +391,7 @@ class FarTest {
         Thread.sleep(300)
         b.on { far.everyone.first().link.session!!.cancel() }
         until("stopped") { b.progress?.outcome == Outcome.CANCELLED && a.progress?.outcome == Outcome.CANCELLED }
-        until("nothing left") { b.dir.walkTopDown().count { it.isFile } == 0 }
+        until("nothing left") { b.left().isEmpty() }
         assertEquals(1, b.saved.size)
     }
 
@@ -495,10 +497,11 @@ class FarTest {
         val files = ConcurrentHashMap<String, ByteArray>()
         val loose = CopyOnWriteArrayList<Any>()
         val held = CopyOnWriteArrayList<Any>()
+        /** They're on a drive that isn't there right now. */
+        @Volatile var away = false
         private fun name(ref: Any) = files.entries.firstOrNull { it.value === ref }?.key
         override fun write(ref: Any) = name(ref) ?: "f${files.size}".also { files[it] = ref as ByteArray }
         override fun read(text: String): Any = files[text] ?: text
-        override fun there(ref: Any) = ref is ByteArray || ref is File && ref.isFile
         override fun open(ref: Any) = (ref as ByteArray).inputStream()
         override fun hold(refs: List<Any>) = refs.filter { r -> loose.any { it === r } }.also { held.addAll(refs - it.toSet()) }
         override fun letGo(refs: List<Any>, others: Set<Any>) { held.removeAll((refs - others).toSet()) }
@@ -506,7 +509,7 @@ class FarTest {
 
     private val known = Known()
     private fun keeper(dir: File, room: Long = 100_000_000_000) =
-        FarPhone("a".repeat(16), "Oppo", tmp.newFolder(), net.Side(), shelf = Shelf(dir, known) { room }).also { phones += it }
+        FarPhone("a".repeat(16), "Oppo", tmp.newFolder(), net.Side(), shelf = Shelf(dir, known) { room }).also { phones += it; it.reads = { !known.away } }
 
     /** One that keeps what waits, and someone who isn't there yet. */
     private fun waiting(dir: File, room: Long = 100_000_000_000): Pair<FarPhone, FarPhone> {
@@ -636,11 +639,7 @@ class FarTest {
         until("turned off") { dir.all().isEmpty() && known.held.isEmpty() }
         a.on { far.set(listOf(b.myId)) }
         assertTrue(a.waiting.isEmpty() || a.on { !far.waits })
-        put()
-        // Deleted on the phone in the meantime.
-        known.files.clear()
         val c = a.again(dir)
-        until("nothing to send") { !c.on { far.waits } && dir.all().isEmpty() }
         // Someone who was turned off while Filex wasn't there, a list that was cut short, and a leftover copy.
         File(dir, "c".repeat(16) + ".json").writeText("{}")
         File(dir, b.myId + ".json").writeText("{\"parcels\":[{\"id\"")
@@ -881,5 +880,210 @@ class FarTest {
         files.forEach { b.got(it) }
         assertEquals(1, b.asks.get())
         println("$cuts cuts")
+    }
+
+    // --- What the audit of December 2026 found -----------------------------------------------
+
+    private fun FarPhone.agree(what: String = "asked") {
+        until(what) { ask != null }
+        answer(true)
+    }
+
+    @Test fun `a file that's edited while it waits goes the way it is now`() {
+        for (size in listOf(25_000, 15_000)) {
+            val (a, b) = two(open = false)
+            val essay = File(tmp.newFolder(), "essay.docx").apply { writeBytes(Random.nextBytes(20_000)) }
+            a.on { far.open() }
+            a.send(b, OutFile(essay, essay.name, "application/msword", essay.length()))
+            Thread.sleep(200)
+            essay.writeBytes(Random.nextBytes(size))
+            b.on { far.open() }
+            b.agree()
+            until("sent") { a.progress?.outcome == Outcome.DONE && a.waiting.isEmpty() }
+            assertArrayEquals(essay.readBytes(), b.saved.single().second)
+        }
+    }
+
+    @Test fun `a file that changes while it's being sent fails, and goes with the next try`() {
+        val (a, b) = two()
+        val log = File(tmp.newFolder(), "log.txt").apply { writeBytes(Random.nextBytes(3_000_000)) }
+        a.slow = 20
+        a.send(b, OutFile(log, log.name, "text/plain", log.length()))
+        b.agree()
+        until("on its way") { (b.progress?.doneBytes ?: 0) > 500_000 }
+        log.appendBytes(Random.nextBytes(1_000))
+        until("over", 30) { a.progress?.finished == true && b.progress?.finished == true }
+        assertEquals(1, a.progress!!.unread)
+        assertTrue(b.saved.isEmpty() && b.left().isEmpty())
+        a.slow = 0
+        a.on { far.person(b.myId)!!.again() }
+        until("sent") { a.waiting.isEmpty() }
+        assertArrayEquals(log.readBytes(), b.saved.single().second)
+    }
+
+    /** Someone with an earlier version, who sends more than was said. What's in the last pieces can't be saved, and nobody may hang. */
+    @Test fun `trouble with the last pieces ends it on both sides`() {
+        val (a, b) = two()
+        net.delay = { 30 }
+        val said = 3_000_000
+        a.send(b, OutFile(Random.nextBytes(said), "a.bin", "x", said.toLong()))
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("begun") { b.left().isNotEmpty() }
+        // Whatever it's written to doesn't take any more.
+        val conn = b.on { far.everyone.first().link.let { l -> app.filex.core.Link::class.java.getDeclaredField("conn").apply { isAccessible = true }.get(l)!! } }
+        val coming = conn.javaClass.getDeclaredField("incoming").apply { isAccessible = true }.get(conn) as Map<*, *>
+        until("there") { coming.isNotEmpty() }
+        val basket = coming.values.first()!!.let { i -> i.javaClass.getDeclaredField("basket").apply { isAccessible = true }.get(i)!! }
+        until("all but the last pieces are on their way") { (b.progress?.doneBytes ?: 0) > 1_000_000 }
+        (basket.javaClass.getDeclaredField("out").apply { isAccessible = true }.get(basket) as java.io.RandomAccessFile).close()
+        until("over on both sides") { a.progress?.finished == true && b.progress?.finished == true }
+        assertEquals(1, a.progress!!.failedFiles)
+        assertFalse(a.on { far.busy } || b.on { far.busy })
+    }
+
+    @Test fun `what couldn't be saved stays, lets others go first, and goes again`() {
+        val (a, b) = two()
+        val files = List(3) { file("$it.jpg", 1_000) }
+        b.saves = { it.name != "1.jpg" }
+        a.send(b, *files.toTypedArray())
+        b.agree()
+        until("over") { a.progress?.finished == true }
+        until("one is left") { a.waiting.singleOrNull()?.files?.map { it.name } == listOf("1.jpg") && a.waiting[0].stuck != null }
+        assertFalse("nothing to stay online for", a.on { far.waits })
+        val other = file("other.jpg", 500)
+        a.send(b, other)
+        b.agree("asked about the other one")
+        until("that one is there") { b.saved.size == 3 }
+        b.got(other)
+        until("only the first is left") { a.waiting.size == 1 }
+        // They've said yes to it before, so this time nobody is asked.
+        b.saves = { true }
+        a.on { far.person(b.myId)!!.again() }
+        until("all there") { a.waiting.isEmpty() }
+        files.forEach { b.got(it) }
+        // Someone who's too full, and then isn't.
+        b.room = { 1_000 }
+        val big = file("big.mp4", 900_000)
+        a.send(b, big)
+        b.agree("asked about the big one")
+        until("too full") { a.waiting.singleOrNull()?.stuck?.outcome == Outcome.NO_ROOM }
+        b.room = { 1L shl 40 }
+        a.on { far.person(b.myId)!!.again() }
+        until("it's there") { a.waiting.isEmpty() }
+        b.got(big)
+    }
+
+    @Test fun `the rest of a big file only needs room for the rest`() {
+        val (a, b) = two()
+        val movie = file("video.mp4", 30_000_000)
+        val space = 2 * movie.size + 55_000_000
+        b.room = { space - b.left().sumOf { it.length() } }
+        net.delay = { 25 }
+        a.send(b, movie)
+        b.agree()
+        until("most of it", 60) { (b.progress?.doneBytes ?: 0) > 20_000_000 }
+        net.cut()
+        until("there", 60) { a.waiting.isEmpty() }
+        b.got(movie)
+    }
+
+    @Test fun `something for the one who's just sending goes when that's done`() {
+        val (a, b) = two()
+        net.delay = { 40 }
+        a.send(b, file("big.mp4", 10_000_000))
+        b.agree()
+        until("halfway") { (b.progress?.doneBytes ?: 0) > 3_000_000 }
+        val back = file("back.jpg", 100_000)
+        b.send(a, back)
+        until("the other way", 60) { a.ask != null }
+        a.answer(true)
+        until("there") { a.saved.size == 1 && b.waiting.isEmpty() }
+        a.got(back)
+    }
+
+    @Test fun `files with the same name and size don't get mixed up`() {
+        val (a, b) = two()
+        net.delay = { c -> if (c % 3 == 0) 120 else 15 }
+        val files = List(5) { file("save.dat", 700_000) }
+        a.send(b, *files.toTypedArray())
+        b.agree()
+        until("some") { b.saved.size >= 1 }
+        net.cut()
+        until("all there", 60) { a.waiting.isEmpty() }
+        assertEquals(5, b.saved.size)
+        files.forEach { f -> assertEquals(1, b.saved.count { it.second.contentEquals(f.ref as ByteArray) }) }
+    }
+
+    @Test fun `files on a drive that's missing for a while are kept`() {
+        val dir = tmp.newFolder()
+        val (a, b) = waiting(dir)
+        val f = file("holiday.mp4", 200_000)
+        a.send(b, f)
+        until("written down") { dir.all().isNotEmpty() }
+        a.on { far.written() }
+        known.away = true
+        val c = a.again(dir)
+        until("still there") { c.waiting.singleOrNull()?.files?.size == 1 }
+        b.on { far.open() }
+        b.agree()
+        until("said") { c.waiting.singleOrNull()?.stuck?.unread == 1 }
+        c.on { far.written() }
+        assertTrue("kept for next time", dir.all().isNotEmpty())
+        known.away = false
+        c.on { far.person(b.myId)!!.again() }
+        until("there") { c.waiting.isEmpty() }
+        b.got(f)
+    }
+
+    @Test fun `the same question after a dropped connection is known to be the same`() {
+        val (a, b) = two()
+        a.send(b, file("1.jpg", 1000))
+        until("asked") { b.ask != null }
+        assertFalse(b.ask!!.again)
+        net.cut()
+        until("asked again") { b.asks.get() == 2 && b.ask != null }
+        assertTrue(b.ask!!.again)
+        b.answer(true)
+        until("sent") { a.waiting.isEmpty() }
+        a.send(b, file("2.jpg", 1000))
+        until("a new one") { b.ask != null }
+        assertFalse(b.ask!!.again)
+    }
+
+    @Test fun `closed between saving and saying so, it doesn't come twice`() {
+        val (a, b) = two()
+        val f = file("song.flac", 400_000)
+        b.onSave = { net.cut() }
+        a.send(b, f)
+        b.agree()
+        until("saved") { b.saved.size == 1 }
+        b.on { far.close() }
+        val again = FarPhone(b.myId, "Mum", b.dir, net.Side()).also { phones += it }
+        again.secrets += b.secrets
+        again.on { far.set(listOf(a.myId)); far.open() }
+        until("connected or over", 30) { again.ask != null || a.waiting.isEmpty() }
+        again.answer(true)
+        until("over") { a.waiting.isEmpty() }
+        assertEquals(0, again.saved.size)
+    }
+
+    @Test fun `both stop at the same moment, over and over`() {
+        val (a, b) = two()
+        net.delay = { 10 }
+        repeat(12) { n ->
+            a.send(b, file("$n.mp4", 3_000_000), file("$n.txt", 5))
+            b.agree("asked $n")
+            Thread.sleep(Random.nextLong(0, 400))
+            listOf({ a.on { far.everyone.first().cancel() } }, { b.on { far.everyone.first().link.session?.cancel() } }).map { kotlin.concurrent.thread { it() } }.forEach { it.join() }
+            until("both free $n") { !a.on { far.busy } && !b.on { far.busy } && a.waiting.isEmpty() && b.ask == null }
+        }
+        net.delay = { 0 }
+        val last = file("last.jpg", 500_000)
+        a.send(b, last)
+        b.agree()
+        until("there") { a.waiting.isEmpty() }
+        b.got(last)
+        until("nothing left") { b.left().isEmpty() }
     }
 }

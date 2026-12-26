@@ -15,18 +15,24 @@ import app.filex.core.Radio
 import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Trust
+import app.filex.core.marked
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.SequenceInputStream
-import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+/** Why there's no way out to the internet: the time on this device is wrong, or the network lets nothing through. */
+enum class Trouble { CLOCK, BLOCKED }
+
 /** A private way from one phone to another over the internet. */
 interface Node {
-    /** Opens the way, or closes it. [onProgress] hears on any thread how far that is. It's open at 100. */
+    /** Why it isn't open yet, once that's clear. */
+    val trouble: Trouble? get() = null
+
+    /** Opens the way, or closes it. [onProgress] hears on any thread how far that is, and when there's [trouble]. It's open at 100. */
     fun open(onProgress: (Int) -> Unit)
     fun close()
 
@@ -49,7 +55,7 @@ interface Node {
 /** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */
 class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap(), val id: String = Protocol.hex(Handshake.random(8))) {
     /** What still has to go. */
-    var files = files.map { if (it.tag != 0L) it else it.copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1) }
+    var files = files.map(OutFile::marked)
         internal set
     /** False while it's still being put on the [Shelf]. */
     internal var ready = true
@@ -62,6 +68,9 @@ class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, Byte
         internal set
     /** Whether the other person is looking at the question right now. */
     var asked = false
+        internal set
+    /** Why some of it didn't get there. It waits for the person to try again, and lets others go first. */
+    @Volatile var stuck: Progress? = null
         internal set
     /** Whether the question is known to have got there. */
     var arrived = false
@@ -117,7 +126,7 @@ class Far(
         private var loading = shelf != null && code == null && shelf.has(peer)
         private var saved = emptyList<Pair<String, List<OutFile>>>()
         private var keptAt = 0L
-        val waits get() = loading || parcels.isNotEmpty()
+        val waits get() = loading || parcels.any { it.stuck == null }
 
         init {
             if (loading) shelving.execute {
@@ -146,7 +155,12 @@ class Far(
             }
 
             override fun onProgress(progress: Progress) {
-                if (!progress.sending) return out.onProgress(progress)
+                if (!progress.sending) {
+                    out.onProgress(progress)
+                    // Something may have been waiting to go the other way.
+                    if (progress.finished) main { offer() }
+                    return
+                }
                 if (!progress.finished) {
                     moving = true
                     // In case this device is shut down in the middle of it.
@@ -164,7 +178,12 @@ class Far(
                     Outcome.BUSY -> later(BUSY_MS) { offer() }
                     else -> {
                         parcels -= p
-                        drop(p)
+                        if (progress.outcome == Outcome.NO_ROOM || progress.outcome == Outcome.DONE && progress.failedFiles > 0) {
+                            p.stuck = progress
+                            parcels += p
+                        } else {
+                            drop(p)
+                        }
                         if (shown || progress.outcome != Outcome.CANCELLED) out.onProgress(progress) else out.onRefused(p)
                         main { offer() }
                     }
@@ -204,7 +223,8 @@ class Far(
         }
 
         fun send(parcel: Parcel) {
-            parcels += parcel
+            // Ahead of what is stuck, so that the first one is always the one that can go.
+            parcels.add(parcels.indexOfFirst { it.stuck != null }.takeIf { it >= 0 } ?: parcels.size, parcel)
             if (shelf != null) {
                 parcel.ready = false
                 val files = parcel.files
@@ -229,6 +249,13 @@ class Far(
             if (link.session?.trust == Trust.TRUSTED) offer()
         }
 
+        /** What didn't get there goes once more. */
+        fun again() {
+            parcels.forEach { it.stuck = null }
+            tell()
+            if (link.session?.trust == Trust.TRUSTED) offer() else go(hurry = true)
+        }
+
         /** Filex is about to be gone, so there's no time to wait for the news from the shelf. */
         internal fun shelved() = parcels.toList().forEach(::shelved)
 
@@ -249,7 +276,7 @@ class Far(
         }
 
         private fun offer() {
-            val p = parcels.firstOrNull()?.takeIf { it.ready && !it.asked } ?: return
+            val p = parcels.firstOrNull()?.takeIf { it.ready && !it.asked && it.stuck == null } ?: return
             val s = link.session ?: return
             if (s.send(p.files, p.id)) {
                 p.asked = true

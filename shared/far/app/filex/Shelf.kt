@@ -15,8 +15,6 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 interface Refs {
     fun write(ref: Any): String
     fun read(text: String): Any
-    /** Whether it can still be opened. */
-    fun there(ref: Any): Boolean
     fun open(ref: Any): InputStream?
     /** Makes sure that they can be opened for as long as it takes. Gives back those where that isn't possible. */
     fun hold(refs: List<Any>): List<Any>
@@ -28,7 +26,6 @@ interface Refs {
 object FileRefs : Refs {
     override fun write(ref: Any) = (ref as File).absolutePath
     override fun read(text: String) = File(text)
-    override fun there(ref: Any) = (ref as File).isFile
     override fun open(ref: Any) = (ref as File).inputStream()
     override fun hold(refs: List<Any>) = emptyList<Any>()
     override fun letGo(refs: List<Any>, others: Set<Any>) = Unit
@@ -56,14 +53,11 @@ class Shelf(private val dir: File, private val refs: Refs, private val room: () 
             val all = JSONObject(list(peer).readText()).getJSONArray("parcels")
             List(all.length()) { read(all.getJSONObject(it)) }
         }.getOrDefault(emptyList())
+        // Also what can't be opened right now: its drive may just not be there yet. If it's really gone, the person
+        // hears about that when it's its turn.
         for (p in parcels) held[p.id] = p.files.map { it.ref }
-        // What was deleted or moved since can't be sent any more.
-        val good = parcels.mapNotNull { p ->
-            val there = p.files.filter { runCatching { refs.there(it.ref) }.getOrDefault(false) }
-            if (there.isEmpty()) null.also { drop(p.id) } else p.also { if (there.size < p.files.size) p.files = there }
-        }
-        if (good.isEmpty()) list(peer).delete()
-        return good
+        if (parcels.isEmpty()) list(peer).delete()
+        return parcels
     }
 
     /** Everything that isn't on a list of [peers] is left over from something that was cut short. */

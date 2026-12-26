@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ class LinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var showing: Job? = null
     private var awake: PowerManager.WakeLock? = null
+    private var awakeSince = 0L
     private var latest = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -71,12 +73,12 @@ class LinkService : Service() {
 
     /** Only while files are moving. A phone that's merely waiting is free to sleep. */
     private fun stayAwake(on: Boolean) {
-        if (on == (awake != null)) return
+        val now = SystemClock.elapsedRealtime()
+        // Android wants to know for how long, so that takes another go now and then while something still moves.
+        if (on && awake != null && now - awakeSince < AWAKE_MS / 3 || !on && awake == null) return
         awake?.takeIf { it.isHeld }?.release()
-        awake = if (!on) null else {
-            getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "filex:transfer")
-                .apply { acquire(3 * 60 * 60 * 1000L) }
-        }
+        awakeSince = now
+        awake = if (!on) null else getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "filex:transfer").apply { acquire(AWAKE_MS) }
     }
 
     override fun onDestroy() {
@@ -114,6 +116,7 @@ class LinkService : Service() {
         var up = false
             private set
 
+        private const val AWAKE_MS = 60 * 60 * 1000L
         private const val CANCEL = "app.filex.CANCEL"
         private const val MOVING = "transfers"
         private const val WAITING = "waiting"

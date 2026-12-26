@@ -52,7 +52,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /** Someone, or a computer, that the chosen files can go to. [id] is their connection's number, or [SEVERAL]. */
-data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true, val screen: Boolean = false) {
+data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true, val screen: Boolean = false, val peer: String? = null) {
     companion object {
         const val SEVERAL = Int.MIN_VALUE
     }
