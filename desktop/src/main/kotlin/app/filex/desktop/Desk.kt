@@ -711,12 +711,13 @@ class Desk(
 
         override fun onProgress(progress: Progress) {
             if (!mine) {
-                if (progress.finished) return
+                if (progress.finished) return ended(progress)
                 state = state.copy(via = id, peer = null, peerImages = emptyMap())
             }
             if (!progress.sending || progress.outcome != Outcome.LOST) return this@Desk.onProgress(progress)
             // Nothing for the person to do about it. It goes on by itself.
             state = state.copy(progress = null, notice = "The connection dropped. The rest goes when it's back.")
+            main(::showAside)
         }
 
         override fun onUnsent(unsent: List<OutFile>) = Unit
@@ -791,7 +792,7 @@ class Desk(
 
         override fun onProgress(progress: Progress) {
             if (!mine) {
-                if (progress.finished) return
+                if (progress.finished) return ended(progress)
                 state = state.copy(via = id, peer = null, peerImages = emptyMap())
             }
             this@Desk.onProgress(progress)
@@ -824,10 +825,22 @@ class Desk(
 
     private fun onProgress(progress: Progress) {
         if (!progress.sending) {
-            if (!getting) state = state.copy(received = emptyList())
+            // After the connection dropped, the rest joins what's there already.
+            if (!getting && !progress.again) state = state.copy(received = emptyList())
             getting = !progress.finished
         }
         show(progress)
+    }
+
+    /** The end of something that isn't on the screen any more. */
+    private fun ended(progress: Progress) {
+        if (!progress.sending) getting = false
+    }
+
+    private fun showAside() {
+        val next = aside ?: return
+        aside = null
+        show(next)
     }
 
     private fun show(progress: Progress) {
@@ -836,6 +849,8 @@ class Desk(
             aside = progress
             return
         }
+        // This is newer than what was put aside.
+        if (aside?.sending == progress.sending) aside = null
         val now = System.nanoTime() / 1_000_000
         val starting = before == null || before.finished
         if (starting) {
@@ -860,8 +875,7 @@ class Desk(
             main { far?.go() }
             val bad = state.scene == Scene.TROUBLE
             if (bad) state.words().let { (title, detail) -> onTell(title, detail) }
-            aside?.let { next -> if (!bad || !next.finished) main { show(next) } }
-            aside = null
+            if (!bad || aside?.finished == false) main(::showAside)
         }
         // "Sent" has nothing left to do, so it goes by itself.
         if (progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0) {

@@ -806,7 +806,7 @@ class FarTest {
         val c = codes[0]
         assertEquals(c, MeetCode.read(c.text.replace("-", "")))
         assertEquals(c, MeetCode.read(c.text.replace('-', ' ').replace('0', 'o').replace('1', 'l')))
-        assertEquals(c, MeetCode.read("Pair with this code please ${c.text.replace("-", " \u2013 ")} thanks"))
+        for (x in codes) assertEquals(x, MeetCode.read("Pair with this code please ${x.text.replace("-", " \u2013 ")} thanks"))
         for (bad in listOf("", "ABCD", "hello", c.text.drop(1), "1234-5678")) assertEquals(null, MeetCode.read(bad))
         // One wrong letter shows nearly always.
         val slipped = codes.count { x -> MeetCode.read((if (x.text[0] == 'A') 'B' else 'A') + x.text.drop(1)) != null }

@@ -168,8 +168,8 @@ class Engine(
     /** Asks once, for people who gave the other permissions before this one existed. */
     fun shouldAskToNotify() = !prefs.askedToNotify.also { prefs.askedToNotify = true }
 
-    /** Asks once, when photos are shared, whether their place can stay in them. */
-    fun shouldAskForPlaces() = !prefs.askedForPlaces.also { prefs.askedForPlaces = true }
+    /** Whether the person has answered if the place can stay in photos that are shared. */
+    var askedForPlaces by prefs::askedForPlaces
 
     /** Where the other phone's pile is. Apart from the rest, because it changes with every frame. */
     val peerDrag = mutableFloatStateOf(FAR)
@@ -960,8 +960,7 @@ class Engine(
 
         override fun onProgress(progress: Progress) {
             if (!mine) {
-                // The end of something that has already left the screen.
-                if (progress.finished) return
+                if (progress.finished) return gone(progress)
                 _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }
             }
             this@Engine.onProgress(progress)
@@ -1021,13 +1020,14 @@ class Engine(
 
         override fun onProgress(progress: Progress) {
             if (!mine) {
-                if (progress.finished) return
+                if (progress.finished) return gone(progress)
                 _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }
             }
             if (!progress.sending || progress.outcome != Outcome.LOST) return this@Engine.onProgress(progress)
             // Nothing for the person to do about it. It goes on by itself.
             LinkService.note.value = null
             _state.update { it.copy(progress = null, notice = "The connection dropped. The rest goes when it's back.") }
+            handler.post(::showAside)
         }
 
         override fun onUnsent(unsent: List<OutFile>) = Unit
@@ -1078,12 +1078,25 @@ class Engine(
         show(progress)
     }
 
+    private fun showAside() {
+        val next = aside ?: return
+        aside = null
+        show(next)
+    }
+
+    /** The end of something that has already left the screen. */
+    private fun gone(progress: Progress) {
+        if (!progress.sending) getting = false
+    }
+
     private fun show(progress: Progress) {
         val before = _state.value.progress
         if (before?.finished == false && before.sending != progress.sending) {
             aside = progress
             return
         }
+        // This is newer than what was put aside.
+        if (aside?.sending == progress.sending) aside = null
         val now = SystemClock.elapsedRealtime()
         val starting = before == null || before.finished
         if (starting) {
@@ -1122,8 +1135,7 @@ class Engine(
         // Someone far away may have said yes in the meantime.
         handler.post { far.go() }
         if (!visible) _state.value.words().let { (title, detail) -> LinkService.tell(app, title, detail) }
-        aside?.let { next -> if (_state.value.scene != Scene.TROUBLE || !next.finished) handler.post { show(next) } }
-        aside = null
+        if (_state.value.scene != Scene.TROUBLE || aside?.finished == false) handler.post(::showAside)
         // "Sent" has nothing left to do, so it goes by itself.
         if (good && p.sending) later(6_000) { it.tidied() }
     }

@@ -377,7 +377,7 @@ class PhoneAndPcTest {
         assertTrue("the desktop never noticed", desktop.state.phone != null)
 
         // Each gets its own files.
-        val ids = phone.on { hub.ready.map { it.id } }
+        val ids = listOf(desktop, laptop).map { pc -> phone.on { hub.ready.single { it.link.peerId == pc.store.myId }.id } }
         val a = Random.nextBytes(3_000_000)
         val b = Random.nextBytes(2_000_000)
         phone.on { assertTrue(hub[ids[0]]!!.session!!.send(listOf(OutFile(a, "a.jpg", "image/jpeg", 3_000_000)))) }

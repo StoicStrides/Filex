@@ -32,7 +32,7 @@ class KeepingTest {
             val uri = got.single().uri
             try {
                 assertArrayEquals(name, bytes, storage.open(uri)!!.use { it.readBytes() })
-                assertEquals(name, then, storage.look(uri)!!.changed)
+                assertEquals(name, then, storage.open(uri)!!.use { storage.look(uri, it) }!!.changed)
                 val shown = app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED), null, null, null)!!.use { it.moveToFirst(); it.getLong(0) }
                 assertEquals("$name in the gallery", then / 1000, shown)
             } finally {
@@ -61,7 +61,7 @@ class KeepingTest {
         val list = shell("content query --uri content://media/external/images/media --projection _id:_display_name")
         val uri = "content://media/external/images/media/" + Regex("_id=(\\d+), _display_name=$name").find(list)!!.groupValues[1]
         tools.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.ACCESS_MEDIA_LOCATION)
-        shell("am start -W -n ${app.packageName}/.MainActivity -a android.intent.action.SEND -t image/jpeg -d $uri --eu android.intent.extra.STREAM $uri --grant-read-uri-permission")
+        shell("am start -n ${app.packageName}/.MainActivity -a android.intent.action.SEND -t image/jpeg -d $uri --eu android.intent.extra.STREAM $uri --grant-read-uri-permission")
         val engine = (app.applicationContext as FilexApp).engine
         val end = System.currentTimeMillis() + 20_000
         while (engine.state.value.files.none { it.name == name } && System.currentTimeMillis() < end) Thread.sleep(100)

@@ -68,6 +68,9 @@ fun main(args: Array<String>) {
     // Not in "Filex", which is where the installer puts the program itself.
     val home = File(System.getenv("LOCALAPPDATA") ?: "${System.getProperty("user.home")}/.local/share", "Filex Data").apply { mkdirs() }
     val show = File(home, "show")
+    val quit = File(home, "quit")
+    // The installer does this, because Windows can't replace a program that's running.
+    if ("--quit" in args) exitProcess(askToQuit(home, quit))
     // Opening Filex again brings the running one to the front. The lock goes when the program does.
     val lock = RandomAccessFile(File(home, "lock"), "rw").channel.tryLock()
     if (lock == null) {
@@ -75,6 +78,7 @@ fun main(args: Array<String>) {
         return
     }
     show.delete()
+    quit.delete()
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
     val clips = if (onWindows) runCatching { WindowsClips() }.getOrNull() else null
     val store = try {
@@ -86,14 +90,32 @@ fun main(args: Array<String>) {
     val desk = Desk(store, home, { SwingUtilities.invokeLater(it) }, clips = clips, node = Tor.program()?.let { Tor(it, home) })
     SwingUtilities.invokeLater(desk::start)
     // Started along with Windows, it waits by the clock instead of opening a window.
-    run(desk, show, quiet = "--quiet" in args)
+    run(desk, show, quit, quiet = "--quiet" in args)
     // Keeps hold of the lock for as long as the window lives.
     lock.release()
     exitProcess(0)
 }
 
+/** Has the Filex that's running quit, and waits until it has. If files are on their way, it asks the person first. */
+private fun askToQuit(home: File, quit: File): Int {
+    RandomAccessFile(File(home, "lock"), "rw").channel.use { lock ->
+        for (n in 0 until 100) {
+            lock.tryLock()?.let {
+                it.release()
+                // The last of it is still going.
+                if (n > 0) Thread.sleep(1_000)
+                return 0
+            }
+            if (n == 0) quit.createNewFile()
+            Thread.sleep(100)
+        }
+    }
+    quit.delete()
+    return 1
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
-private fun run(desk: Desk, show: File, quiet: Boolean) = application {
+private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = application {
     val icon = remember { BitmapPainter(picture("filex.png").toComposeImageBitmap()) }
     val tray = rememberTrayState()
     var visible by remember { mutableStateOf(!quiet) }
@@ -134,6 +156,7 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
+            if (quit.delete() && desk.mayQuit()) quit()
             if (leaving && !desk.waits && !desk.moving) {
                 delay(5_000)
                 if (leaving && !desk.waits && !desk.moving) quit()

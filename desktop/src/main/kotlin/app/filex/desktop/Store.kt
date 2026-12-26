@@ -161,7 +161,7 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         }
 
     override fun open(ref: Any): InputStream? = (ref as? File)?.inputStream()
-    override fun look(ref: Any) = (ref as? File)?.takeIf(File::isFile)?.let { Facts(it.length(), it.lastModified()) }
+    override fun look(ref: Any, open: InputStream) = (ref as? File)?.takeIf(File::isFile)?.let { Facts(it.length(), it.lastModified()) }
 
     /** Removes what was cut short when this computer went off in the middle of saving. */
     fun tidy() {

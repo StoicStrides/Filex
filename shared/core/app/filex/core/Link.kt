@@ -67,8 +67,8 @@ interface Disk {
     /** Holds files while they arrive. */
     val inbox: File
     fun open(ref: Any): InputStream?
-    /** Has another look at a file, as it can have changed since it was chosen. Null when that can't be told. */
-    fun look(ref: Any): Facts? = null
+    /** What a file that's [open] is like right now, as it can have changed since it was chosen. Null when that can't be told. */
+    fun look(ref: Any, open: InputStream): Facts? = null
     /** Moves an arrived file to where the person will find it. */
     fun save(file: File, meta: Msg.Meta): Boolean
 }
@@ -374,6 +374,8 @@ class Link(
         private val mark = Protocol.hex(Handshake.random(4))
         /** Which file goes by which name while it's on its way. Two can be called the same, and be as long. */
         private val names = HashMap<String, Long>()
+        /** Held while files that come in get their place, or leave it. */
+        private val placing = Object()
         private val tags = ConcurrentHashMap<Long, Long>()
 
         // Several routes at once, from far away.
@@ -522,14 +524,18 @@ class Link(
                 return main { if (conn === this) session?.onKnown(id, size) }
             }
             tags[id] = tag
-            incoming.remove(id)?.fail()
-            // Another one with the same name and size may still be coming in.
-            val file = File(disk.inbox, key + PART).takeIf { f -> incoming.values.none { it.file == f } } ?: File(disk.inbox, "$mark-$id$PART")
             val inPieces = data.hasRemaining() && data.get().toInt() == 1
+            incoming.remove(id)?.fail()
+            synchronized(placing) { take(pipe, id, key, from, size, tag, inPieces) }
+            began(id)
+        }
+
+        /** Another file with the same name and size may still be coming in, and then this one goes beside it. */
+        private fun take(pipe: Pipe, id: Long, key: String, from: Long, size: Long, tag: Long, inPieces: Boolean) {
+            val file = File(disk.inbox, key + PART).takeIf { f -> incoming.values.none { it.file == f } } ?: place(id)
             Basket.clean(file)
             val start = if (from > 0 && file.length() >= from && cut(file, from)) from else 0
             incoming[id] = fresh(file, pipe, start, tag, if (inPieces) size else null).also { if (start != from) it.fail() }
-            began(id)
         }
 
         /** With a [size], it comes in pieces. When there's no place for it, that's only the end of this one file. */
@@ -640,12 +646,14 @@ class Link(
         }
 
         private fun finish(id: Long, f: Incoming, complete: Boolean) {
-            // The last pieces can arrive on two routes at once.
-            if (!incoming.remove(id, f)) return
-            val ok = f.close() && complete && !f.failed
-            if (!ok) f.file.delete()
-            // Out of the way of another file with the same name.
-            val file = if (far && ok) File(disk.inbox, "$mark-$id").also { f.file.renameTo(it) } else f.file
+            val (ok, file) = synchronized(placing) {
+                // The last pieces can arrive on two routes at once.
+                if (!incoming.remove(id, f)) return
+                val ok = f.close() && complete && !f.failed
+                if (!ok) f.file.delete()
+                // Out of the way of another file with the same name.
+                ok to if (far && ok) File(disk.inbox, "$mark-$id").also { f.file.renameTo(it) } else f.file
+            }
             main {
                 val s = session
                 if (conn !== this || s == null) {
@@ -910,6 +918,7 @@ class Link(
             val stop = stops.get()
             val head = ByteBuffer.allocate(8).putLong(id).array()
             var file = chosen
+            var input: InputStream? = null
             if (!direct && holdUntil == 0L) {
                 holdUntil = System.nanoTime() + holdMs * 1_000_000
                 hurryWifi()
@@ -923,43 +932,45 @@ class Link(
                     while (!direct && file.size > SMALL && control === bluetooth && !gaveUpWifi && stops.get() == stop && System.nanoTime() < holdUntil) Thread.sleep(20)
                     pipe = control
                     carrying = pipe
-                    val facts = disk.look(file.ref)
+                    input = runCatching { disk.open(file.ref) }.getOrNull()
+                    val facts = input?.let { disk.look(file.ref, it) }
                     if (facts != null && facts.size >= 0) file = file.copy(size = facts.size)
                     pipe.write(SESSION, Protocol.encode(file.meta(id, facts?.changed ?: 0)))
                     if (far) {
                         total = begin(pipe, id, file, stop)
-                        if (total != KNOWN && canSpread) return@execute inPieces(id, file, facts, total, stop)
+                        if (total != KNOWN && canSpread) return@execute inPieces(id, file, input, facts, total, stop)
                         if (total == KNOWN) return@execute main { if (conn === this) session?.run { onSentBytes(id, file.size); onSent(id, true) } }
                     }
-                    (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
-                        if (total > 0) skip(input, total)
-                        var buffer = ByteArray(pipe.chunk)
-                        while (true) {
-                            val best = control
-                            if (best !== pipe && (total == 0L || canFollow)) {
-                                if (total > 0) best.write(RESUME, ByteBuffer.allocate(16).putLong(id).putLong(total).array())
-                                pipe = best
-                                carrying = pipe
-                                buffer = ByteArray(pipe.chunk)
-                            }
-                            // Never more than was said, even if it grows in the meantime.
-                            val n = input.read(buffer, 0, if (file.size < 0) buffer.size else minOf(buffer.size.toLong(), file.size - total).toInt())
-                            if (n <= 0) break
-                            if (stops.get() != stop) throw java.io.IOException("cancelled")
-                            pipe.write(CHUNK, head, buffer, n)
-                            total += n
-                            val t = now()
-                            if (t - reportedAt > REPORT_MS) {
-                                reportedAt = t
-                                val sent = total
-                                main { if (conn === this) session?.onSentBytes(id, sent) }
-                            }
+                    val from = input ?: throw java.io.IOException("can't open")
+                    if (total > 0) skip(from, total)
+                    var buffer = ByteArray(pipe.chunk)
+                    while (true) {
+                        val best = control
+                        if (best !== pipe && (total == 0L || canFollow)) {
+                            if (total > 0) best.write(RESUME, ByteBuffer.allocate(16).putLong(id).putLong(total).array())
+                            pipe = best
+                            carrying = pipe
+                            buffer = ByteArray(pipe.chunk)
+                        }
+                        // Never more than was said, even if it grows in the meantime.
+                        val n = from.read(buffer, 0, if (file.size < 0) buffer.size else minOf(buffer.size.toLong(), file.size - total).toInt())
+                        if (n <= 0) break
+                        if (stops.get() != stop) throw java.io.IOException("cancelled")
+                        pipe.write(CHUNK, head, buffer, n)
+                        total += n
+                        val t = now()
+                        if (t - reportedAt > REPORT_MS) {
+                            reportedAt = t
+                            val sent = total
+                            main { if (conn === this) session?.onSentBytes(id, sent) }
                         }
                     }
-                    same(file, facts, total)
+                    same(file, facts, from, total)
                     true
                 } catch (_: Exception) {
                     false
+                } finally {
+                    runCatching { input?.close() }
                 }
                 val told = runCatching { pipe.write(END, head + (if (ok) 1 else 0).toByte()) }.isSuccess
                 // The connection broke. That says nothing about the file, so end it, and let that sort it out.
@@ -975,8 +986,8 @@ class Link(
         }
 
         /** A file that was changed while it was being read is neither the old one nor the new one. */
-        private fun same(file: OutFile, facts: Facts?, read: Long) {
-            if (file.size >= 0 && read != file.size || facts != null && disk.look(file.ref) != facts) throw java.io.IOException("changed in the meantime")
+        private fun same(file: OutFile, facts: Facts?, open: InputStream, read: Long) {
+            if (file.size >= 0 && read != file.size || facts != null && disk.look(file.ref, open) != facts) throw java.io.IOException("changed in the meantime")
         }
 
         /** What a file goes by on the other side while only part of it is there. */
@@ -997,29 +1008,28 @@ class Link(
         }
 
         /** Hands a file to the routes, piece by piece. Returns when they have all of it, so that the next one can follow. */
-        private fun inPieces(id: Long, file: OutFile, facts: Facts?, from: Long, stop: Int) {
+        private fun inPieces(id: Long, file: OutFile, open: InputStream?, facts: Facts?, from: Long, stop: Int) {
             sizes[id] = from to file.size
             val wanted = { stops.get() == stop }
             var at = from
             val ok = runCatching {
-                (disk.open(file.ref) ?: throw java.io.IOException("can't open")).use { input ->
-                    if (from > 0) skip(input, from)
-                    // Never more than was said, even if it grows in the meantime.
-                    while (at != file.size) {
-                        val buffer = ByteArray(if (file.size < 0) Lanes.PIECE else minOf(Lanes.PIECE.toLong(), file.size - at).toInt())
-                        var n = 0
-                        while (n < buffer.size) {
-                            val got = input.read(buffer, n, buffer.size - n)
-                            if (got < 0) break
-                            n += got
-                        }
-                        if (n == 0) break
-                        if (!lanes.put(id, at, buffer, n, wanted)) throw java.io.IOException("not wanted any more")
-                        at += n
-                        if (n < buffer.size) break
+                val input = open ?: throw java.io.IOException("can't open")
+                if (from > 0) skip(input, from)
+                // Never more than was said, even if it grows in the meantime.
+                while (at != file.size) {
+                    val buffer = ByteArray(if (file.size < 0) Lanes.PIECE else minOf(Lanes.PIECE.toLong(), file.size - at).toInt())
+                    var n = 0
+                    while (n < buffer.size) {
+                        val got = input.read(buffer, n, buffer.size - n)
+                        if (got < 0) break
+                        n += got
                     }
+                    if (n == 0) break
+                    if (!lanes.put(id, at, buffer, n, wanted)) throw java.io.IOException("not wanted any more")
+                    at += n
+                    if (n < buffer.size) break
                 }
-                same(file, facts, at)
+                same(file, facts, input, at)
             }.isSuccess
             if (!ok) lanes.forget(id)
             val whole = ByteBuffer.allocate(16).putLong(id).putLong(if (ok) at else -1).array()

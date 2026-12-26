@@ -31,6 +31,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
+import androidx.core.os.BundleCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
@@ -58,13 +59,16 @@ class MainActivity : ComponentActivity() {
 
     /** Android takes the place out of photos that are shared, unless it may be read. What was shared waits for the answer. */
     private var shared = emptyList<Uri>()
-    private val askForPlaces = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    private val askForPlaces = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        // Android says no by itself when it's asking something else already. That can be asked again another time.
+        if (yes || shouldShowRequestPermissionRationale(PLACES)) vm.askedForPlaces = true
         add(shared)
         shared = emptyList()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shared = savedInstanceState?.let { BundleCompat.getParcelableArrayList(it, "shared", Uri::class.java) }.orEmpty()
         placeFor = Kind.entries.getOrElse(savedInstanceState?.getInt("placeFor") ?: 0) { Kind.MUSIC }
         enableEdgeToEdge()
         // A sleeping screen would cut the connection.
@@ -148,6 +152,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("placeFor", placeFor.ordinal)
+        outState.putParcelableArrayList("shared", ArrayList(shared))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -188,8 +193,8 @@ class MainActivity : ComponentActivity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         when {
             uris.isNotEmpty() ->
-                if (uris.any { it.authority == MediaStore.AUTHORITY } && checkSelfPermission(PLACES) != PackageManager.PERMISSION_GRANTED && vm.shouldAskForPlaces()) {
-                    shared = uris
+                if (uris.any { it.authority == MediaStore.AUTHORITY } && checkSelfPermission(PLACES) != PackageManager.PERMISSION_GRANTED && !vm.askedForPlaces) {
+                    shared += uris
                     askForPlaces.launch(PLACES)
                 } else {
                     vm.add(uris)

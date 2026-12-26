@@ -26,11 +26,13 @@ class MeetCode private constructor(private val letters: String) : Comparable<Mee
         private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
         private const val LENGTH = 16
         private val SHAPE = Regex("(?=((?:[0-9A-Z]{4}[\\s\\p{Pd}]*){3}[0-9A-Z]{4}))")
+        /** The way that Filex shows it. In a message, the words before it can look like a part of it otherwise. */
+        private val WHOLE = Regex("(?<![0-9A-Z])((?:[0-9A-Z]{4}\\s*\\p{Pd}\\s*){3}[0-9A-Z]{4})(?![0-9A-Z])")
 
         fun make() = Handshake.random(LENGTH - 1).map { ALPHABET[it.toInt() and 31] }.joinToString("").let { MeetCode(it + check(it)) }
 
         /** Finds the code in what somebody typed or pasted, which may be a whole message. */
-        fun read(typed: String): MeetCode? = SHAPE.findAll(typed.uppercase().replace('O', '0').replace('I', '1').replace('L', '1'))
+        fun read(typed: String): MeetCode? = typed.uppercase().replace('O', '0').replace('I', '1').replace('L', '1').let { WHOLE.findAll(it) + SHAPE.findAll(it) }
             .map { m -> m.groupValues[1].filter(Char::isLetterOrDigit) }
             .firstOrNull { it.length == LENGTH && it.all(ALPHABET::contains) && it.last() == check(it.dropLast(1)) }?.let(::MeetCode)
 

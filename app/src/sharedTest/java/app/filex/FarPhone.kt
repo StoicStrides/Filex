@@ -67,7 +67,7 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
                     return super.read(b, off, len)
                 }
             }
-            override fun look(ref: Any) = (ref as? File)?.takeIf(File::isFile)?.let { Facts(it.length(), it.lastModified()) }
+            override fun look(ref: Any, open: java.io.InputStream) = (ref as? File)?.takeIf(File::isFile)?.let { Facts(it.length(), it.lastModified()) }
             override fun save(file: File, meta: Msg.Meta): Boolean {
                 if (file.length() != meta.size || !saves(meta)) return false
                 saved += meta.name to file.readBytes()
