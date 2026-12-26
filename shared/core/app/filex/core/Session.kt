@@ -34,6 +34,8 @@ interface Transport {
 
     /** Whether the person has to agree before [parcel] is taken in. */
     fun asks(parcel: String) = false
+    /** Whether this is the rest of something that was taken before. */
+    fun knows(parcel: String) = false
     fun agreed(parcel: String) = Unit
 
     /** False while something else is going on, so that a batch that may go waits its turn. */
@@ -332,7 +334,7 @@ class Session(
     }
 
     private fun take(o: Msg.Offer) {
-        val again = o.parcel.isNotEmpty() && !transport.asks(o.parcel)
+        val again = transport.knows(o.parcel)
         val room = transport.room()
         if (room == Transport.BUSY) return tx(Msg.Refuse(o.first, Transport.BUSY))
         transport.agreed(o.parcel)

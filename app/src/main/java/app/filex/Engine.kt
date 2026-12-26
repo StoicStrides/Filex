@@ -130,6 +130,7 @@ class Engine(
         events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) },
         onProgress = { percent -> _state.update { it.copy(tor = percent) } },
         remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
+        asks = { it !in prefs.noAsk },
         shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver) { Kind.entries.mapNotNull(prefs::place) }),
     )
     private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
@@ -616,6 +617,12 @@ class Engine(
         keepConnected()
     }
 
+    /** Whether files from this device are saved without asking. */
+    fun setNoAsk(peer: String, on: Boolean) {
+        prefs.noAsk = if (on) prefs.noAsk + peer else prefs.noAsk - peer
+        reach()
+    }
+
     fun setFarMobile(on: Boolean) {
         prefs.farMobile = on
         _state.update { it.copy(farMobile = on) }
@@ -655,12 +662,14 @@ class Engine(
     private fun reach() {
         val everyone = both.everyone
         val on = prefs.far.filter { it in everyone }
+        // Whoever is turned off or forgotten has to be asked about again.
+        val noAsk = prefs.noAsk.let { all -> all.filterTo(HashSet()) { it in on }.also { if (it != all) prefs.noAsk = it } }
         far.set(on)
         _state.update { s ->
             s.copy(people = everyone.map { peer ->
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
-                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone")
+                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk)
             }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null })
         }
         // Whatever is waiting for someone goes, even if Filex is closed.

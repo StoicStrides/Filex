@@ -67,6 +67,9 @@ seven routes at once, which reaches about 5 MB/s when both internet connections 
 Once you've sent something, you can close Filex. It stays around until everything has gone, picks up where it was after a
 restart, and tells you how it went. If you restart the device, Filex has to run again for that.
 
+**For devices of your own**, like a PC at home while you're out with your laptop: turn on **Don't ask** for the laptop on
+that PC, and its files are saved without anyone there to say yes. Leave it off for everyone else.
+
 On a phone, it keeps to Wi-Fi unless you allow mobile data. To be *asked* while Filex is closed, pick **Always**. A PC
 can be reached while Filex is running. On Windows, Tor is the Tor Project's own program, which comes with Filex.
 

@@ -35,13 +35,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -64,7 +61,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -85,6 +81,7 @@ import app.filex.Hero
 import app.filex.Light
 import app.filex.LocalTone
 import app.filex.Look
+import app.filex.FarPeople
 import app.filex.MeetPanel
 import app.filex.LookSettings
 import app.filex.Mode
@@ -115,6 +112,8 @@ class DeskActions(
     val pairNew: () -> Unit = {},
     val pairPc: () -> Unit = {},
     val stopPairing: () -> Unit = {},
+    /** Whether files from a device are saved without asking. */
+    val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
     /** Pairs with someone far away. */
     val meet: () -> Unit = {},
     val enter: (String) -> Boolean = { true },
@@ -451,24 +450,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             )
             if (s.farPossible) {
                 Heading("Far away")
-                if (s.people.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
-                    for (p in s.people) Row(
-                        Modifier.fillMaxWidth().toggleable(p.on, role = Role.Switch) { act.setFar(p.peer, it) }.padding(horizontal = 18.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(p.name, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                            if (p.on) Text(s.standing(p), color = tone.soft, fontSize = 14.sp)
-                        }
-                        Switch(
-                            p.on, null,
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = tone.ink, checkedThumbColor = tone.back, checkedBorderColor = tone.ink,
-                                uncheckedTrackColor = tone.card, uncheckedThumbColor = tone.soft, uncheckedBorderColor = tone.soft,
-                            ),
-                        )
-                    }
-                }
+                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, act.setNoAsk)
                 Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
                 Big("Pair far away", Still, main = false) { act.meet(); close() }
             }

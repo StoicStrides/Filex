@@ -95,6 +95,8 @@ class Far(
     private val computer: Boolean = false,
     /** Keeps the secret of someone new. */
     private val remember: (peer: String, secret: ByteArray, computer: Boolean) -> Unit = { peer, secret, _ -> peers.remember(peer, secret) },
+    /** Whether the person wants to be asked before files from [peer] come in. */
+    private val asks: (peer: String) -> Boolean = { true },
     /** Where files wait while Filex isn't running. */
     private val shelf: Shelf? = null,
 ) {
@@ -179,7 +181,7 @@ class Far(
             },
             disk(peer), this, NoWifi, main, now, watch, quietMs,
             direct = true, pairsByItself = false, free = { code == null && free(id) }, far = true,
-            dial = if (answers || code != null) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
+            asks = { code != null || asks(peer) }, dial = if (answers || code != null) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
         )
         private var door: AutoCloseable? = null
         private var searching = false

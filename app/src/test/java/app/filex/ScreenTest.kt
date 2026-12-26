@@ -238,6 +238,18 @@ class ScreenTest {
         assertEquals(listOf("meet", "mum true", "mum false", "mobile true", "always true"), done)
     }
 
+    @Test fun `files from someone can come in without asking`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(UiState(people = listOf(Person("mum", "Mum"))))
+        rule.setContent { SettingsScreen(state, Actions(setNoAsk = { who, on -> done += "$who $on" })) }
+        rule.onNodeWithText("Don't ask").assertDoesNotExist()
+        state = state.copy(people = listOf(Person("mum", "Mum", -1)))
+        rule.onNodeWithText("Don't ask").performScrollTo().performClick()
+        state = state.copy(people = listOf(Person("mum", "Mum", -1, noAsk = true)))
+        rule.onNodeWithText("Don't ask").performScrollTo().performClick()
+        assertEquals(listOf("mum true", "mum false"), done)
+    }
+
     @Test fun `pairing with someone far away`() {
         val done = ArrayList<String>()
         val code = "7K2M-9XQP-4TRD-H8WN"

@@ -14,6 +14,8 @@ data class Person(
     /** How many files are waiting to go to them, and whether they're looking at the question. */
     val waiting: Int = 0, val asked: Boolean = false,
     val computer: Boolean = false,
+    /** Whether their files are saved without asking. */
+    val noAsk: Boolean = false,
 ) {
     val on get() = id != 0
 }

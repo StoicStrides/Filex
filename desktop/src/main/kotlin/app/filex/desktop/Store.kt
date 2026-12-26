@@ -57,7 +57,15 @@ class Store(private val home: File) : Peers {
 
     /** Who may send files from far away, and get them. Nobody, until the person turns someone on. */
     fun isFar(id: String) = text("far:$id") == "true"
-    fun setFar(id: String, on: Boolean) = save { setProperty("far:$id", on.toString()) }
+    fun setFar(id: String, on: Boolean) = save {
+        setProperty("far:$id", on.toString())
+        // Has to be asked about again after that.
+        if (!on) remove("noask:$id")
+    }
+
+    /** Whose files are saved without asking. */
+    fun isNoAsk(id: String) = text("noask:$id") == "true"
+    fun setNoAsk(id: String, on: Boolean) = save { setProperty("noask:$id", on.toString()) }
 
     /** Where the others were last time, for networks that don't pass calls on. */
     var addresses: List<InetAddress>
@@ -97,7 +105,7 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:")
     }
 }
 

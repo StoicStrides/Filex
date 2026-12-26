@@ -269,7 +269,7 @@ class Desk(
                 store.remember(peer, secret)
                 store.setComputer(peer, computer)
             },
-            shelf = Shelf(File(home, "waiting"), FileRefs),
+            asks = { !store.isNoAsk(it) }, shelf = Shelf(File(home, "waiting"), FileRefs),
         )
     }
     private fun theFar() = far!!
@@ -538,6 +538,12 @@ class Desk(
         reach()
     }
 
+    /** Whether files from this device are saved without asking. */
+    fun setNoAsk(peer: String, on: Boolean) {
+        store.setNoAsk(peer, on)
+        reach()
+    }
+
     // To pair with someone who can't come here: see [Meeting].
     fun meet() {
         if (far == null || busy) return
@@ -566,7 +572,7 @@ class Desk(
         state = state.copy(
             people = everyone.map { peer ->
                 val id = far.person(peer)?.id ?: 0
-                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer))
+                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer), noAsk = store.isNoAsk(peer))
             }.sortedBy { it.name },
             guests = state.guests.filterKeys { far[it] != null },
         )

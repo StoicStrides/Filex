@@ -111,6 +111,8 @@ class Link(
     private val dial: ((lane: Int) -> Streams)? = null,
     /** One of several phones that come to this one. It's always this phone that opens the Wi-Fi network, for all of them. */
     private val gathers: Boolean = false,
+    /** From far away: whether the person wants to be asked before this one's files come in. */
+    private val asks: () -> Boolean = { true },
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -733,7 +735,8 @@ class Link(
             events.onAsked(ask)
             expect(ask?.bytes ?: 0)
         }
-        override fun asks(parcel: String) = far && parcel !in agreed
+        override fun asks(parcel: String) = far && parcel !in agreed && asks()
+        override fun knows(parcel: String) = parcel in agreed
         override fun agreed(parcel: String) {
             if (far) agreed += parcel
         }

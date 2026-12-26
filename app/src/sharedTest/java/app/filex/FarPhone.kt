@@ -38,6 +38,8 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
     @Volatile var waiting: List<Parcel> = emptyList()
     @Volatile var refused = 0
     val asks = AtomicInteger()
+    /** Whose files come in without asking. */
+    val noAsk: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val names = ConcurrentHashMap<String, String>()
     val computers = CopyOnWriteArrayList<String>()
     @Volatile var meet: Meet? = null
@@ -80,7 +82,7 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
             override fun onWaiting(parcels: List<Parcel>) { waiting = parcels }
             override fun onRefused(parcel: Parcel) { refused++ }
         }
-    }, quietMs = quietMs, waitMs = waitMs, computer = myName == "Desktop", remember = { id, secret, pc -> remember(id, secret); if (pc) computers += id }, shelf = shelf)
+    }, quietMs = quietMs, waitMs = waitMs, computer = myName == "Desktop", remember = { id, secret, pc -> remember(id, secret); if (pc) computers += id }, asks = { it !in noAsk }, shelf = shelf)
 
     fun send(to: FarPhone, vararg files: OutFile) = send(to.myId, *files)
     fun send(to: String, vararg files: OutFile) = on {

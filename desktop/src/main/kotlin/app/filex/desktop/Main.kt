@@ -176,7 +176,7 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
                 chooseFolder = { pickFolder(window, desk.state.folder, "Choose a folder to send", "Send this folder")?.let { desk.add(listOf(it)) } },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
-                stopPairing = desk::stopPairing, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
+                stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
                 copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,

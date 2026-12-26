@@ -115,6 +115,7 @@ class Actions(
     val setFar: (String, Boolean) -> Unit = { _, _ -> },
     val setFarMobile: (Boolean) -> Unit = {},
     val setFarAlways: (Boolean) -> Unit = {},
+    val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
     val setTakesClips: (Boolean) -> Unit = {},
     val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},

@@ -556,6 +556,31 @@ class PhoneAndPcTest {
         assertTrue(a.state.people.single().link is LinkState.Ready)
     }
 
+    @Test fun `a PC that was left at home takes files from the laptop without anyone there`() {
+        val net = Internet()
+        val (laptop, desk) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(laptop to desk, desk to laptop)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.setComputer(other.store.myId, true)
+            me.on { start(); setFar(other.store.myId, true) }
+        }
+        desk.on { setNoAsk(laptop.store.myId, true) }
+        assertTrue(desk.state.people.single().noAsk && !laptop.state.people.single().noAsk)
+        until("connected", 30) { listOf(laptop, desk).all { it.state.people.single().link is LinkState.Ready } }
+        for (n in 1..3) {
+            val sent = laptop.choose("essay $n.docx", 400_000)
+            laptop.on { aim(state.people.single().id); send() }
+            until("arrived $n") { desk.got("essay $n.docx") != null && laptop.state.people.single().waiting == 0 }
+            assertArrayEquals(sent, desk.got("essay $n.docx"))
+            assertEquals(Scene.GOT, desk.state.scene)
+        }
+        assertTrue("nobody was asked", desk.told.none { "for you" in it } && desk.state.guest == null)
+        // Turned off and on again, it's like anyone else.
+        desk.on { setFar(laptop.store.myId, false); setFar(laptop.store.myId, true) }
+        assertFalse(desk.state.people.single().noAsk || desk.store.isNoAsk(laptop.store.myId))
+    }
+
     @Test fun `files for someone far away wait through a restart of the PC`() {
         val net = Internet()
         val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }

@@ -460,6 +460,36 @@ class FarTest {
         }
     }
 
+    @Test fun `files from a device of your own come in without asking, and nobody else's do`() {
+        val (a, b) = two()
+        b.noAsk += a.myId
+        val one = file("one.jpg", 700_000)
+        a.send(b, one)
+        until("there") { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(one)
+        assertFalse("this is something new, not the rest of something", b.history.last().again)
+        // One after the other, with nobody there, and only when there's time for it.
+        b.free = false
+        val two = file("two.jpg", 10)
+        val three = file("three.jpg", 10)
+        a.send(b, two)
+        a.send(b, three)
+        Thread.sleep(500)
+        assertEquals(1, b.saved.size)
+        b.free = true
+        until("the others", 60) { b.saved.size == 3 }
+        assertEquals(0, b.asks.get())
+        // It only counts in one direction, and only for as long as it's on.
+        b.send(a, one)
+        until("asked over there") { a.ask != null }
+        a.answer(false)
+        until("told") { b.refused == 1 }
+        b.noAsk -= a.myId
+        a.send(b, one)
+        until("asked again") { b.ask != null }
+        assertEquals(3, b.saved.size)
+    }
+
     /** What the test files are called on the shelf, and which of them can only be opened for the moment. */
     private class Known : Refs {
         val files = ConcurrentHashMap<String, ByteArray>()

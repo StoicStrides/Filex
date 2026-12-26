@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
                     takeBack = { vm.takeBack(it) },
                     setFar = vm::setFar,
                     setFarMobile = vm::setFarMobile,
+                    setNoAsk = vm::setNoAsk,
                     setFarAlways = { on -> vm.setFarAlways(on); if (on) stayAwake() },
                     setTakesClips = vm::setTakesClips,
                     addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },

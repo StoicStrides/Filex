@@ -39,7 +39,7 @@ class ClickTest {
         choose = { done += "choose" }, chooseFolder = { done += "folder in" }, clear = { done += "clear" }, send = { done += "send" }, cancel = { done += "cancel" },
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
-        takeBack = { done += "back $it" }, setFar = { who, on -> done += "far $who $on" },
+        takeBack = { done += "back $it" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" },
@@ -125,6 +125,10 @@ class ClickTest {
         state = state.copy(farPossible = true, people = listOf(Person("nick", "Nick")))
         rule.onNodeWithText("Nick").performScrollTo()
         expect("far nick true", "Nick")
+        rule.onNodeWithText("Don't ask").assertDoesNotExist()
+        state = state.copy(people = listOf(Person("nick", "Nick", -1)))
+        rule.onNodeWithText("Don't ask").performScrollTo()
+        expect("no ask nick true", "Don't ask")
     }
 
     @Test fun `pairing with someone far away`() {

@@ -224,6 +224,26 @@ class FarAwayTest {
         assertTrue(music in taken())
     }
 
+    @Test fun `not asking ends when someone is turned off or forgotten`() {
+        for (id in listOf(mum, "fedcba9876543210")) Prefs(app).remember(id, ByteArray(32))
+        val engine = Engine(app, Pretend())
+        val quiet = { engine.state.value.people.filter { it.noAsk }.map { it.peer } }
+        engine.setNoAsk(mum, true)
+        assertTrue("only for those who are on", quiet().isEmpty() && Prefs(app).noAsk.isEmpty())
+        engine.setFar(mum, true)
+        assertTrue("off to begin with", quiet().isEmpty())
+        engine.setNoAsk(mum, true)
+        assertEquals(listOf(mum), quiet())
+        engine.setFar("fedcba9876543210", true)
+        assertEquals("only her", listOf(mum), quiet())
+        engine.setFar(mum, false)
+        engine.setFar(mum, true)
+        assertTrue(quiet().isEmpty())
+        engine.setNoAsk(mum, true)
+        engine.forgetAll()
+        assertTrue(Prefs(app).noAsk.isEmpty())
+    }
+
     @Test fun `forgetting the phones ends it`() {
         Prefs(app).remember(mum, ByteArray(32))
         val node = Pretend()

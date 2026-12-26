@@ -62,6 +62,11 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getStringSet("far", null).orEmpty().toSet()
         set(v) = p.edit { putStringSet("far", v) }
 
+    /** Whose files are saved without asking. Only ever some of [far]. */
+    var noAsk: Set<String>
+        get() = p.getStringSet("noAsk", null).orEmpty().toSet()
+        set(v) = p.edit { putStringSet("noAsk", v) }
+
     /** Whether that may use mobile data. */
     var farMobile: Boolean
         get() = p.getBoolean("farMobile", false)
