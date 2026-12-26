@@ -56,7 +56,8 @@ class Hub(
                             val who = link.peerId!!
                             for (old in slots.filter { it !== this@Slot && it.link.peerId == who }) {
                                 // Two computers can call each other at the same time. Both keep what the same one of them made.
-                                if (old.first != first && old.first == (peers.myId < who)) {
+                                // But files that are on their way aren't cut off for that, and both see that they are.
+                                if (old.link.going || old.first != first && old.first == (peers.myId < who)) {
                                     if (first) from?.let { door.letThemCall(it, 60_000) }
                                     return main { link.disconnect() }
                                 }

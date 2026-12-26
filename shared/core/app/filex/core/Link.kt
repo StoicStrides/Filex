@@ -150,6 +150,8 @@ class Link(
     /** On a [direct] connection: whether this phone is out of sight and should be left to sleep. */
     private var resting = false
     val busy get() = session?.busy == true
+    /** Whether files are on their way, and something was heard lately. */
+    val going get() = busy && conn?.alive == true
 
     /** Parcels that the person has said yes to, and files that were saved from them. */
     private val agreed = HashSet<String>()
@@ -312,6 +314,7 @@ class Link(
 
         private val bluetooth = Pipe(streams, keys, if (far) FAR_CHUNK else if (direct) WIFI_CHUNK else BLUETOOTH_CHUNK, this, quietMs, answers = direct && !far && !first)
         private var bluetoothUp = true
+        val alive get() = bluetooth.quiet < quietMs / 2
         private var fast: Pipe? = null
         @Volatile private var fastUp = false
 

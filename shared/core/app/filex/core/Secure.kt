@@ -150,6 +150,8 @@ class Pipe(
     @Volatile private var quietMs = quietMs
     private val rhythm = AtomicInteger()
 
+    /** For how long nothing has come in, in milliseconds. */
+    val quiet get() = (System.nanoTime() - heardAt) / 1_000_000
     /** How many frames have come in. */
     @Volatile var heard = 0L
         private set
