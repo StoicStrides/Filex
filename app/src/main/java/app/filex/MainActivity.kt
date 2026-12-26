@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val vm get() = (application as FilexApp).engine
@@ -65,6 +66,13 @@ class MainActivity : ComponentActivity() {
                 Mode.AUTO -> isSystemInDarkTheme()
                 Mode.LIGHT -> false
                 Mode.DARK -> true
+            }
+            // Files that go at once don't need this.
+            val waiting = state.people.any { it.waiting > 0 }
+            LaunchedEffect(waiting) {
+                if (!waiting) return@LaunchedEffect
+                delay(3_000)
+                if (vm.asksToStay()) stayAwake()
             }
             LaunchedEffect(dark) {
                 val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }

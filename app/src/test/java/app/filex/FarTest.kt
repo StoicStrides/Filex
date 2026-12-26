@@ -4,6 +4,7 @@ import app.filex.core.Ask
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Stage
 import app.filex.core.Streams
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -457,6 +458,172 @@ class FarTest {
             assertEquals(1, b.asks.get())
             phones.forEach { p -> p.on { far.close() } }
         }
+    }
+
+    /** What the test files are called on the shelf, and which of them can only be opened for the moment. */
+    private class Known : Refs {
+        val files = ConcurrentHashMap<String, ByteArray>()
+        val loose = CopyOnWriteArrayList<Any>()
+        val held = CopyOnWriteArrayList<Any>()
+        private fun name(ref: Any) = files.entries.firstOrNull { it.value === ref }?.key
+        override fun write(ref: Any) = name(ref) ?: "f${files.size}".also { files[it] = ref as ByteArray }
+        override fun read(text: String): Any = files[text] ?: text
+        override fun there(ref: Any) = ref is ByteArray || ref is File && ref.isFile
+        override fun open(ref: Any) = (ref as ByteArray).inputStream()
+        override fun hold(refs: List<Any>) = refs.filter { r -> loose.any { it === r } }.also { held.addAll(refs - it.toSet()) }
+        override fun letGo(refs: List<Any>, others: Set<Any>) { held.removeAll((refs - others).toSet()) }
+    }
+
+    private val known = Known()
+    private fun keeper(dir: File, room: Long = 100_000_000_000) =
+        FarPhone("a".repeat(16), "Oppo", tmp.newFolder(), net.Side(), shelf = Shelf(dir, known) { room }).also { phones += it }
+
+    /** One that keeps what waits, and someone who isn't there yet. */
+    private fun waiting(dir: File, room: Long = 100_000_000_000): Pair<FarPhone, FarPhone> {
+        val a = keeper(dir, room)
+        val b = phone('b', "Mum")
+        pair(a, b)
+        a.on { far.set(listOf(b.myId)); far.open() }
+        b.on { far.set(listOf(a.myId)) }
+        return a to b
+    }
+    /** The same phone, after it was shut down. */
+    private fun FarPhone.again(dir: File) = keeper(dir).also { new ->
+        on { far.close() }
+        new.secrets += secrets
+        new.on { far.set(new.secrets.keys.toList()); far.open() }
+    }
+    private fun File.all() = walkTopDown().filter { it.isFile }.map { it.name }.toList()
+
+    @Test fun `files wait through a restart`() {
+        val dir = tmp.newFolder()
+        val (a, b) = waiting(dir)
+        val one = file("one.flac", 400_000).copy(dir = "Album/Disc 1", album = true)
+        val two = file("two é 🎵.jpg", 200_000)
+        val later = file("later.txt", 10)
+        a.on { far.person(b.myId)!!.run { send(Parcel(listOf(one, two), Stage(2, 600_000, listOf(Stage.Item("Album", "audio/flac", 1), Stage.Item("two", "image/jpeg")), listOf(-1, 5, 9, 2)), mapOf(1 to ByteArray(500) { 7 }))); send(Parcel(listOf(later), Stage(1, 10, emptyList()))) } }
+        until("written down") { File(dir, "${b.myId}.json").exists() && a.waiting.size == 2 }
+        a.on { far.written() }
+        assertTrue(a.on { far.waits })
+        val c = a.again(dir)
+        assertTrue("known at once", c.on { far.waits })
+        until("back") { c.waiting.size == 2 }
+        assertEquals(listOf(2, 1), c.waiting.map { it.files.size })
+        assertEquals("and marked the same", a.waiting.map { p -> p.id to p.files }, c.waiting.map { p -> p.id to p.files })
+        b.on { far.open() }
+        until("asked") { b.ask != null && b.stage != null }
+        assertEquals(Stage(2, 600_000, listOf(Stage.Item("Album", "audio/flac", 1), Stage.Item("two", "image/jpeg")), listOf(-1, 5, 9, 2)), b.stage)
+        b.answer(true)
+        until("there") { b.saved.size == 2 }
+        b.got(one)
+        b.got(two)
+        until("the next one is asked for") { b.asks.get() == 2 }
+        b.answer(false)
+        until("nothing left") { c.waiting.isEmpty() && dir.all().isEmpty() }
+        assertFalse(c.on { far.waits })
+        assertTrue("access given back", known.held.isEmpty())
+    }
+
+    @Test fun `a phone that sends and is shut down halfway goes on, and nothing arrives twice`() {
+        val dir = tmp.newFolder()
+        val (a, b) = waiting(dir)
+        b.on { far.open() }
+        until("connected") { a.ready && b.ready }
+        val songs = List(12) { file("$it.flac", 1_500_000) }
+        net.delay = { 8 }
+        a.send(b, *songs.toTypedArray())
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("some are there") { b.saved.size in 3..9 }
+        // Shut down without a warning, so what's on the storage now is all there is.
+        val copy = tmp.newFolder()
+        dir.copyRecursively(copy, overwrite = true)
+        net.delay = { 0 }
+        a.again(copy)
+        until("all there", 60) { b.saved.size >= 12 }
+        Thread.sleep(1_500)
+        assertEquals(songs.map { it.name }.sorted(), b.saved.map { it.first }.sorted())
+        songs.forEach { b.got(it) }
+        assertEquals("asked only once", 1, b.asks.get())
+        until("nothing left") { copy.all().isEmpty() }
+    }
+
+    @Test fun `what another app shared is copied, so it can wait as well`() {
+        val dir = tmp.newFolder()
+        val (a, b) = waiting(dir)
+        val shared = file("shared.mp4", 3_000_000)
+        val picked = file("picked.jpg", 1_000)
+        known.loose += shared.ref
+        a.send(b, shared, picked)
+        until("copied") { a.waiting.singleOrNull()?.files?.first()?.ref is File }
+        a.on { far.written() }
+        assertEquals("only the shared one", listOf(picked.ref), known.held.toList())
+        a.on { far.everyone.forEach { it.cancel(onlyLoose = true) } }
+        assertEquals("closing the app takes nothing away", 1, a.waiting.size)
+        val c = a.again(dir)
+        until("back") { c.waiting.size == 1 }
+        b.on { far.open() }
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("there") { b.saved.size == 2 }
+        b.got(shared)
+        b.got(picked)
+        until("the copy is gone") { dir.all().isEmpty() }
+    }
+
+    @Test fun `without room for a copy, it only waits while Filex is open`() {
+        val dir = tmp.newFolder()
+        val (a, b) = waiting(dir, room = 501_000_000)
+        val shared = file("shared.mp4", 3_000_000)
+        val picked = file("picked.jpg", 1_000)
+        known.loose += shared.ref
+        a.send(b, shared)
+        a.send(b, picked)
+        until("said") { a.waiting.size == 2 && a.waiting[0].loose && !a.waiting[1].loose }
+        a.on { far.everyone.forEach { it.cancel(onlyLoose = true) } }
+        assertEquals(listOf("picked.jpg"), a.waiting.flatMap { it.files }.map { it.name })
+        a.on { far.written() }
+        until("written down") { dir.all() == listOf("${b.myId}.json") }
+        // Closed at once, before it's clear whether there's room.
+        a.on { far.person(b.myId)!!.run { send(Parcel(listOf(shared), Stage(1, 1, emptyList()))); cancel(onlyLoose = true) } }
+        until("gone again") { a.waiting.flatMap { it.files }.map { it.name } == listOf("picked.jpg") }
+    }
+
+    @Test fun `taking files back, turning someone off, and files that are gone leave nothing behind`() {
+        val dir = tmp.newFolder()
+        val (a, b) = waiting(dir)
+        val f = file("f.jpg", 1_000)
+        fun put() {
+            a.send(b, f)
+            a.on { far.written() }
+            until("kept") { dir.all().isNotEmpty() }
+        }
+        put()
+        a.on { far.person(b.myId)!!.cancel() }
+        until("taken back") { dir.all().isEmpty() && known.held.isEmpty() }
+        put()
+        a.on { far.set(emptyList()) }
+        until("turned off") { dir.all().isEmpty() && known.held.isEmpty() }
+        a.on { far.set(listOf(b.myId)) }
+        assertTrue(a.waiting.isEmpty() || a.on { !far.waits })
+        put()
+        // Deleted on the phone in the meantime.
+        known.files.clear()
+        val c = a.again(dir)
+        until("nothing to send") { !c.on { far.waits } && dir.all().isEmpty() }
+        // Someone who was turned off while Filex wasn't there, a list that was cut short, and a leftover copy.
+        File(dir, "c".repeat(16) + ".json").writeText("{}")
+        File(dir, b.myId + ".json").writeText("{\"parcels\":[{\"id\"")
+        File(dir, "abc123").apply { mkdirs() }.resolve("0").writeText("x")
+        val d = c.again(dir)
+        until("tidy") { !d.on { far.waits } && dir.walkTopDown().toList() == listOf(dir) }
+        // And after all that, it still works.
+        b.on { far.open() }
+        until("connected") { d.ready && b.ready }
+        d.send(b, f)
+        until("asked") { b.ask != null }
+        b.answer(true)
+        until("there") { b.saved.size == 1 }
     }
 
     /** Two that have never been near each other. */

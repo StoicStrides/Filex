@@ -68,6 +68,11 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         set(v) = p.edit { putBoolean("farMobile", v) }
 
     /** Whether that goes on while Filex is closed. */
+    /** Whether Android has asked the person if Filex may keep going out of sight. Once is enough. */
+    var askedToStay: Boolean
+        get() = p.getBoolean("askedToStay", false)
+        set(v) = p.edit { putBoolean("askedToStay", v) }
+
     var farAlways: Boolean
         get() = p.getBoolean("farAlways", false)
         set(v) = p.edit { putBoolean("farAlways", v) }

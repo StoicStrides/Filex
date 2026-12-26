@@ -47,10 +47,16 @@ interface Node {
 }
 
 /** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */
-class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap()) {
-    val id = Protocol.hex(Handshake.random(8))
+class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap(), val id: String = Protocol.hex(Handshake.random(8))) {
     /** What still has to go. */
-    var files = files.map { it.copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1) }
+    var files = files.map { if (it.tag != 0L) it else it.copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1) }
+        internal set
+    /** False while it's still being put on the [Shelf]. */
+    internal var ready = true
+    /** Filex was closed in the meantime, so this is over if it can't be kept. */
+    internal var orLost = false
+    /** Whether it only waits for as long as Filex is open, because there's no room to keep it. */
+    var loose = false
         internal set
     /** Whether the other person is looking at the question right now. */
     var asked = false
@@ -89,6 +95,8 @@ class Far(
     private val computer: Boolean = false,
     /** Keeps the secret of someone new. */
     private val remember: (peer: String, secret: ByteArray, computer: Boolean) -> Unit = { peer, secret, _ -> peers.remember(peer, secret) },
+    /** Where files wait while Filex isn't running. */
+    private val shelf: Shelf? = null,
 ) {
     /**
      * One person, with a number below zero. Computers have the ones above. With a [code], it's someone who
@@ -101,9 +109,29 @@ class Far(
         private val out = events(id, peer)
         private val parcels = ArrayList<Parcel>()
         private var moving = false
+        /** What was still waiting when Filex ran before is on its way from the [shelf]. */
+        private var loading = shelf != null && code == null && shelf.has(peer)
+        private var saved = emptyList<Pair<String, List<OutFile>>>()
+        private var keptAt = 0L
+        val waits get() = loading || parcels.isNotEmpty()
+
+        init {
+            if (loading) shelving.execute {
+                val before = shelf!!.load(peer)
+                main {
+                    loading = false
+                    if (people[peer] !== this) return@main
+                    saved = before.map { it.id to it.files }
+                    parcels.addAll(0, before)
+                    tell()
+                    if (link.session?.trust == Trust.TRUSTED) offer() else go(hurry = true)
+                }
+            }
+        }
 
         private val watch = object : Link.Events by out {
             override fun onLink(state: LinkState) {
+                this@Person.state = state
                 out.onLink(state)
                 // The connection is still settling in, so let that finish first.
                 if (state is LinkState.Ready) main { offer() }
@@ -117,6 +145,8 @@ class Far(
                 if (!progress.sending) return out.onProgress(progress)
                 if (!progress.finished) {
                     moving = true
+                    // In case this device is shut down in the middle of it.
+                    if (now() - keptAt > KEEP_MS) keep(link.session?.unsent)
                     return out.onProgress(progress)
                 }
                 val shown = moving
@@ -130,6 +160,7 @@ class Far(
                     Outcome.BUSY -> later(BUSY_MS) { offer() }
                     else -> {
                         parcels -= p
+                        drop(p)
                         if (shown || progress.outcome != Outcome.CANCELLED) out.onProgress(progress) else out.onRefused(p)
                         main { offer() }
                     }
@@ -137,6 +168,10 @@ class Far(
                 tell()
             }
         }
+
+        /** How the connection is doing. */
+        var state: LinkState = LinkState.Off
+            private set
 
         val link: Link = Link(
             if (code == null) peers else object : Peers by peers {
@@ -166,20 +201,45 @@ class Far(
 
         fun send(parcel: Parcel) {
             parcels += parcel
+            if (shelf != null) {
+                parcel.ready = false
+                val files = parcel.files
+                shelving.execute {
+                    val kept = shelf.keep(parcel.id, files, parcel.previews)
+                    main {
+                        parcel.ready = true
+                        if (parcel !in parcels) return@main drop(parcel)
+                        if (kept != null) parcel.files = kept else {
+                            parcel.loose = true
+                            if (parcel.orLost) return@main cancel(onlyLoose = true)
+                        }
+                        tell()
+                        if (link.session?.trust == Trust.TRUSTED) offer()
+                    }
+                }
+            }
             tell()
             if (link.session?.trust == Trust.TRUSTED) offer() else go(hurry = true)
         }
 
-        /** Takes back everything that hasn't arrived. */
-        fun cancel() {
-            val asked = parcels.firstOrNull()?.takeIf { it.asked || moving }
-            parcels.clear()
+        /** Takes back everything that hasn't arrived, or only what can't wait any longer. */
+        fun cancel(onlyLoose: Boolean = false) {
+            val gone = parcels.filter { !onlyLoose || it.loose }
+            parcels.filter { !it.ready }.forEach { it.orLost = true }
+            if (gone.isEmpty()) return
+            val asked = parcels.first().takeIf { it in gone && (it.asked || moving) }
+            parcels -= gone.toSet()
+            gone.forEach(::drop)
             tell()
             if (asked != null) link.session?.cancel()
         }
 
+        private fun drop(p: Parcel) {
+            if (shelf != null && p.ready) shelving.execute { shelf.drop(p.id) }
+        }
+
         private fun offer() {
-            val p = parcels.firstOrNull()?.takeIf { !it.asked } ?: return
+            val p = parcels.firstOrNull()?.takeIf { it.ready && !it.asked } ?: return
             val s = link.session ?: return
             if (s.send(p.files, p.id)) {
                 p.asked = true
@@ -196,7 +256,30 @@ class Far(
             }
         }
 
-        private fun tell() = out.onWaiting(parcels.toList())
+        private fun tell() {
+            keep()
+            out.onWaiting(parcels.toList())
+        }
+
+        /** [unsent] is what's left of the first one, while it's on its way. */
+        private fun keep(unsent: List<OutFile>? = null) {
+            if (shelf == null || loading) return
+            keptAt = now()
+            // As it is at this moment, because it can change before it's written down.
+            val list = parcels.filter { it.ready && !it.loose }
+                .map { Parcel(unsent?.takeIf { u -> u.isNotEmpty() && it === parcels[0] } ?: it.files, it.stage, it.previews, it.id) }
+            val new = list.map { it.id to it.files }
+            if (new == saved) return
+            saved = new
+            shelving.execute { runCatching { shelf.save(peer, list) } }
+        }
+
+        /** They're not turned on any more. */
+        internal fun forget() {
+            parcels.forEach(::drop)
+            parcels.clear()
+            if (shelf != null) shelving.execute { if (loading) shelf.load(peer).forEach { shelf.drop(it.id) }; runCatching { shelf.save(peer, emptyList()) } }
+        }
 
         private fun close() {
             round++
@@ -362,6 +445,9 @@ class Far(
     }
 
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "filex-far-door").apply { isDaemon = true } }
+    /** Putting things on the [shelf] can take a while. */
+    private val shelving = Executors.newSingleThreadExecutor { Thread(it, "filex-far-shelf").apply { isDaemon = true } }
+    private var tidied = false
     private val people = LinkedHashMap<String, Person>()
     /** Up to two ways to someone new: one with the code from here, and one with theirs. */
     private var meetings = emptyList<Person>()
@@ -374,6 +460,8 @@ class Far(
         private set
 
     val busy get() = people.values.any { it.link.busy }
+    /** Whether anything is waiting for anyone. */
+    val waits get() = people.values.any { it.waits }
     val everyone: Collection<Person> get() = people.values
     operator fun get(id: Int) = people.values.firstOrNull { it.id == id }
     fun person(peer: String) = people[peer]
@@ -381,10 +469,25 @@ class Far(
     /** Something else has ended, so what people agreed to can start. */
     fun go() = people.values.forEach { it.link.session?.go() }
 
+    /** Waits a moment for what's still being written down, before Filex is gone. */
+    fun written() {
+        runCatching { shelving.submit {}.get(5, TimeUnit.SECONDS) }
+    }
+
     /** Sets who can be reached from far away. */
     fun set(who: Collection<String>) {
-        (people.keys - who.toSet()).forEach { people.remove(it)?.stop() }
+        (people.keys - who.toSet()).forEach { gone ->
+            people.remove(gone)?.run {
+                forget()
+                stop()
+            }
+        }
         for (peer in who) if (peer !in people) people[peer] = Person(--last, peer).also { it.link.rest(resting) }
+        shelf?.takeIf { !tidied }?.let {
+            tidied = true
+            val now = who.toList()
+            shelving.execute { runCatching { it.tidy(now) } }
+        }
         settle()
     }
 
@@ -488,6 +591,7 @@ class Far(
         const val THEIRS = Int.MIN_VALUE + 1
         /** With the version of how two new ones greet each other. */
         private val HELLO = "FILEXM1".toByteArray()
+        private const val KEEP_MS = 20_000L
         private const val BUSY_MS = 20_000L
         private const val RENEW_MS = 120_000L
     }

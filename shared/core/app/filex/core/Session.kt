@@ -129,6 +129,8 @@ class Session(
     private var asked: Msg.Offer? = null
 
     val sending get() = outgoing?.going == true
+    /** What the other phone doesn't have yet of what's being sent. */
+    val unsent get() = outgoing?.let { o -> o.files.filterIndexed { i, _ -> o.first + i !in o.saved } }
     val busy get() = sending || incoming?.progress?.finished == false
 
     fun start() {

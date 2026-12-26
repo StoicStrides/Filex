@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** A phone with everything that long distance needs, except a screen and Tor. */
-class FarPhone(override val myId: String, override val myName: String, val dir: File, node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L) : Peers {
+class FarPhone(override val myId: String, override val myName: String, val dir: File, node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L, shelf: Shelf? = null) : Peers {
     private val exec = Executors.newSingleThreadExecutor()
     fun <R> on(f: FarPhone.() -> R): R = exec.submit(Callable { f() }).get()
 
@@ -54,7 +54,7 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
         object : Disk {
             override val room = 10_000_000_000L
             override val inbox = File(dir, peer)
-            override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as ByteArray) {
+            override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as? ByteArray ?: (ref as File).readBytes()) {
                 /** [slow] is how many milliseconds 16 KB take. */
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
                     if (slow > 0) Thread.sleep((slow * len + 8_191) / 16_384)
@@ -80,7 +80,7 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
             override fun onWaiting(parcels: List<Parcel>) { waiting = parcels }
             override fun onRefused(parcel: Parcel) { refused++ }
         }
-    }, quietMs = quietMs, waitMs = waitMs, computer = myName == "Desktop", remember = { id, secret, pc -> remember(id, secret); if (pc) computers += id })
+    }, quietMs = quietMs, waitMs = waitMs, computer = myName == "Desktop", remember = { id, secret, pc -> remember(id, secret); if (pc) computers += id }, shelf = shelf)
 
     fun send(to: FarPhone, vararg files: OutFile) = send(to.myId, *files)
     fun send(to: String, vararg files: OutFile) = on {

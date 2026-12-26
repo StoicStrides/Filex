@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.filex.Card
 import app.filex.Far
+import app.filex.FileRefs
 import app.filex.FarEvents
 import app.filex.Guest
 import app.filex.Look
@@ -18,6 +19,7 @@ import app.filex.Node
 import app.filex.Parcel
 import app.filex.Person
 import app.filex.Scene
+import app.filex.Shelf
 import app.filex.Target
 import app.filex.core.Ask
 import app.filex.core.Lan
@@ -267,6 +269,7 @@ class Desk(
                 store.remember(peer, secret)
                 store.setComputer(peer, computer)
             },
+            shelf = Shelf(File(home, "waiting"), FileRefs),
         )
     }
     private fun theFar() = far!!
@@ -308,6 +311,7 @@ class Desk(
         hub.stop()
         if (far != null) meeting.stop()
         far?.close()
+        far?.written()
         node?.quit()
     }
 
@@ -562,12 +566,15 @@ class Desk(
         state = state.copy(
             people = everyone.map { peer ->
                 val id = far.person(peer)?.id ?: 0
-                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", computer = store.isComputer(peer))
+                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer))
             }.sortedBy { it.name },
             guests = state.guests.filterKeys { far[it] != null },
         )
         if (state.people.any { it.on } || state.meet?.over == false) far.open() else far.close()
     }
+
+    /** Whether something is waiting for someone, so that Filex shouldn't be quit just by closing the window. */
+    val waits get() = far?.waits == true
 
     private fun sendFar(id: Int) {
         val s = state

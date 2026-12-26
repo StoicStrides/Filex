@@ -64,7 +64,10 @@ no server. Both phones work out a private address from the secret that they agre
 Tor's relays pass everything on, but they can't read it or tell who it's from and for. Files are split over
 seven routes at once, which reaches about 5 MB/s when both internet connections allow it.
 
-On a phone, it keeps to Wi-Fi unless you allow mobile data, and stops when you close Filex unless you pick **Always**. A PC
+Once you've sent something, you can close Filex. It stays around until everything has gone, picks up where it was after a
+restart, and tells you how it went. If you restart the device, Filex has to run again for that.
+
+On a phone, it keeps to Wi-Fi unless you allow mobile data. To be *asked* while Filex is closed, pick **Always**. A PC
 can be reached while Filex is running. On Windows, Tor is the Tor Project's own program, which comes with Filex.
 
 ## Privacy
@@ -102,6 +105,8 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
 - `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.
   That way round, Windows Firewall doesn't have to let anything in. Two PCs both call and answer, so one that's let in is enough.
 - `Far` connects to devices far away, and keeps files until they've arrived. `TorNode` tells Tor what to do.
+- `Shelf` writes down what waits for whom, so that it survives a restart. Picked files are only pointed to. What another app
+  shared can't be opened again later, so that's copied until it has arrived.
 - `Meeting` pairs two devices that have never met. Both work out a private address from the code, meet there, and agree on
   keys as usual. The number that they compare shows if anyone else got hold of the code and sits in between.
 - `Hub` looks after the connections to computers. When the phone is out of sight they check on each other

@@ -99,8 +99,11 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         desk.stop()
         exitApplication()
     }
+    // Closed for good, as soon as everything that was waiting has gone.
+    var leaving by remember { mutableStateOf(false) }
     fun bringBack() {
         visible = true
+        leaving = false
         place.isMinimized = false
         wanted++
     }
@@ -110,6 +113,10 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
+            if (leaving && !desk.waits) {
+                delay(5_000)
+                if (leaving && !desk.waits) quit()
+            }
         }
     }
     Tray(
@@ -120,11 +127,12 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
     }
     Window(
         onCloseRequest = {
-            if (!desk.state.staysOpen) return@Window quit()
+            if (!desk.state.staysOpen && !desk.waits) return@Window quit()
             visible = false
-            if (!desk.store.saidItStays) {
+            leaving = !desk.state.staysOpen
+            if (!desk.store.saidItStays || leaving) {
                 desk.store.saidItStays = true
-                tray.sendNotification(Notification("Filex is still running", "Your devices can send files here. Right-click the icon by the clock to quit."))
+                tray.sendNotification(Notification("Filex is still running", if (desk.waits) "Your files go as soon as the other device is there. Right-click the icon by the clock to quit." else "Your devices can send files here. Right-click the icon by the clock to quit."))
             }
         },
         state = place, visible = visible, title = "Filex", icon = icon,

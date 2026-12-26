@@ -143,7 +143,7 @@ class PhoneAndPcTest {
     }
 
     /** [hears] is where it listens for other computers, which has to differ when they're all on one machine. */
-    private inner class Pc(home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null) {
+    private inner class Pc(val home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null) {
         private val exec = Executors.newSingleThreadExecutor()
         val store = Store(home).apply { folder = File(home, "Downloads/Filex") }
         val calls = calls
@@ -545,7 +545,7 @@ class PhoneAndPcTest {
         a.on { send() }
         until("asked") { b.state.scene == Scene.ASKED }
         b.on { answer(true) }
-        until("arrived") { b.state.scene == Scene.GOT }
+        until("arrived") { b.state.scene == Scene.GOT && a.state.scene == Scene.SENT }
         assertArrayEquals(sent, b.got("song.flac"))
         // Saying no, or giving up, leaves nothing behind, and those who are connected stay so.
         a.on { finish(); meet() }
@@ -554,6 +554,36 @@ class PhoneAndPcTest {
         assertTrue(a.state.meet == null && a.state.scene != Scene.MEET)
         Thread.sleep(500)
         assertTrue(a.state.people.single().link is LinkState.Ready)
+    }
+
+    @Test fun `files for someone far away wait through a restart of the PC`() {
+        val net = Internet()
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(a to b, b to a)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.setComputer(other.store.myId, true)
+            me.store.setFar(other.store.myId, true)
+        }
+        a.on { start() }
+        val sent = a.choose("while you were out.bin", 3_000_000)
+        a.on { aim(state.people.single().id); send() }
+        until("waiting") { a.state.people.single().waiting == 1 }
+        a.on { stop() }
+        // The same PC the next day.
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val next = Desk(a.store, a.home, { main.execute(it) }, 47_910, 47_920, node = net.Way())
+        fun <R> on(f: Desk.() -> R): R = main.submit(java.util.concurrent.Callable { next.f() }).get()
+        on { start() }
+        assertTrue("closing the window won't quit it", on { waits })
+        until("back") { on { state.people.single().waiting } == 1 }
+        b.on { start() }
+        until("asked", 30) { b.state.scene == Scene.ASKED }
+        b.on { answer(true) }
+        until("arrived") { b.state.scene == Scene.GOT }
+        assertArrayEquals(sent, b.got("while you were out.bin"))
+        until("nothing left") { !on { waits } && File(a.home, "waiting").listFiles().orEmpty().isEmpty() }
+        on { stop() }
     }
 
     @Test fun `someone who's on this network isn't far away as well`() {
