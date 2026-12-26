@@ -43,7 +43,8 @@ class WaitingJob : JobService() {
             if (!waits) return jobs.cancel(ID)
             jobs.schedule(
                 JobInfo.Builder(ID, ComponentName(context, WaitingJob::class.java))
-                    .setPeriodic(30 * 60_000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build(),
+                    // Towards the end of every half hour. Without that, the first time would be at once, when there's no need.
+                    .setPeriodic(30 * 60_000L, 10 * 60_000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build(),
             )
         }
     }

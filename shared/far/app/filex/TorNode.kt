@@ -8,6 +8,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -26,6 +27,8 @@ abstract class TorNode : Node {
     protected abstract fun door(onStreams: (Streams) -> Unit): Pair<String, AutoCloseable>
 
     @Volatile private var turn = 0
+    /** The latest door for each address. */
+    private val doors = ConcurrentHashMap<String, AutoCloseable>()
     private val forgetting = Forgetting { runCatching { control().signal("NEWNYM") } }
 
     override fun open(onProgress: (Int) -> Unit) {
@@ -69,12 +72,14 @@ abstract class TorNode : Node {
             // Left over, if Filex lost track of it.
             runCatching { control().delOnion(name) }
             control().addOnion(Onion.key(seed), mapOf(PORT to where))
+            doors[name] = door
         } catch (e: Exception) {
             door.close()
             throw e
         }
         return AutoCloseable {
-            runCatching { control().delOnion(name) }
+            // A newer door can have the same address by now, and that one stays.
+            if (doors.remove(name, door)) runCatching { control().delOnion(name) }
             door.close()
         }
     }
