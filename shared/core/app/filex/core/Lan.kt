@@ -18,6 +18,7 @@ import kotlin.concurrent.thread
  *
  * The computer calls out to the whole network, the phone answers it alone, and then the computer
  * connects to the phone. Done this way round, nothing has to be let in through the Windows firewall.
+ * Two computers both call, and both answer if the person lets them, so one that Windows lets through is enough.
  * The calls hold a random number and nothing else. Who is there, and every file, is only exchanged
  * once the connection is encrypted.
  */
@@ -28,6 +29,8 @@ object Lan {
     const val LINK_PORT = 47_801
     internal const val CALL = "FILEX CALL "
     internal const val ANSWER = "FILEX HERE "
+    /** At the end of both, when it comes from a computer. Phones take no notice. */
+    internal const val COMPUTER = " computer"
 
     /** Only ever true in tests, where both ends are on one machine. */
     @Volatile var allowLoopback = false
@@ -51,6 +54,21 @@ object Lan {
     }
 }
 
+/** Where a [Hub] gets its connections from. */
+interface Door {
+    /** Where the latest connection came from. */
+    val last: InetAddress?
+    fun search()
+    fun rest()
+    /** Out of sight: only those who already know the address get through, which saves battery. */
+    fun calm(on: Boolean) = Unit
+    fun avoid(who: InetAddress, ms: Long)
+    /** Leaves it to them to connect. They're still welcome. */
+    fun letThemCall(who: InetAddress, ms: Long) = Unit
+    /** Gives everyone another chance, for example because the person wants to pair. */
+    fun forgive()
+}
+
 /** The phone's side: waits for a computer to call. [main] runs things on the main thread. */
 class LanDoor(
     private val main: (() -> Unit) -> Unit,
@@ -60,21 +78,23 @@ class LanDoor(
     private val listening: (Boolean) -> Unit = {},
     /** Keeps taking connections after the first, for a phone with several computers. */
     private val stays: Boolean = false,
+    /** On a computer: answers only to other computers, and not to the one with this number, which is itself. */
+    private val computer: String? = null,
     private val onStreams: (Streams, first: Boolean) -> Unit,
-) : Radio {
+) : Radio, Door {
     @Volatile private var round = 0
     private val open = HashSet<AutoCloseable>()
     private val avoid = ConcurrentHashMap<InetAddress, Long>()
 
-    /** Where the latest connection came from. */
-    var last: InetAddress? = null
+    override var last: InetAddress? = null
         private set
 
-    /** Out of sight: only computers that already know the address get through, which saves battery. */
     @Volatile private var calm = false
     private var searching = false
+    @Volatile internal var ports = emptyList<Int>()
+        private set
 
-    fun calm(on: Boolean) {
+    override fun calm(on: Boolean) {
         calm = on
         if (searching) listening(!on)
     }
@@ -85,7 +105,7 @@ class LanDoor(
         searching = true
         listening(!calm)
         thread(name = "filex-door", isDaemon = true) {
-            val me = Protocol.hex(Handshake.random(8))
+            val me = computer ?: Protocol.hex(Handshake.random(8))
             var known: List<InetAddress>? = null
             var doors = emptyList<ServerSocket>()
             while (mine == round) {
@@ -95,6 +115,7 @@ class LanDoor(
                     known = now
                     doors.forEach { runCatching { it.close() } }
                     doors = now.mapNotNull { door(it, mine) }
+                    ports = doors.map { it.localPort }
                 }
                 val call = keep(mine) { DatagramSocket(null).apply { reuseAddress = true; soTimeout = 3_000; bind(InetSocketAddress(callPort)) } }
                 if (call == null) {
@@ -144,11 +165,13 @@ class LanDoor(
             } catch (_: IOException) {
                 return
             }
-            if (!Lan.isPrivate(packet.address) || !String(buffer, 0, packet.length).startsWith(Lan.CALL)) continue
+            val text = String(buffer, 0, packet.length)
+            if (!Lan.isPrivate(packet.address) || !text.startsWith(Lan.CALL)) continue
+            if (computer != null && (!text.endsWith(Lan.COMPUTER) || computer in text)) continue
             // Several doors only when this phone is on several networks. Each answer names its own.
             for (d in doors) {
-                val text = "${Lan.ANSWER}$me ${d.inetAddress.hostAddress} ${d.localPort}".toByteArray()
-                runCatching { call.send(DatagramPacket(text, text.size, packet.address, packet.port)) }
+                val here = ("${Lan.ANSWER}$me ${d.inetAddress.hostAddress} ${d.localPort}" + if (computer != null) Lan.COMPUTER else "").toByteArray()
+                runCatching { call.send(DatagramPacket(here, here.size, packet.address, packet.port)) }
             }
         }
     }
@@ -179,37 +202,65 @@ class LanDoor(
         last?.let { avoid(it, ms) }
     }
 
-    fun avoid(who: InetAddress, ms: Long) {
+    override fun avoid(who: InetAddress, ms: Long) {
         avoid[who] = System.currentTimeMillis() + ms
     }
 
-    /** Gives everyone another chance, for example because the person wants to pair. */
-    fun forgive() = avoid.clear()
+    override fun forgive() = avoid.clear()
 }
 
-/** The computer's side: calls out until a phone answers, then connects to it. */
+/** The computer's side: calls out, connects to whoever answers, and goes on calling for whoever comes later. */
 class LanCaller(
     private val main: (() -> Unit) -> Unit,
     private val callPort: Int = Lan.CALL_PORT,
     private val linkPort: Int = Lan.LINK_PORT,
-    private val onStreams: (Streams, first: Boolean) -> Unit,
-) : Radio {
+    /** Whether there's a connection to that address already. */
+    private val taken: (InetAddress) -> Boolean = { false },
+    /** Where this computer listens for others. The same, unless both are on one machine for a test. */
+    hearPort: Int = callPort,
+    private val onStreams: (Streams, first: Boolean, computer: Boolean) -> Unit,
+) : Door {
     @Volatile private var round = 0
     private val avoid = ConcurrentHashMap<String, Long>()
+    private val me = Protocol.hex(Handshake.random(8))
+    /** When other computers were first heard, by their number. */
+    private val heard = HashMap<String, Long>()
+    /** Whoever this side has connected to, by number and by address. One that's on two networks answers twice. */
+    private val with = ConcurrentHashMap.newKeySet<String>()
 
-    /** Phones to try directly, for networks that don't pass calls on. */
+    /** Places to try directly, for networks that don't pass calls on. */
     @Volatile var known: List<InetAddress> = emptyList()
 
-    /** The phone that this computer last connected to. */
-    @Volatile var last: InetAddress? = null
+    /** What to do next, sooner than planned. */
+    @Volatile private var hurry = true
+    @Volatile private var connected = false
+
+    override var last: InetAddress? = null
         private set
-    private var lastId: String? = null
+
+    // Only for other computers. Windows asks the person before it lets them in, so not without a reason.
+    private val door: LanDoor = LanDoor(main, hearPort, linkPort, stays = true, computer = me) { s, first ->
+        last = inside()
+        onStreams(s, first, true)
+    }
+    private fun inside() = door.last
+
+    /** Lets other computers connect to this one. */
+    var opens = false
+        set(on) {
+            if (field == on) return
+            field = on
+            if (running) if (on) door.search() else door.rest()
+        }
+    private var running = false
 
     override fun search() {
         val mine = ++round
+        running = true
+        hurry = true
+        if (opens) door.search()
         thread(name = "filex-call", isDaemon = true) {
-            val me = Protocol.hex(Handshake.random(8))
-            val text = (Lan.CALL + me).toByteArray()
+            val text = (Lan.CALL + me + Lan.COMPUTER).toByteArray()
             var turn = 0
             while (mine == round) {
                 try {
@@ -219,10 +270,12 @@ class LanCaller(
                         for (n in 0 until 10) {
                             if (mine != round) return@thread
                             for (to in everyone()) runCatching { s.send(DatagramPacket(text, text.size, to, callPort)) }
-                            if (listen(s, mine)) return@thread
-                            if (turn++ % 3 == 0) for (a in known) {
-                                if (mine == round && nearby(a) && connect(a, linkPort, a.hostAddress, mine)) return@thread
-                            }
+                            listen(s, mine)
+                            if (turn++ % 3 == 0) for (a in known) if (mine == round && nearby(a)) connect(a, linkPort, a.hostAddress, false, mine)
+                            // Someone is there already, so there's no rush to find more.
+                            var wait = 0
+                            while (connected && !hurry && mine == round && wait++ < 15) Thread.sleep(200)
+                            hurry = false
                         }
                     }
                 } catch (_: IOException) {
@@ -230,6 +283,12 @@ class LanCaller(
                 }
             }
         }
+    }
+
+    /** Looks again right away, because someone has gone or the person is waiting. */
+    fun again(connected: Boolean) {
+        this.connected = connected
+        hurry = true
     }
 
     private fun everyone(): Set<InetAddress> =
@@ -244,7 +303,7 @@ class LanCaller(
 
     private fun number(a: InetAddress) = a.address.fold(0) { n, b -> n shl 8 or (b.toInt() and 0xff) }
 
-    private fun listen(s: DatagramSocket, mine: Int): Boolean {
+    private fun listen(s: DatagramSocket, mine: Int) {
         val buffer = ByteArray(200)
         val until = System.nanoTime() + 1_200_000_000L
         while (mine == round && System.nanoTime() < until) {
@@ -257,43 +316,68 @@ class LanCaller(
             if (!Lan.isPrivate(packet.address)) continue
             val words = String(buffer, 0, packet.length).takeIf { it.startsWith(Lan.ANSWER) }?.removePrefix(Lan.ANSWER)?.split(' ') ?: continue
             val port = words.getOrNull(2)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: continue
-            // The answer came from there, so that is where the phone can be reached.
-            if (connect(packet.address, port, words[0], mine)) return true
+            val computer = words.getOrNull(3) == Lan.COMPUTER.trim()
+            // Two computers hear each other. One of them connects, and the other one only if nothing comes of that.
+            if (computer) {
+                val now = System.currentTimeMillis()
+                if (me > words[0] && now - heard.getOrPut(words[0]) { now } < 5_000) continue
+            }
+            // The answer came from there, so that is where it can be reached.
+            connect(packet.address, port, words[0], computer, mine)
         }
-        return false
     }
 
-    private fun connect(to: InetAddress, port: Int, id: String, mine: Int): Boolean {
-        if (System.currentTimeMillis() < (avoid[id] ?: 0) || System.currentTimeMillis() < (avoid[to.hostAddress] ?: 0)) return false
+    private fun connect(to: InetAddress, port: Int, id: String, computer: Boolean, mine: Int) {
+        val now = System.currentTimeMillis()
+        val place = "${to.hostAddress}:$port"
+        // That would be this computer itself.
+        if (port in door.ports && Lan.addresses().any { it.address == to }) return
+        if (now < (avoid[id] ?: 0) || now < (avoid[to.hostAddress] ?: 0) || id in with || place in with || !Lan.allowLoopback && taken(to)) return
         val socket = Socket()
         try {
             if (!Lan.isPrivate(to)) throw IOException("not a home address")
             socket.connect(InetSocketAddress(to, port), 2_500)
         } catch (_: IOException) {
             runCatching { socket.close() }
-            return false
+            return
+        }
+        with += id
+        with += place
+        val s = Lan.streams(socket)
+        val streams = Streams(s.input, s.output) {
+            with -= id
+            with -= place
+            s.close()
         }
         main {
             if (mine == round) {
                 last = to
-                lastId = id
-                rest()
-                onStreams(Lan.streams(socket), true)
+                onStreams(streams, true, computer)
             } else {
-                runCatching { socket.close() }
+                runCatching { streams.close() }
             }
         }
-        return true
     }
 
     override fun rest() {
         round++
+        running = false
+        door.rest()
     }
 
-    override fun avoidLast(ms: Long) {
-        val until = System.currentTimeMillis() + ms
-        lastId?.let { avoid[it] = until }
-        last?.let { avoid[it.hostAddress] = until }
+    override fun avoid(who: InetAddress, ms: Long) {
+        avoid[who.hostAddress] = System.currentTimeMillis() + ms
+        door.avoid(who, ms)
+    }
+
+    override fun letThemCall(who: InetAddress, ms: Long) {
+        avoid[who.hostAddress] = System.currentTimeMillis() + ms
+    }
+
+    override fun forgive() {
+        avoid.clear()
+        door.forgive()
+        hurry = true
     }
 }
 

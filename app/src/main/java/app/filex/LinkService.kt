@@ -47,6 +47,7 @@ class LinkService : Service() {
         if (intent == null) (application as FilexApp).engine.onWokenUp()
         try {
             startForeground(ID, build(note.value, standby.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            up = true
         } catch (e: IllegalStateException) {
             Log.w("Filex", "not allowed to stay", e)
             stopSelf()
@@ -79,6 +80,7 @@ class LinkService : Service() {
     }
 
     override fun onDestroy() {
+        up = false
         scope.cancel()
         stayAwake(false)
     }
@@ -108,6 +110,9 @@ class LinkService : Service() {
         /** What to show while waiting for computers, or null when Filex shouldn't be. */
         val standby = MutableStateFlow<Standby?>(null)
         var onCancel: () -> Unit = {}
+        /** Whether it's there. */
+        var up = false
+            private set
 
         private const val CANCEL = "app.filex.CANCEL"
         private const val MOVING = "transfers"

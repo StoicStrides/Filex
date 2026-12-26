@@ -52,7 +52,6 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
 
     fun forgetAll() = p.edit {
         p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove)
-        if (!computers) remove("far")
     }
 
     /** Everyone that this phone is paired with. */
@@ -63,12 +62,22 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getStringSet("far", null).orEmpty().toSet()
         set(v) = p.edit { putStringSet("far", v) }
 
+    /** Whose files are saved without asking. Only ever some of [far]. */
+    var noAsk: Set<String>
+        get() = p.getStringSet("noAsk", null).orEmpty().toSet()
+        set(v) = p.edit { putStringSet("noAsk", v) }
+
     /** Whether that may use mobile data. */
     var farMobile: Boolean
         get() = p.getBoolean("farMobile", false)
         set(v) = p.edit { putBoolean("farMobile", v) }
 
     /** Whether that goes on while Filex is closed. */
+    /** Whether Android has asked the person if Filex may keep going out of sight. Once is enough. */
+    var askedToStay: Boolean
+        get() = p.getBoolean("askedToStay", false)
+        set(v) = p.edit { putBoolean("askedToStay", v) }
+
     var farAlways: Boolean
         get() = p.getBoolean("farAlways", false)
         set(v) = p.edit { putBoolean("farAlways", v) }

@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -28,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val vm get() = (application as FilexApp).engine
@@ -64,6 +67,13 @@ class MainActivity : ComponentActivity() {
                 Mode.LIGHT -> false
                 Mode.DARK -> true
             }
+            // Files that go at once don't need this.
+            val waiting = state.people.any { it.waiting > 0 }
+            LaunchedEffect(waiting) {
+                if (!waiting) return@LaunchedEffect
+                delay(3_000)
+                if (vm.asksToStay()) stayAwake()
+            }
             LaunchedEffect(dark) {
                 val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(bars, bars)
@@ -91,6 +101,10 @@ class MainActivity : ComponentActivity() {
                     shareAgain = vm::shareAgain,
                     pairPc = vm::pairPc,
                     stopPairingPc = vm::stopPairingPc,
+                    meet = vm::meet,
+                    enter = vm::enter,
+                    stopMeeting = vm::stopMeeting,
+                    copy = { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Filex", it)) },
                     forgetPcs = vm::forgetPcs,
                     disarm = vm::disarm,
                     drag = vm::drag,
@@ -107,6 +121,7 @@ class MainActivity : ComponentActivity() {
                     takeBack = { vm.takeBack(it) },
                     setFar = vm::setFar,
                     setFarMobile = vm::setFarMobile,
+                    setNoAsk = vm::setNoAsk,
                     setFarAlways = { on -> vm.setFarAlways(on); if (on) stayAwake() },
                     setTakesClips = vm::setTakesClips,
                     addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },

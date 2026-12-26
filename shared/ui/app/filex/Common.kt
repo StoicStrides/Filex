@@ -11,6 +11,8 @@ enum class Scene {
     SENDING, GETTING, SENT, GOT, TROUBLE,
     /** Waiting for a computer to show up. */
     PAIR_PC,
+    /** Pairing with someone far away. */
+    MEET,
     /** Several phones nearby: choosing who gets the files, sending to all of them, and how that went. */
     GATHERING, SHARING, SHARED,
 }

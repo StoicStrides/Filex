@@ -13,12 +13,9 @@ import app.filex.core.Stage
 import app.filex.core.bundles
 
 /** One of the computers, with its connection's number. */
-data class Computer(val id: Int, val link: LinkState) {
+data class Computer(val id: Int, val link: LinkState, val peer: String? = null) {
     val name get() = (link as? LinkState.Ready)?.name.orEmpty()
 }
-
-/** "Desktop", "Desktop and Laptop", or "Desktop, Laptop and Work". */
-fun List<String>.list() = if (size < 2) firstOrNull().orEmpty() else dropLast(1).joinToString(", ") + " and " + last()
 
 /** [dir] is the folder that it came in, if any, and [where] is what people call the place it's saved in. */
 data class Received(
@@ -30,21 +27,6 @@ data class Received(
 
 /** Where the things that just arrived were moved to. [kind] is what they are, if they're all the same. */
 data class Moved(val folder: Uri, val name: String, val kind: Kind?, val always: Boolean = false)
-
-/** Someone whose phone is paired with this one, and what's going on with them from far away. */
-data class Person(
-    val peer: String, val name: String,
-    /** Their connection's number, which is below zero, or 0 while they're not turned on. */
-    val id: Int = 0,
-    val link: LinkState = LinkState.Off,
-    /** How many files are waiting to go to them, and whether they're looking at the question. */
-    val waiting: Int = 0, val asked: Boolean = false,
-) {
-    val on get() = id != 0
-}
-
-/** What someone far away would like to send. */
-data class Guest(val ask: Ask? = null, val stage: Stage? = null, val images: Map<Int, ImageBitmap> = emptyMap())
 
 /** One of several phones nearby that can all get the same files. */
 data class Friend(
@@ -77,13 +59,6 @@ data class Friend(
     }
 }
 
-/** Someone, or a computer, that the chosen files can go to. [id] is their connection's number, or [Target.SEVERAL]. */
-data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true) {
-    companion object {
-        const val SEVERAL = Int.MIN_VALUE
-    }
-}
-
 data class UiState(
     val allowed: Boolean = true,
     /** The other phone. */
@@ -91,6 +66,8 @@ data class UiState(
     val pcs: List<Computer> = emptyList(),
     val hasPc: Boolean = false,
     val pairingPc: Boolean = false,
+    /** Pairing with someone far away, by a code. */
+    val meet: Meet? = null,
     /** Everyone that this phone is paired with. */
     val people: List<Person> = emptyList(),
     val guests: Map<Int, Guest> = emptyMap(),
@@ -149,6 +126,7 @@ data class UiState(
                 !progress.sending && progress.doneFiles > 0 -> Scene.GOT
                 else -> Scene.TROUBLE
             }
+            meet != null && peer == null && !armed -> Scene.MEET
             pairingPc -> Scene.PAIR_PC
             armed -> Scene.ARMED
             peer != null -> Scene.PEER_ARMED
@@ -164,14 +142,14 @@ data class UiState(
         p.link is LinkState.Ready -> "Connected"
         farPaused -> "Waiting for Wi-Fi"
         tor < 100 -> "Connecting to Tor, $tor%"
-        else -> "Looking for their phone"
+        else -> if (p.computer) "Looking for it" else "Looking for their phone"
     }
 
     /** The computers that are connected. */
     val computers get() = pcs.filter { it.link is LinkState.Ready }
 
     /** Those who can be sent something from far away. Whoever is nearby is better off with a bump. */
-    val away get() = people.filter { it.on && it.peer != nearby }
+    val away get() = people.filter { p -> p.on && p.peer != nearby && computers.none { it.peer == p.peer } }
 
     /** The first one who would like to send something. */
     val guest get() = guests.entries.firstOrNull { it.value.ask != null }?.let { (id, g) -> people.firstOrNull { it.id == id }?.let { it to g } }
@@ -179,7 +157,7 @@ data class UiState(
     private val pcCode get() = pcs.firstNotNullOfOrNull { it.link as? LinkState.Code }
     /** Someone new among several, whose code hasn't been looked at yet. Never in the middle of sending. */
     val newFriend get() = friends.firstOrNull { (it.link as? LinkState.Code)?.waiting == false }?.takeIf { friends.none { f -> f.moving } }
-    val code get() = pcCode ?: (newFriend?.link as? LinkState.Code) ?: (link as? LinkState.Code)
+    val code get() = pcCode ?: (newFriend?.link as? LinkState.Code) ?: (link as? LinkState.Code) ?: (meet?.link as? LinkState.Code)
 
     /** Whether the person is looking at what they've chosen, and hasn't said who it's for. */
     val choosing get() = files.isNotEmpty() && scene.let { it == Scene.CHOSEN || it == Scene.SEARCHING || it == Scene.TROUBLE || it == Scene.PROBLEM }
@@ -187,8 +165,8 @@ data class UiState(
     val targets: List<Target>
         get() {
             val near = (link as? LinkState.Ready)?.let { Target(Engine.PHONE, it.name, if (it.fast) "Nearby" else if (it.joining) "Connecting" else "Nearby, slow") }
-            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer") } +
-                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready) } +
+            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer", screen = true) } +
+                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer) } +
                 Target(Target.SEVERAL, "Several phones", "Nearby")
         }
 
@@ -260,7 +238,8 @@ data class UiState(
             } else {
                 "Can't connect yet" to (link as LinkState.Problem).text
             }
-            Scene.CODE -> code!!.let {
+            Scene.MEET -> meet!!.words()
+            Scene.CODE -> if (code == meet?.link) meet!!.words() else code!!.let {
                 "${it.code.take(3)} ${it.code.drop(3)}" to
                     if (pcCode != null) {
                         if (it.waiting) "Now click Yes on the computer." else "Does the computer show the same code?"

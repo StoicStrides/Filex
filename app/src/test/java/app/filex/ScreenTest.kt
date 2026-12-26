@@ -11,6 +11,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -223,8 +225,9 @@ class ScreenTest {
     @Test fun `people are turned on and off in settings`() {
         val done = ArrayList<String>()
         var state by mutableStateOf(UiState())
-        rule.setContent { SettingsContent(state, Actions(setFar = { p, on -> done += "$p $on" }, setFarMobile = { done += "mobile $it" }, setFarAlways = { done += "always $it" })) }
-        rule.onNodeWithText("Far away").assertDoesNotExist()
+        rule.setContent { SettingsContent(state, Actions(setFar = { p, on -> done += "$p $on" }, setFarMobile = { done += "mobile $it" }, setFarAlways = { done += "always $it" }, meet = { done += "meet" })) }
+        rule.onNodeWithText("Send over the internet", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Pair far away").performScrollTo().performClick()
         state = UiState(people = family.map { it.copy(id = 0) })
         rule.onNodeWithText("Mobile data too").assertDoesNotExist()
         rule.onNodeWithText("Mum").performScrollTo().performClick()
@@ -232,13 +235,44 @@ class ScreenTest {
         rule.onNodeWithText("Mum").performScrollTo().performClick()
         rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
         rule.onNodeWithText("Always").performScrollTo().performClick()
-        assertEquals(listOf("mum true", "mum false", "mobile true", "always true"), done)
+        assertEquals(listOf("meet", "mum true", "mum false", "mobile true", "always true"), done)
+    }
+
+    @Test fun `files from someone can come in without asking`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(UiState(people = listOf(Person("mum", "Mum"))))
+        rule.setContent { SettingsContent(state, Actions(setNoAsk = { who, on -> done += "$who $on" })) }
+        rule.onNodeWithText("Don't ask").assertDoesNotExist()
+        state = state.copy(people = listOf(Person("mum", "Mum", -1)))
+        rule.onNodeWithText("Don't ask").performScrollTo().performClick()
+        state = state.copy(people = listOf(Person("mum", "Mum", -1, noAsk = true)))
+        rule.onNodeWithText("Don't ask").performScrollTo().performClick()
+        assertEquals(listOf("mum true", "mum false"), done)
+    }
+
+    @Test fun `pairing with someone far away`() {
+        val done = ArrayList<String>()
+        val code = "7K2M-9XQP-4TRD-H8WN"
+        var state by mutableStateOf(UiState(link = LinkState.Ready("Liv", true), meet = Meet(code), tor = 40))
+        rule.setContent { FilexScreen(state, Actions(copy = { done += it }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop" }, meet = { done += "new" }, answerCode = { done += "$it" })) }
+        rule.onNodeWithText("Connecting to Tor, 40%").assertExists()
+        rule.onNodeWithText("Copy").performClick()
+        rule.onNodeWithContentDescription("Their code").performTextInput("abc")
+        rule.onNodeWithText("Connect").performClick()
+        rule.onNodeWithText("That isn't the whole code from their screen.").assertExists()
+        rule.onNodeWithText("Cancel").performClick()
+        state = state.copy(meet = Meet(code, link = LinkState.Code("482913", false)))
+        rule.onNodeWithText("482 913").assertExists()
+        rule.onNodeWithText("Yes, it's the same").performClick()
+        state = state.copy(meet = Meet(code, over = true))
+        rule.onNodeWithText("New code").performClick()
+        assertEquals(listOf(code, "enter abc", "stop", "true", "new"), done)
     }
 
     @Test fun `the code buttons answer`() {
         val answers = ArrayList<Boolean>()
         rule.setContent { FilexScreen(states.getValue("03-code"), Actions(answerCode = { answers += it })) }
-        rule.onNodeWithText("Yes, same code").performClick()
+        rule.onNodeWithText("Yes, it's the same").performClick()
         rule.onNodeWithText("No").performClick()
         assertEquals(listOf(true, false), answers)
     }

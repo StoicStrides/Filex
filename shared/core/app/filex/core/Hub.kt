@@ -3,12 +3,12 @@ package app.filex.core
 import java.net.InetAddress
 
 /**
- * A phone's connections to any number of computers. Each computer gets a [Link] of its own, and there
- * is always a spare one for whoever comes next. Runs on the thread behind [main].
+ * Connections to any number of devices on the same network: a phone's to computers, and a computer's to both.
+ * Each gets a [Link] of its own, and there is always a spare one for whoever comes next. Runs on the thread behind [main].
  */
 class Hub(
     private val peers: Peers,
-    private val door: LanDoor,
+    private val door: Door,
     private val main: (() -> Unit) -> Unit,
     private val now: () -> Long,
     /** A place for files that arrive over connection number [id]. */
@@ -22,8 +22,13 @@ class Hub(
     inner class Slot(val id: Int) {
         var state: LinkState = LinkState.Off
             private set
-        internal var taken = false
-        internal var from: InetAddress? = null
+        @Volatile internal var taken = false
+        var from: InetAddress? = null
+            internal set
+        /** Whether this side made the connection, and whether the other side is a computer. */
+        internal var first = false
+        var computer = false
+            internal set
         private var asked = false
         private val out = events(id)
 
@@ -48,8 +53,16 @@ class Hub(
                         }
                         is LinkState.Code -> asked = true
                         is LinkState.Ready -> {
-                            // The same computer again means that its old connection died unnoticed.
-                            slots.filter { it !== this@Slot && it.link.peerId == link.peerId }.forEach { it.link.disconnect() }
+                            val who = link.peerId!!
+                            for (old in slots.filter { it !== this@Slot && it.link.peerId == who }) {
+                                // Two computers can call each other at the same time. Both keep what the same one of them made.
+                                if (old.first != first && old.first == (peers.myId < who)) {
+                                    if (first) from?.let { door.letThemCall(it, 60_000) }
+                                    return main { link.disconnect() }
+                                }
+                                // The same one again means that the old connection died unnoticed.
+                                old.link.disconnect()
+                            }
                             // Only somebody new ends the pairing, not a computer that was already known.
                             if (asked) pair(false)
                             asked = false
@@ -63,7 +76,7 @@ class Hub(
         )
     }
 
-    private val slots = ArrayList<Slot>()
+    private val slots = java.util.concurrent.CopyOnWriteArrayList<Slot>()
     private var next = 1
     private var resting = false
     var running = false
@@ -74,6 +87,8 @@ class Hub(
     val ready get() = slots.filter { it.state is LinkState.Ready }
     val busy get() = slots.any { it.link.busy }
     operator fun get(id: Int) = slots.firstOrNull { it.id == id }?.link
+    fun at(id: Int) = slots.firstOrNull { it.id == id }?.from
+    fun isComputer(id: Int) = slots.firstOrNull { it.id == id }?.computer == true
 
     fun start() {
         if (running) return
@@ -91,7 +106,7 @@ class Hub(
     }
 
     /** Takes a connection that came in through the door. */
-    fun attach(streams: Streams, first: Boolean) {
+    fun attach(streams: Streams, first: Boolean, computer: Boolean = false) {
         val slot = slots.firstOrNull { !it.taken } ?: Slot(next++).takeIf { running && slots.size < MOST }?.also {
             slots += it
             it.link.start()
@@ -103,6 +118,8 @@ class Hub(
         }
         slot.taken = true
         slot.from = door.last
+        slot.first = first
+        slot.computer = computer
         slot.link.allowPairing(pairing)
         slot.link.attach(streams, first)
     }
@@ -123,6 +140,9 @@ class Hub(
         door.calm(on)
         slots.forEach { it.link.rest(on) }
     }
+
+    /** Whether something from that address is connected, or about to be. */
+    fun has(a: InetAddress) = slots.any { it.taken && it.from == a }
 
     /** Hands something that was copied to every computer. Returns the names of those that got it. */
     fun clip(text: String): List<String> = ready.filter { it.link.clip(text) }.map { (it.state as LinkState.Ready).name }

@@ -102,6 +102,11 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".WaitingJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".WakeUp"
             android:exported="false">

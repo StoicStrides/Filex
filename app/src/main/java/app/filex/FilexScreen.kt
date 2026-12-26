@@ -67,6 +67,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -114,10 +115,16 @@ class Actions(
     val setFar: (String, Boolean) -> Unit = { _, _ -> },
     val setFarMobile: (Boolean) -> Unit = {},
     val setFarAlways: (Boolean) -> Unit = {},
+    val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
     val setTakesClips: (Boolean) -> Unit = {},
     val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},
     val stopPairingPc: () -> Unit = {},
+    /** Pairs with someone far away. */
+    val meet: () -> Unit = {},
+    val enter: (String) -> Boolean = { true },
+    val stopMeeting: () -> Unit = {},
+    val copy: (String) -> Unit = {},
     val forgetPcs: () -> Unit = {},
     val disarm: () -> Unit = {},
     /** How far the middle of the pile is below the top of the screen, in dp. */
@@ -182,6 +189,8 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         val y = remember { Animatable(rest) }
         val scale = remember { Animatable(0f) }
         var ringing by remember { mutableStateOf(0) }
+        // What's left between the top line and the words, in dp.
+        var room by remember { mutableFloatStateOf(1000f) }
 
         LaunchedEffect(scene, s.cards.isEmpty(), rest) {
             val bouncy = spring<Float>(0.62f, 260f)
@@ -224,7 +233,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     y.animateTo(rest, bouncy)
                 }
                 Scene.SENDING -> if (y.value > off) y.animateTo(off, tween(260, easing = CubicBezierEasing(0.5f, 0f, 0.9f, 0.6f)))
-                Scene.SENT, Scene.SHARED, Scene.CODE, Scene.PERMISSION, Scene.PAIR_PC -> scale.animateTo(0f, tween(150))
+                Scene.SENT, Scene.SHARED, Scene.CODE, Scene.PERMISSION, Scene.PAIR_PC, Scene.MEET -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
                 } else {
@@ -304,7 +313,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     )
                     if (s.allowed) Quiet("Settings", act.feel) { settings = true }
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
                 Words(s, scene)
                 if (scene == Scene.GOT) Arrived(s, act)
                 if (scene == Scene.IDLE || scene == Scene.CHOSEN) Waiting(s, act)
@@ -314,12 +323,15 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
             }
             // Nobody nearby and no computer, so this phone keeps looking.
             val alone = s.phoneName == null && s.computers.isEmpty()
+            // Smaller, and further up, when there's a lot to say below it.
+            val small by animateFloatAsState(if (scene == Scene.MEET) minOf(fit, (room - 40f) / 330f) else fit, spring(0.8f, 260f), label = "small")
+            val higher by animateFloatAsState(if (scene == Scene.MEET) minOf(0f, 90f + room / 2 - tall.value * 0.385f) else 0f, spring(0.8f, 260f), label = "higher")
             val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
             when {
                 scene == Scene.SENT -> Tick(colors, art)
                 scene == Scene.SHARED && s.friends.none { it.progress != null && !it.done } -> Tick(colors, art.offset(y = 44.dp))
-                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC) ->
-                    Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
+                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
+                    if (small > 0.25f) Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, if (scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone) Duo.COMPUTER else Duo.PHONES, colors, art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density })
             }
             if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
             if (s.choosing) Targets(targets, colors, act.feel) { id ->
@@ -329,12 +341,13 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     else -> act.armPc(id)
                 }
             }
-            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC) key(s.cardsKey) {
+            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC && scene != Scene.MEET) key(s.cardsKey) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
             }
         }
     }
     BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else if (s.moving == null) act.finish() }
+    BackHandler(scene == Scene.MEET, act.stopMeeting)
     BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
     if (settings) Settings(s, act) { settings = false }
 }
@@ -448,13 +461,14 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
             Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
             Scene.CODE -> {
                 val waiting = s.code?.waiting == true
-                if (!waiting) Big("Yes, same code", feel) { act.answerCode(true) }
+                if (!waiting) Big("Yes, it's the same", feel) { act.answerCode(true) }
                 Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
                 SwipeHint(feel, launchFiles)
                 Quiet("Not now", feel, act.disarm)
             }
+            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, feel, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
             Scene.PEER_ARMED -> Spacer(Modifier.height(58.dp))
             Scene.ASKED -> {

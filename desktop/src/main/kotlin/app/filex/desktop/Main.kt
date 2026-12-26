@@ -30,8 +30,10 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import app.filex.Onion
 import app.filex.core.Handshake
 import app.filex.core.LinkState
+import app.filex.list
 import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image
 import java.awt.Desktop
@@ -41,11 +43,15 @@ import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
+import java.io.DataInputStream
 import java.io.File
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.io.RandomAccessFile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -56,6 +62,7 @@ private val version = System.getProperty("filex.version") ?: "test"
 
 fun main(args: Array<String>) {
     if ("--check" in args) exitProcess(check())
+    if ("--check-far" in args) exitProcess(checkFar())
     // Not in "Filex", which is where the installer puts the program itself.
     val home = File(System.getenv("LOCALAPPDATA") ?: "${System.getProperty("user.home")}/.local/share", "Filex Data").apply { mkdirs() }
     val show = File(home, "show")
@@ -68,7 +75,7 @@ fun main(args: Array<String>) {
     show.delete()
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
     val clips = if (onWindows) runCatching { WindowsClips() }.getOrNull() else null
-    val desk = Desk(Store(home), home, { SwingUtilities.invokeLater(it) }, clips = clips)
+    val desk = Desk(Store(home), home, { SwingUtilities.invokeLater(it) }, clips = clips, node = Tor.program()?.let { Tor(it, home) })
     SwingUtilities.invokeLater(desk::start)
     // Started along with Windows, it waits by the clock instead of opening a window.
     run(desk, show, quiet = "--quiet" in args)
@@ -92,31 +99,40 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
         desk.stop()
         exitApplication()
     }
+    // Closed for good, as soon as everything that was waiting has gone.
+    var leaving by remember { mutableStateOf(false) }
     fun bringBack() {
         visible = true
+        leaving = false
         place.isMinimized = false
         wanted++
     }
     LaunchedEffect(Unit) {
         desk.onWanted = ::bringBack
+        desk.onTell = { title, text -> if (!visible || place.isMinimized) tray.sendNotification(Notification(title, text)) }
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
+            if (leaving && !desk.waits) {
+                delay(5_000)
+                if (leaving && !desk.waits) quit()
+            }
         }
     }
     Tray(
-        icon, tray, tooltip = "Filex" + ((s.link as? LinkState.Ready)?.let { ", connected to ${it.name}" } ?: ""), onAction = ::bringBack,
+        icon, tray, tooltip = "Filex" + if (s.names.isEmpty()) "" else ", connected to ${s.names.list()}", onAction = ::bringBack,
     ) {
         Item("Open Filex", onClick = ::bringBack)
         Item("Quit", onClick = ::quit)
     }
     Window(
         onCloseRequest = {
-            if (!desk.state.staysOpen) return@Window quit()
+            if (!desk.state.staysOpen && !desk.waits) return@Window quit()
             visible = false
-            if (!desk.store.saidItStays) {
+            leaving = !desk.state.staysOpen
+            if (!desk.store.saidItStays || leaving) {
                 desk.store.saidItStays = true
-                tray.sendNotification(Notification("Filex is still running", "Your phone can send files here. Right-click the icon by the clock to quit."))
+                tray.sendNotification(Notification("Filex is still running", if (desk.waits) "Your files go as soon as the other device is there. Right-click the icon by the clock to quit." else "Your devices can send files here. Right-click the icon by the clock to quit."))
             }
         },
         state = place, visible = visible, title = "Filex", icon = icon,
@@ -159,7 +175,9 @@ private fun run(desk: Desk, show: File, quiet: Boolean) = application {
                 },
                 chooseFolder = { pickFolder(window, desk.state.folder, "Choose a folder to send", "Send this folder")?.let { desk.add(listOf(it)) } },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
-                answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = desk::pairNew, forgetAll = desk::forgetAll,
+                answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
+                stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
+                copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
@@ -218,6 +236,77 @@ fun check(): Int = runCatching {
     it.printStackTrace()
     File(System.getProperty("java.io.tmpdir"), "filex-check.txt").writeText(it.stackTraceToString())
     1
+}
+
+/** Also run by the build: goes out through the Tor that came along, and back in to itself. Gives 1 if Tor doesn't run, and 3 if it's just not getting through. */
+fun checkFar(): Int {
+    val said = StringBuilder()
+    val start = System.nanoTime()
+    fun say(what: String) = synchronized(said) { said.append("$what after ${(System.nanoTime() - start) / 100_000_000 / 10.0} s\n") }
+    val tor = Tor(Tor.program() ?: return 1, kotlin.io.path.createTempDirectory("filex far ").toFile())
+    var runs = false
+    val result = runCatching {
+        val seed = Handshake.random(32)
+        tor.host(seed) { s -> thread(isDaemon = true) { runCatching { s.input.copyTo(s.output) }; s.close() } }
+        runs = true
+        say("Tor runs")
+        val up = CountDownLatch(1)
+        tor.open { if (it == 100) up.countDown() }
+        check(up.await(180, TimeUnit.SECONDS)) { "No connection to Tor" }
+        say("connected")
+        val s = (1..8).firstNotNullOfOrNull { runCatching { tor.dial(Onion.address(seed), 40) }.getOrElse { Thread.sleep(3_000); null } } ?: error("No way there")
+        say("found itself")
+        val there = Handshake.random(500_000)
+        thread(isDaemon = true) { runCatching { s.output.write(there); s.output.flush() } }
+        val back = ByteArray(there.size).also { DataInputStream(s.input).readFully(it) }
+        check(there.contentEquals(back)) { "It came back different" }
+        say("500 KB there and back")
+        tor.quit()
+        meetOverTor(::say)
+    }.onFailure { said.append(it.stackTraceToString()) }
+    tor.quit()
+    File(System.getProperty("java.io.tmpdir"), "filex-far.txt").writeText(said.toString())
+    return if (result.isSuccess) 0 else if (runs) 3 else 1
+}
+
+/** Two of these windows' engines, each with its own Tor, that have never been near each other. */
+private fun meetOverTor(say: (String) -> Unit) {
+    class Side(n: Int) {
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+        val home = kotlin.io.path.createTempDirectory("filex side ").toFile()
+        val store = Store(home).apply { folder = File(home, "Downloads") }
+        // Ports of their own, so that they can't meet on this network instead.
+        val desk = Desk(store, home, { main.execute(it) }, 47_810 + n, 47_820 + 4 * n, node = Tor(Tor.program()!!, File(home, "tor")))
+        fun <R> on(f: Desk.() -> R): R = main.submit(java.util.concurrent.Callable { desk.f() }).get()
+        val state get() = on { state }
+    }
+    fun until(what: String, seconds: Int, test: () -> Boolean) {
+        val end = System.nanoTime() + seconds * 1_000_000_000L
+        while (!test()) if (System.nanoTime() > end) error("Still waiting: $what") else Thread.sleep(100)
+    }
+    val sides = List(2) { Side(it) }
+    val (a, b) = sides
+    try {
+        sides.forEach { it.on { start(); meet() } }
+        check(b.on { enter(a.state.meet!!.code) }) { "The code isn't one" }
+        until("both numbers", 240) { sides.all { it.state.code != null } }
+        check(a.state.code!!.code == b.state.code!!.code) { "Different numbers" }
+        say("two strangers met")
+        sides.forEach { it.on { answerCode(true) } }
+        until("paired", 60) { sides.all { it.state.meet == null && it.state.people.size == 1 } }
+        until("the usual way", 180) { sides.all { it.state.people.single().link is app.filex.core.LinkState.Ready } }
+        val file = File(a.home, "a.bin").apply { writeBytes(Handshake.random(3_000_000)) }
+        a.on { add(listOf(file)) }
+        until("chosen", 10) { a.state.files.size == 1 }
+        a.on { send() }
+        until("asked", 60) { b.state.guest != null }
+        b.on { answer(true) }
+        until("arrived", 120) { File(b.store.folder, "a.bin").let { it.isFile && it.length() == file.length() } }
+        check(File(b.store.folder, "a.bin").readBytes().contentEquals(file.readBytes())) { "It arrived different" }
+        say("3 MB from one to the other")
+    } finally {
+        sides.forEach { s -> runCatching { s.on { stop() } } }
+    }
 }
 
 private fun checkDrawing() {

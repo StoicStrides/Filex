@@ -8,6 +8,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -26,6 +27,9 @@ abstract class TorNode : Node {
     protected abstract fun door(onStreams: (Streams) -> Unit): Pair<String, AutoCloseable>
 
     @Volatile private var turn = 0
+    /** The latest door for each address. */
+    private val doors = ConcurrentHashMap<String, AutoCloseable>()
+    private val forgetting = Forgetting { runCatching { control().signal("NEWNYM") } }
 
     override fun open(onProgress: (Int) -> Unit) {
         val mine = ++turn
@@ -37,7 +41,7 @@ abstract class TorNode : Node {
                     if (mine == turn && c.getConf("DisableNetwork").firstOrNull()?.value != "0") {
                         c.setConf("DisableNetwork", "0")
                         // Forget the ways to others from last time. They're often out of date by now.
-                        c.signal("NEWNYM")
+                        forgetting.now()
                     }
                     val percent = Regex("PROGRESS=(\\d+)").find(c.getInfo("status/bootstrap-phase"))?.groupValues?.get(1)?.toInt() ?: 0
                     if (percent == 100 && c.getInfo("status/circuit-established") != "1") 99 else percent
@@ -58,9 +62,8 @@ abstract class TorNode : Node {
         runCatching { control().setConf("DisableNetwork", "1") }
     }
 
-    override fun forget() {
-        runCatching { control().signal("NEWNYM") }
-    }
+    override fun forget() = forgetting.soon()
+    override fun await() = forgetting.await()
 
     override fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable {
         val (where, door) = door(onStreams)
@@ -69,12 +72,14 @@ abstract class TorNode : Node {
             // Left over, if Filex lost track of it.
             runCatching { control().delOnion(name) }
             control().addOnion(Onion.key(seed), mapOf(PORT to where))
+            doors[name] = door
         } catch (e: Exception) {
             door.close()
             throw e
         }
         return AutoCloseable {
-            runCatching { control().delOnion(name) }
+            // A newer door can have the same address by now, and that one stays.
+            if (doors.remove(name, door)) runCatching { control().delOnion(name) }
             door.close()
         }
     }
@@ -82,20 +87,22 @@ abstract class TorNode : Node {
     override fun dial(address: String, seconds: Long, lane: Int): Streams {
         require(address.endsWith(".onion"))
         val s = Socket()
+        forgetting.begin()
+        var through = false
         // Tor gives up by itself, but not always.
         val tooLong = Pipe.timer.schedule({ thread(isDaemon = true) { runCatching { s.close() } } }, seconds, TimeUnit.SECONDS)
         try {
             s.connect(InetSocketAddress(HERE, port), 5_000)
             s.tcpNoDelay = true
             ask(s, address, lane)
+            through = true
             return Streams(s.getInputStream(), s.getOutputStream(), s::close)
         } catch (e: Exception) {
             runCatching { s.close() }
-            // What Tor remembers about the way there may be out of date, and it would hold on to that for
-            // a while. This makes it look again. Whoever is connected already stays connected.
-            if (s.isConnected) runCatching { control().signal("NEWNYM") }
             throw e
         } finally {
+            // Whoever is connected already stays connected.
+            forgetting.end(failed = !through && s.isConnected)
             tooLong.cancel(false)
         }
     }
@@ -125,5 +132,56 @@ abstract class TorNode : Node {
 
         /** On the private address, so it can't clash with anything. */
         const val PORT = 47_802
+    }
+}
+
+/**
+ * What Tor remembers about the way to someone may be out of date, and it won't look again for a quarter of an hour
+ * unless it's told to forget. It does that once in 10 seconds at most. Told sooner, it does it later, and that
+ * cuts off whoever is just being called. So it's only told when it can do it at once, and between calls.
+ */
+internal class Forgetting(private val everyMs: Long = 10_500, private val lateMs: Long = 15_000, private val forget: () -> Unit) {
+    private val lock = Object()
+    private var at = clock() - everyMs
+    private var needed = false
+    private var calls = 0
+
+    private fun clock() = System.nanoTime() / 1_000_000
+
+    /** Before anyone is called. */
+    fun now() = synchronized(lock) {
+        needed = false
+        at = clock()
+        forget()
+    }
+
+    fun soon() = synchronized(lock) {
+        needed = true
+        ifPossible()
+    }
+
+    fun begin() = synchronized(lock) {
+        ifPossible()
+        calls++
+    }
+
+    fun end(failed: Boolean) = synchronized(lock) {
+        calls--
+        if (failed) needed = true
+        ifPossible()
+        lock.notifyAll()
+    }
+
+    /** Until a new call has a chance. Doesn't wait forever for other calls, because they can take a minute. */
+    fun await() = synchronized(lock) {
+        val late = clock() + lateMs
+        while (needed) {
+            ifPossible(anyway = clock() > late)
+            if (needed) lock.wait((everyMs / 50).coerceAtLeast(1))
+        }
+    }
+
+    private fun ifPossible(anyway: Boolean = false) {
+        if (needed && clock() - at >= everyMs && (calls == 0 || anyway)) now()
     }
 }

@@ -130,6 +130,43 @@ class TorTest {
         if (phones.isNotEmpty()) Thread.sleep(1_500)
     }
 
+    @Test fun `closing an old door leaves the new one open`() {
+        val (host, guest) = nodes
+        val seed = Random.nextBytes(32)
+        val both = nodes.map { n -> java.util.concurrent.CountDownLatch(1).also { up -> n.open { if (it == 100) up.countDown() } } }
+        both.forEach { assertTrue(it.await(100, java.util.concurrent.TimeUnit.SECONDS)) }
+        val old = host.host(seed) { it.close() }
+        val visits = java.util.concurrent.atomic.AtomicInteger()
+        val new = host.host(seed) { visits.incrementAndGet() }
+        // As when the network changes twice, and the first one is only cleared away afterwards.
+        old.close()
+        until("a visitor", 90) { runCatching { guest.await(); guest.dial(Onion.address(seed), 20).close() }; visits.get() > 0 }
+        new.close()
+    }
+
+    @Test fun `strangers meet with a code`() {
+        val (a, b) = listOf('a' to "Desktop", 'b' to "Nick").mapIndexed { i, (c, name) ->
+            FarPhone(c.toString().repeat(16), name, tmp.newFolder(), nodes[i], quietMs = 20_000, waitMs = 4_000L..60_000L)
+        }.also { phones += it }
+        for (both in listOf(false, true)) {
+            listOf(a, b).forEach { p ->
+                p.secrets.clear()
+                p.met.clear()
+                p.on { far.set(emptyList()); far.open(); meeting.start() }
+            }
+            timed("meeting, with ${if (both) "both codes" else "one code"} typed in") {
+                b.on { meeting.enter(a.meet!!.code) }
+                if (both) a.on { meeting.enter(b.meet!!.code) }
+                until("numbers", 120) { a.number != null && a.number == b.number }
+            }
+            listOf(a, b).forEach { it.on { meeting.answer(true) } }
+            until("paired", 30) { a.met.isNotEmpty() && b.met.isNotEmpty() }
+            timed("and then the usual way") { until("connected", 120) { a.ready && b.ready } }
+            Thread.sleep(1_500)
+        }
+        a.give(b, OutFile(Random.nextBytes(1_000_000), "a.jpg", "image/jpeg", 1_000_000))
+    }
+
     private fun timed(what: String, block: () -> Unit) {
         val t = System.nanoTime()
         block()

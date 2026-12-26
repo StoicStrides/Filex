@@ -11,8 +11,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import app.filex.Guest
+import app.filex.Person
+import app.filex.core.Ask
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
@@ -33,6 +38,8 @@ class ClickTest {
     private val act = DeskActions(
         choose = { done += "choose" }, chooseFolder = { done += "folder in" }, clear = { done += "clear" }, send = { done += "send" }, cancel = { done += "cancel" },
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
+        pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
+        takeBack = { done += "back $it" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" },
@@ -90,7 +97,7 @@ class ClickTest {
         expect("show", "Show in folder")
         expect("finish", "Done")
         state = DeskState(link = LinkState.Code("123456", false))
-        expect("code true", "Yes, same code")
+        expect("code true", "Yes, it's the same")
         expect("code false", "No")
         state = DeskState(link = LinkState.Searching)
         expect("address", "Phone not showing up?", "Connect")
@@ -101,13 +108,70 @@ class ClickTest {
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
         click("Settings")
         for ((text, what) in listOf(
-            "Ocean" to "Ocean", "Change folder" to "folder", "Send it to my phone" to "clips true", "Start Filex" to "starts true",
+            "Ocean" to "Ocean", "Change folder" to "folder", "Send it to my devices" to "clips true", "Start Filex" to "starts true",
             "Quit" to "stays false",
         )) {
             rule.onNodeWithText(text).performScrollTo()
             expect(what, text)
         }
-        rule.onNodeWithText("Pair another phone").performScrollTo()
-        expect("pair", "Pair another phone")
+        rule.onNodeWithText("Pair a phone").performScrollTo()
+        expect("pair", "Pair a phone")
+        click("Settings")
+        rule.onNodeWithText("Pair another PC").performScrollTo()
+        expect("pair pc", "Pair another PC")
+        // Long distance is only there when this computer can do it, and somebody is paired.
+        click("Settings")
+        rule.onNodeWithText("Far away").assertDoesNotExist()
+        state = state.copy(farPossible = true, people = listOf(Person("nick", "Nick")))
+        rule.onNodeWithText("Nick").performScrollTo()
+        expect("far nick true", "Nick")
+        rule.onNodeWithText("Don't ask").assertDoesNotExist()
+        state = state.copy(people = listOf(Person("nick", "Nick", -1)))
+        rule.onNodeWithText("Don't ask").performScrollTo()
+        expect("no ask nick true", "Don't ask")
+    }
+
+    @Test fun `pairing with someone far away`() {
+        state = DeskState(farPossible = true)
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        click("Settings")
+        rule.onNodeWithText("Pair far away").performScrollTo()
+        expect("meet", "Pair far away")
+        state = DeskState(farPossible = true, meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN"))
+        expect("copy 7K2M-9XQP-4TRD-H8WN", "Copy")
+        rule.onNodeWithText("Copied").assertExists()
+        rule.onNodeWithText("Connect").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Their code").performTextInput("something")
+        expect("enter something", "Connect")
+        rule.onNodeWithText("That isn't the whole code from their screen.").assertExists()
+        expect("stop meeting", "Cancel")
+        state = DeskState(farPossible = true, meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", link = LinkState.Code("482913", false)))
+        rule.onNodeWithText("482 913").assertExists()
+        expect("code true", "Yes, it's the same")
+        expect("code false", "No")
+        state = DeskState(farPossible = true, meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN", over = true))
+        expect("meet", "New code")
+    }
+
+    @Test fun `someone far away is asked, asks, and can be taken back`() {
+        val nick = Person("nick", "Nick", -1, LinkState.Ready("Nick", true))
+        val laptop = Device(2, LinkState.Ready("Laptop", true), "laptop", computer = true)
+        state = DeskState(link = laptop.link, devices = listOf(laptop), people = listOf(nick), files = listOf(file))
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        expect("aim -1", "Nick")
+        expect("aim 2", "Laptop")
+        state = state.copy(to = -1)
+        rule.onNodeWithText("They're asked first.").assertExists()
+        expect("send", "Send")
+        expect("aim null", "Back")
+        state = DeskState(link = laptop.link, devices = listOf(laptop), people = listOf(nick.copy(waiting = 3, asked = true)))
+        rule.onNodeWithText("Waiting for a yes").assertExists()
+        expect("back -1", "Cancel")
+        state = DeskState(people = listOf(nick), guests = mapOf(-1 to Guest(Ask(2, 9_000_000))))
+        rule.onNodeWithText("From Nick").assertExists()
+        expect("answer true", "Accept")
+        expect("answer false", "No thanks")
+        state = DeskState(pairingPc = true)
+        expect("stop pairing", "Not now")
     }
 }

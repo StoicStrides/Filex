@@ -13,7 +13,7 @@ tasks.register("checkPrivacy") {
             // Reads and writes one text format, and nothing else. Android has it built in, Windows doesn't.
             "org.json:json:",
             // Tor itself, and nothing else from its makers. See Tor.kt.
-            "info.guardianproject:tor-android:",
+            "info.guardianproject:tor-android:", "info.guardianproject:jtorctl:",
         )
         val others = libraries.get().filter { lib -> allowed.none(lib::startsWith) }
         check(others.isEmpty()) { "Not allowed in Filex: $others" }

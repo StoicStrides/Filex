@@ -33,6 +33,7 @@ import app.filex.core.LinkState
 import app.filex.core.Net
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Radio
 import app.filex.core.Stage
@@ -51,6 +52,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** Holds the engine, which goes on when the screen is closed so that computers can stay connected. */
 class FilexApp : Application() {
@@ -111,15 +113,39 @@ class Engine(
     )
 
     // People far away come over Tor, which doesn't start before someone is turned on.
+    /** Phones and computers together, because both can be far away. */
+    private val both = object : Peers by prefs {
+        private fun book(id: String) = if (pcs.secret(id) != null) pcs else prefs
+        override val hasPeers get() = prefs.hasPeers || pcs.hasPeers
+        override fun secret(id: String) = book(id).secret(id)
+        override fun name(id: String) = book(id).name(id)
+        override fun remember(id: String, secret: ByteArray) = book(id).remember(id, secret)
+        override fun rename(id: String, name: String) = book(id).rename(id, name)
+        val everyone get() = prefs.everyone + pcs.everyone
+    }
     private val far: Far = Far(
-        prefs, node, { handler.post(it) }, SystemClock::elapsedRealtime,
+        both, node, { handler.post(it) }, SystemClock::elapsedRealtime,
         disk = { peer -> storage.inboxFrom(peer) },
         free = { id -> !link.busy && !crowd.busy && !hub.busy && far.everyone.none { it.id != id && it.link.busy } },
-        events = { id, _ -> Away(id) },
+        events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) },
         onProgress = { percent -> _state.update { it.copy(tor = percent) } },
+        remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
+        asks = { it !in prefs.noAsk },
+        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver) { Kind.entries.mapNotNull(prefs::place) }),
     )
+    private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
+        // Pairing like this is only for reaching each other from far away, so that's on at once.
+        setFar(peer, true)
+        _state.update { it.copy(hasPc = pcs.hasPeers) }
+    }, onDone = { name ->
+        haptics.bump()
+        _state.update { it.copy(bumps = it.bumps + 1) }
+        say("Paired with $name")
+        if (pcs.hasPeers) hub.start()
+    })
     private val network = app.getSystemService(ConnectivityManager::class.java)
     private var watching: ConnectivityManager.NetworkCallback? = null
+    private var leaving: Job? = null
     /** The network in use, and whether it costs nothing. */
     private var online: Pair<Network, Boolean>? = null
 
@@ -162,7 +188,7 @@ class Engine(
 
     init {
         LinkService.onCancel = ::cancel
-        storage.clearInboxes(prefs.everyone)
+        storage.clearInboxes(both.everyone)
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
     }
 
@@ -208,7 +234,7 @@ class Engine(
         // Choosing photos hides the app for a moment, so keep the connection for a while. A transfer
         // carries on for as long as it takes, with LinkService keeping the phone awake.
         stopping = scope.launch {
-            do delay(60_000) while (busy)
+            do delay(60_000) while (busy || _state.value.meet?.over == false)
             disperse()
             link.stop()
             stopPairingPc()
@@ -226,10 +252,9 @@ class Engine(
             hub.start()
             hub.rest(true)
         }
-        if (prefs.farAlways) {
-            far.rest(true)
-            reach()
-        }
+        far.rest(true)
+        // Someone may be waiting for something, too, which only shows once everyone is there.
+        reach()
         keepConnected()
     }
 
@@ -243,11 +268,13 @@ class Engine(
         val away = if (prefs.farAlways) s.people.filter { it.on } else emptyList()
         val there = (if (home) s.computers.map { it.name } else emptyList()) + away.filter { it.link is LinkState.Ready }.map { it.name }
         val hoped = (if (home) listOf("your computer") else emptyList()) + away.map { it.name }
+        val queue = s.people.filter { it.waiting > 0 }
         val before = LinkService.standby.value
-        LinkService.standby.value = if (hoped.isEmpty()) null else {
-            LinkService.Standby(if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
+        LinkService.standby.value = if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty() && !far.waits) null else {
+            LinkService.Standby(if (queue.isNotEmpty()) "${files(queue.sumOf { it.waiting })} waiting for ${queue.map { it.name }.list()}" else if (hoped.isEmpty()) "Files are waiting" else if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
         }
         if ((again || before == null) && LinkService.standby.value != null) LinkService.start(app)
+        WaitingJob.set(app, far.waits)
     }
 
     fun setBackground(on: Boolean) {
@@ -260,7 +287,8 @@ class Engine(
     fun onClosed() {
         if (busy) return
         disperse()
-        far.everyone.forEach { it.cancel() }
+        // The others are on the shelf.
+        far.everyone.forEach { it.cancel(onlyLoose = true) }
         clearFiles()
         finish()
     }
@@ -553,6 +581,11 @@ class Engine(
         _state.update { it.copy(armed = false, files = emptyList(), images = emptyMap(), progress = null, notice = null) }
     }
 
+    val waits get() = far.waits
+
+    /** Whether to ask now if Filex may keep going out of sight. Only the first time that something has to wait. */
+    fun asksToStay() = (far.waits && !prefs.askedToStay).also { if (it) prefs.askedToStay = true }
+
     /** Takes back what's waiting for someone. */
     fun takeBack(id: Int) = far[id]?.cancel()
 
@@ -584,6 +617,12 @@ class Engine(
         keepConnected()
     }
 
+    /** Whether files from this device are saved without asking. */
+    fun setNoAsk(peer: String, on: Boolean) {
+        prefs.noAsk = if (on) prefs.noAsk + peer else prefs.noAsk - peer
+        reach()
+    }
+
     fun setFarMobile(on: Boolean) {
         prefs.farMobile = on
         _state.update { it.copy(farMobile = on) }
@@ -596,27 +635,65 @@ class Engine(
         keepConnected()
     }
 
+    // To pair with someone who can't come here: see [Meeting].
+    fun meet() {
+        if (busy) return
+        stopPairingPc()
+        _state.update { it.tidied() }
+        meeting.start()
+    }
+    fun enter(code: String) = meeting.enter(code)
+    fun stopMeeting() = meeting.stop()
+
+    private fun onMeet(m: Meet?) {
+        val before = _state.value.meet
+        _state.update { it.copy(meet = m) }
+        if ((m?.over == false) != (before?.over == false)) {
+            reach()
+            keepConnected()
+        }
+        if (m?.link is LinkState.Code && before?.link !is LinkState.Code) {
+            haptics.land()
+            if (!visible) LinkService.tell(app, "Someone is there", "Check the number to pair.", asks = true)
+        }
+    }
+
     /** Opens or closes the way to people far away, depending on who is turned on and what network there is. */
     private fun reach() {
-        val everyone = prefs.everyone
+        val everyone = both.everyone
         val on = prefs.far.filter { it in everyone }
+        // Whoever is turned off or forgotten has to be asked about again.
+        val noAsk = prefs.noAsk.let { all -> all.filterTo(HashSet()) { it in on }.also { if (it != all) prefs.noAsk = it } }
         far.set(on)
         _state.update { s ->
             s.copy(people = everyone.map { peer ->
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
-                (before?.takeIf { it.id == id } ?: Person(peer, "", id)).copy(name = prefs.name(peer) ?: "Other phone")
+                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk)
             }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null })
         }
-        val wanted = on.isNotEmpty() && (around || prefs.farAlways)
+        // Whatever is waiting for someone goes, even if Filex is closed.
+        val waits = far.waits
+        // Pairing takes next to no data, and the person has just asked for it.
+        val meets = _state.value.meet?.over == false
+        val wanted = meets || on.isNotEmpty() && (around || prefs.farAlways || waits)
         if (wanted) watchNetwork() else {
             watching?.let { runCatching { network.unregisterNetworkCallback(it) } }
             watching = null
             online = null
         }
-        val open = wanted && online?.let { it.second || prefs.farMobile } == true
+        val open = wanted && online?.let { meets || it.second || prefs.farMobile } == true
         if (open) far.open() else far.close()
         _state.update { it.copy(farPaused = wanted && !open) }
+    }
+
+    /** Nothing is waiting any more. Unless there's another reason to stay online, that was it. */
+    private fun windDown() {
+        leaving?.cancel()
+        leaving = scope.launch {
+            do delay(5_000) while (busy)
+            if (!around) reach()
+        }
     }
 
     private fun watchNetwork() {
@@ -703,6 +780,7 @@ class Engine(
     fun answerCode(same: Boolean) {
         val asking = _state.value.pcs.firstOrNull { it.link is LinkState.Code }
         if (asking == null) _state.value.newFriend?.let { return crowd.answerCode(it.id, same) }
+        if (asking == null && _state.value.link !is LinkState.Code && _state.value.meet != null) return meeting.answer(same)
         (if (asking != null) hub[asking.id] else link)?.answerCode(same)
     }
 
@@ -719,8 +797,10 @@ class Engine(
     }
 
     fun forgetPcs() {
+        prefs.far = prefs.far - pcs.everyone.toSet()
         pcs.forgetAll()
         hub.stop()
+        reach()
         _state.update { it.copy(hasPc = false, pairingPc = false, pcs = emptyList()) }
         keepConnected()
     }
@@ -763,6 +843,7 @@ class Engine(
     }
 
     fun forgetAll() {
+        prefs.far = prefs.far - prefs.everyone.toSet()
         prefs.forgetAll()
         reach()
         keepConnected()
@@ -807,18 +888,16 @@ class Engine(
                     val others = s.pcs.filter { p -> p.id != id }
                     val there = state is LinkState.Ready || state is LinkState.Code || state is LinkState.Outdated
                     s.copy(
-                        pcs = if (there) (others + Computer(id, state)).sortedBy(Computer::name) else others,
+                        pcs = if (there) (others + Computer(id, state, hub[id]?.peerId)).sortedBy(Computer::name) else others,
                         hasPc = pcs.hasPeers, pairingPc = s.pairingPc && hub.pairing,
                     )
                 } else {
                     s.copy(link = state, pairing = link.pairing, nearby = link.peerId.takeIf { state is LinkState.Ready })
                 }
             }
-            if (!pc) {
-                // Somebody new, or with a new name.
-                if (state is LinkState.Ready) reach()
-                return
-            }
+            // Somebody new, or with a new name.
+            if (state is LinkState.Ready) reach()
+            if (!pc) return
             keepConnected()
             // Its connection is still settling in, so let that finish first.
             if (state is LinkState.Ready) handler.post {
@@ -883,12 +962,15 @@ class Engine(
         private fun guest(change: (Guest) -> Guest) = _state.update { it.copy(guests = it.guests + (id to change(it.guests[id] ?: Guest()))) }
 
         override fun onLink(state: LinkState) {
-            person { it.copy(link = state, name = prefs.name(it.peer) ?: it.name) }
+            person { it.copy(link = state, name = both.name(it.peer) ?: it.name) }
             keepConnected()
         }
 
-        override fun onWaiting(parcels: List<Parcel>) = person { p ->
-            p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true)
+        override fun onWaiting(parcels: List<Parcel>) {
+            person { p -> p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true) }
+            if (parcels.any { it.loose } && visible) notice("There's no room to keep these, so leave Filex open")
+            keepConnected()
+            if (!far.waits) windDown()
         }
 
         override fun onRefused(parcel: Parcel) {
