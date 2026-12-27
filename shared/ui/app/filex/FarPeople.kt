@@ -41,6 +41,14 @@ fun ClipPeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit)
     }
 }
 
+/** Which devices can pick where their files go here. */
+@Composable
+fun PlacePeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
+        for (p in people) Toggle(p.name, null, p.mayPick) { feel.press(); set(p.peer, it) }
+    }
+}
+
 @Composable
 private fun Toggle(title: String, detail: String?, on: Boolean, inside: Boolean = false, set: (Boolean) -> Unit) {
     val tone = LocalTone.current

@@ -3,6 +3,7 @@ package app.filex.desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
+import java.io.File
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
@@ -55,6 +56,19 @@ internal class Native(library: String) {
         val at = (lookupType.getMethod("find", String::class.java).invoke(lookup, name) as Optional<*>).get()
         val options = java.lang.reflect.Array.newInstance(optionType, 0)
         return linkerType.getMethod("downcallHandle", segmentType, shapeType, options.javaClass).invoke(linker, at, shape(gives, takes), options) as MethodHandle
+    }
+
+    /** The same for a function that's at an address, which is how parts of Windows itself are used. */
+    fun numbers(at: Long, gives: Char, takes: String): MethodHandle {
+        val options = java.lang.reflect.Array.newInstance(optionType, 0)
+        val place = segmentType.getMethod("ofAddress", Long::class.java).invoke(null, at)
+        return linkerType.getMethod("downcallHandle", segmentType, shapeType, options.javaClass).invoke(linker, place, shape(gives, takes), options) as MethodHandle
+    }
+
+    /** What's in memory from an address on. */
+    fun look(at: Long, bytes: Long): java.nio.ByteBuffer {
+        val place = segmentType.getMethod("reinterpret", Long::class.java).invoke(segmentType.getMethod("ofAddress", Long::class.java).invoke(null, at), bytes)
+        return (segmentType.getMethod("asByteBuffer").invoke(place) as java.nio.ByteBuffer).order(ByteOrder.nativeOrder())
     }
 
     /** The address of [target] for Windows to call. Stays there for good. */
@@ -181,6 +195,72 @@ class Ending(private val onEnd: () -> Unit) {
         const val ASKED = 0x11
         const val OVER = 0x16
         private const val CHANGED = 0x8001
+    }
+}
+
+/** Windows' own window for picking folders. The one that comes with Java looks like it's from 1995, and only picks one. */
+internal class Folders {
+    private val ole = Native("ole32")
+    private val shell = Native("shell32")
+
+    /** Waits until the person has picked something. Nothing means that they changed their mind. Never call this on the thread that draws. */
+    fun pick(owner: Long, title: String, yes: String, start: File?, many: Boolean): List<File> {
+        ok(ole.numbers("CoInitializeEx", 'I', "LI").invokeWithArguments(0L, 2) as Int)
+        val out = ole.space(16)
+        fun result() = ole.look(out, 8).getLong(0)
+        val made = ArrayList<Long>()
+        try {
+            ok(ole.numbers("CoCreateInstance", 'I', "LLILL").invokeWithArguments(id("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7"), 0L, 1, id("D57C7288-D4AD-4768-BE02-9D969532D960"), out) as Int)
+            val window = result().also(made::add)
+            // Folders, and only real ones.
+            ok(call(window, 9, "I", 0x20 or 0x40 or 0x800 or if (many) 0x200 else 0))
+            ok(call(window, 17, "L", ole.address(ole.text(title))))
+            ok(call(window, 18, "L", ole.address(ole.text(yes))))
+            // It opens somewhere else if that folder is gone.
+            if (start != null && shell.numbers("SHCreateItemFromParsingName", 'I', "LLLL").invokeWithArguments(ole.address(ole.text(start.absolutePath)), 0L, id("43826D1E-E718-42EE-BC55-A1E261C37BFE"), out) as Int == 0) {
+                call(window, 12, "L", result().also(made::add))
+            }
+            val said = call(window, 3, "L", owner)
+            if (said == CANCELLED) return emptyList()
+            ok(said)
+            ok(call(window, 27, "L", out))
+            val picked = result().also(made::add)
+            ok(call(picked, 7, "L", out))
+            return List(ole.look(out, 4).getInt(0)) { i ->
+                ok(call(picked, 8, "IL", i, out))
+                val one = result().also(made::add)
+                ok(call(one, 5, "IL", 0x80058000.toInt(), out))
+                val at = result()
+                val text = StringBuilder()
+                while (true) text.append(ole.look(at + text.length * 2L, 2).getChar(0).takeIf { it != '\u0000' } ?: break)
+                ole.numbers("CoTaskMemFree", 'I', "L").invokeWithArguments(at)
+                File(text.toString())
+            }
+        } finally {
+            made.asReversed().forEach { call(it, 2, "") }
+            ole.numbers("CoUninitialize", 'I', "").invokeWithArguments()
+        }
+    }
+
+    private fun ok(said: Int) = check(said >= 0) { "Windows says ${said.toUInt().toString(16)}" }
+
+    /** Uses something that Windows made: its functions are in a list, and its first field says where that is. */
+    private fun call(thing: Long, which: Int, takes: String, vararg what: Any): Int {
+        val list = ole.look(thing, 8).getLong(0)
+        return ole.numbers(ole.look(list + which * 8L, 8).getLong(0), 'I', "L$takes").invokeWithArguments(listOf<Any>(thing) + what) as Int
+    }
+
+    /** One of the long names that Windows has for its parts. */
+    private fun id(name: String): Long {
+        val n = java.util.UUID.fromString(name)
+        val at = ole.space(16)
+        ole.look(at, 16).putInt((n.mostSignificantBits ushr 32).toInt()).putShort((n.mostSignificantBits ushr 16).toShort()).putShort(n.mostSignificantBits.toShort())
+            .order(ByteOrder.BIG_ENDIAN).putLong(n.leastSignificantBits)
+        return at
+    }
+
+    private companion object {
+        const val CANCELLED = 0x800704C7.toInt()
     }
 }
 

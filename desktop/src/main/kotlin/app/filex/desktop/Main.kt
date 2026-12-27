@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.awtTransferable
@@ -220,7 +221,7 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
                     val pick = FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
                     desk.add(pick.files.toList())
                 },
-                chooseFolder = { pickFolder(window, desk.state.folder, "Choose a folder to send", "Send this folder")?.let { desk.add(listOf(it)) } },
+                chooseFolder = { pickFolders(window, desk.state.folder, "Choose folders to send", "Choose").takeIf { it.isNotEmpty() }?.let(desk::add) },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
                 stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
@@ -228,6 +229,11 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
+                pickFolderFor = { sort -> pickFolder(window, desk.state.sorts[sort] ?: desk.state.folder, "Save ${sort.title.lowercase()} in", "Use this folder")?.let { desk.setFolderFor(sort, it) } },
+                resetFolderFor = { desk.setFolderFor(it, null) },
+                addPlace = { pickFolder(window, desk.state.folder, "Add a place", "Use this folder")?.let(desk::addPlace) },
+                renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, pickSpot = desk::pickSpot,
+                move = { to -> (to?.let { it.spot.name to it.folder } ?: pickFolder(window, desk.state.folder, "Move to", "Move here")?.let { it.name to it })?.let { (name, folder) -> desk.move(name, folder) } },
                 open = { f -> runCatching { Desktop.getDesktop().open(f) } },
                 showFolder = { showInFolder(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
@@ -242,10 +248,28 @@ private fun filesIn(t: Transferable?): List<File> =
     if (t?.isDataFlavorSupported(DataFlavor.javaFileListFlavor) != true) emptyList()
     else (t.getTransferData(DataFlavor.javaFileListFlavor) as List<*>).filterIsInstance<File>()
 
-private fun pickFolder(window: Frame, now: File, title: String, yes: String): File? = JFileChooser(generateSequence(now) { it.parentFile }.firstOrNull(File::isDirectory)).run {
-    fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-    dialogTitle = title
-    if (showDialog(window, yes) == JFileChooser.APPROVE_OPTION) selectedFile else null
+private fun pickFolder(window: Frame, now: File, title: String, yes: String) = pickFolders(window, now, title, yes, many = false).firstOrNull()
+
+private fun pickFolders(window: Frame, now: File, title: String, yes: String, many: Boolean = true): List<File> {
+    val start = generateSequence(now) { it.parentFile }.firstOrNull(File::isDirectory)
+    if (onWindows) {
+        // Everything else goes on in the meantime, or the connections would drop.
+        val loop = Toolkit.getDefaultToolkit().systemEventQueue.createSecondaryLoop()
+        var picked: Result<List<File>>? = null
+        SwingUtilities.invokeLater {
+            thread(name = "filex-folders", isDaemon = true) {
+                picked = runCatching { Folders().pick((window as? ComposeWindow)?.windowHandle ?: 0L, title, yes, start, many) }
+                loop.exit()
+            }
+        }
+        if (loop.enter()) picked?.onSuccess { return it }
+    }
+    return JFileChooser(start).run {
+        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+        dialogTitle = title
+        isMultiSelectionEnabled = many
+        if (showDialog(window, yes) != JFileChooser.APPROVE_OPTION) emptyList() else if (many) selectedFiles.toList() else listOf(selectedFile)
+    }
 }
 
 private fun showInFolder(f: File) {

@@ -65,6 +65,9 @@ data class Stage(val count: Int, val bytes: Long, val items: List<Item>, val glo
     data class Item(val name: String, val mime: String, val count: Int = 0)
 }
 
+/** A folder that other devices may pick for what they send here. They only get to see its name. */
+data class Spot(val id: String, val name: String)
+
 /** How long a file is right now, and when it was last changed, in milliseconds since 1970. */
 data class Facts(val size: Long, val changed: Long)
 
@@ -87,6 +90,8 @@ interface Peers {
     fun name(id: String): String?
     fun remember(id: String, secret: ByteArray)
     fun rename(id: String, name: String)
+    /** The places here that [id] may pick from, or null on a device that has none to offer. */
+    fun spots(id: String): List<Spot>? = null
 }
 
 /**
@@ -137,6 +142,8 @@ class Link(
         fun onPeerDrag(position: Float)
         /** Something that was copied on the other device. */
         fun onPeerClip(text: String) = Unit
+        /** The places on the other device that files from here can go to. */
+        fun onPeerSpots(spots: List<Spot>) = Unit
         /** From far away: files that the other person would like to send, or null when they don't any more. */
         fun onAsked(ask: Ask?) = Unit
     }
@@ -235,6 +242,11 @@ class Link(
         if (bytes.isEmpty() || bytes.size > MAX_CLIP) return false
         c.control.post(CLIP, bytes)
         return true
+    }
+
+    /** Tells the other device about the places here, again when they've changed. */
+    fun tellSpots() {
+        conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.tellSpots()
     }
 
     /** Lets a phone that isn't paired yet connect. */
@@ -701,6 +713,7 @@ class Link(
                         peers.rename(it, name)
                         showReady()
                     }
+                    SPOTS -> decodeSpots(data)?.let(events::onPeerSpots)
                     STAGE -> events.onPeerStage(decodeStage(data))
                     PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
                     DRAG -> if (data.size == 4) {
@@ -754,6 +767,7 @@ class Link(
                     trusted = true
                     outdated = false
                     control.post(NAME, peers.myName.toByteArray())
+                    tellSpots()
                     control.post(ABLE, byteArrayOf(if (far) 2 else if (direct) 4 else if (gathers) 1 else if (wifi.wide) 13 else 5))
                     if (far) tellHave()
                     showReady()
@@ -764,6 +778,11 @@ class Link(
                     if (!direct && wifi.wide) later(400, go) else main(go)
                 }
             }
+        }
+
+        fun tellSpots() {
+            val all = peerId?.let(peers::spots) ?: return
+            control.post(SPOTS, JSONArray(all.take(MOST_SPOTS).map { JSONObject().put("i", it.id).put("n", it.name) }).toString().toByteArray())
         }
 
         private fun showReady() = events.onLink(LinkState.Ready(name, direct || fastUp, joining = !direct && !fastUp && !gaveUpWifi))
@@ -1209,8 +1228,10 @@ class Link(
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
             val file = arrived.remove(id) ?: return done(false)
             val tag = tags.remove(id) ?: meta.tag
+            // Only where this device lets that one put things.
+            val sure = if (meta.place.isEmpty() || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
             saver.execute {
-                val ok = runCatching { disk.save(file, meta) }.getOrDefault(false)
+                val ok = runCatching { disk.save(file, sure) }.getOrDefault(false)
                 if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
                 if (ok && tag != 0L) synchronized(savedTags) {
                     savedTags += tag
@@ -1291,6 +1312,11 @@ class Link(
         )
     }.getOrNull()
 
+    private fun decodeSpots(b: ByteArray) = runCatching {
+        val j = JSONArray(String(b))
+        List(j.length().coerceAtMost(MOST_SPOTS)) { j.getJSONObject(it) }.map { Spot(it.getString("i").take(20), Protocol.safeName(it.getString("n")).take(40)) }
+    }.getOrNull()
+
     private fun decode(b: ByteArray) = runCatching {
         val j = JSONObject(String(b))
         Invite(j.getInt("a"), j.getString("n"), j.getString("p"), j.getInt("o"), j.getString("k"), j.optBoolean("w"))
@@ -1348,6 +1374,8 @@ class Link(
         private const val GOT = 19
         private const val WHOLE = 20
         private const val LANE = 21
+        private const val SPOTS = 22
+        private const val MOST_SPOTS = 30
         private const val KNOWN = -1L
         /** How many routes besides the first. More than this hardly makes it any faster. */
         private const val EXTRA = 6

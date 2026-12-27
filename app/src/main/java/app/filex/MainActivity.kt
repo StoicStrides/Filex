@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
                     copy = { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Filex", it)) },
                     forgetPcs = vm::forgetPcs,
                     disarm = vm::disarm,
+                    pickSpot = vm::pickSpot,
                     drag = vm::drag,
                     send = vm::send,
                     cancel = vm::cancel,

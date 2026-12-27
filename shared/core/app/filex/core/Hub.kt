@@ -154,6 +154,8 @@ class Hub(
     /** Hands something that was copied to everyone who [gets] it. Returns the names of those that got it. */
     fun clip(text: String, gets: (peer: String) -> Boolean = { true }): List<String> = ready.filter { s -> s.link.peerId?.let(gets) == true && s.link.clip(text) }.map { (it.state as LinkState.Ready).name }
 
+    fun tellSpots() = ready.forEach { it.link.tellSpots() }
+
     fun cancel() = slots.forEach { it.link.session?.cancel() }
 
     private companion object {
