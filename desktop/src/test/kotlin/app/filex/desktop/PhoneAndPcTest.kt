@@ -325,7 +325,8 @@ class PhoneAndPcTest {
             a.on { add(listOf(all(old))); passOn(true) }
             until("it's done with that") { !a.state.adding }
             assertEquals("Nothing in there is newer than this", a.state.notice)
-            assertTrue(File(a.home, "updates").list()!!.none { "50" in it })
+            // It says so first, and tidies up right after that.
+            until("the older ones are gone") { File(a.home, "updates").list()!!.none { "50" in it } }
         }
         assertEquals(60, a.state.update?.build)
         // It can also just be sent.
