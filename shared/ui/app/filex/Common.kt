@@ -11,6 +11,8 @@ enum class Scene {
     SENDING, GETTING, SENT, GOT, TROUBLE,
     /** Waiting for a computer to show up. */
     PAIR_PC,
+    /** Pairing with someone far away. */
+    MEET,
     /** Several phones nearby: choosing who gets the files, sending to all of them, and how that went. */
     GATHERING, SHARING, SHARED,
 }
@@ -23,6 +25,13 @@ interface Feel {
     /** The swipe is far enough: letting go now sends. */
     fun edge() = Unit
     fun launch() = Unit
+}
+
+/** How far this device is with getting online for long distance, or what's in the way. */
+fun torWords(percent: Int, trouble: Trouble?) = when (trouble) {
+    Trouble.CLOCK -> "Check the date and time here"
+    Trouble.BLOCKED -> "Can't reach Tor on this network"
+    null -> "Connecting to Tor, $percent%"
 }
 
 fun files(n: Int) = if (n == 1) "1 file" else "$n files"

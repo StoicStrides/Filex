@@ -104,13 +104,33 @@ class LinkTest {
         @Volatile var slowReading = false
         override fun open(ref: Any) = (ref as? ByteArray)?.let {
             object : java.io.ByteArrayInputStream(it) {
-                override fun read(b: ByteArray): Int {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
                     if (slowReading) Thread.sleep(5)
-                    return super.read(b)
+                    return super.read(b, off, len)
                 }
             }
         }
-        override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
+        /** How many files have been saved, and how long 64 KB take, as Android copies them to where they belong. */
+        val saves = AtomicInteger()
+        @Volatile var slowSave = 0L
+        override fun save(file: File, meta: Msg.Meta): Boolean {
+            val all = java.io.ByteArrayOutputStream()
+            val ok = runCatching {
+                file.inputStream().use { i ->
+                    val b = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = i.read(b)
+                        if (n < 0) break
+                        all.write(b, 0, n)
+                        if (slowSave > 0) Thread.sleep(slowSave)
+                    }
+                }
+            }.isSuccess
+            if (!ok || all.size().toLong() != meta.size) return false
+            saved[meta.name] = all.toByteArray()
+            saves.incrementAndGet()
+            return true
+        }
 
         override fun search() = air.search(this)
         override fun rest() = air.rest(this)
@@ -486,5 +506,79 @@ class LinkTest {
         pa.write(2, "changed on the way".toByteArray())
         until("closed") { closed }
         assertEquals(1, got.size)
+    }
+
+    // --- What the audit of December 2026 found -----------------------------------------------
+
+    private fun Phone.cut() = (air.sockets + phones.flatMap { it.wifiSockets }).forEach { it.close() }
+
+    @Test fun `connected again while the last file is still being saved, both end up right`() {
+        for (size in listOf(3_000_000, 2_000_000)) {
+            val (a, b) = paired()
+            b.slowSave = 50
+            val one = file("one.mp4", 3_000_000)
+            val two = file("two.mp4", size)
+            a.on { link.session!!.send(listOf(one)) }
+            until("all of it is there") { b.progress?.doneBytes == 3_000_000L }
+            Thread.sleep(500)
+            a.cut()
+            until("noticed") { a.progress?.outcome == Outcome.LOST }
+            until("back", 20) { a.ready(true) && b.ready(true) }
+            a.on { assertTrue(link.session!!.send(listOf(two))) }
+            until("over", 30) { a.progress?.finished == true && a.progress?.outcome != Outcome.LOST }
+            assertEquals(0, a.progress!!.failedFiles)
+            assertArrayEquals(one.ref as ByteArray, b.saved["one.mp4"])
+            assertArrayEquals(two.ref as ByteArray, b.saved["two.mp4"])
+        }
+    }
+
+    @Test fun `a file that was saved just before the connection dropped doesn't come twice`() {
+        val (a, b) = paired()
+        val f = file("song.flac", 300_000)
+        b.slowSave = 100
+        a.on { link.session!!.send(listOf(f)) }
+        until("all there") { b.progress?.doneBytes == 300_000L }
+        a.cut()
+        until("noticed") { a.progress?.finished == true }
+        until("saved all the same") { b.saves.get() == 1 }
+        until("back", 20) { a.ready(true) && b.ready(true) }
+        // What's left still counts as not sent on this side, so it's sent again.
+        val rest = a.unsent!!
+        assertEquals(listOf("song.flac"), rest.map { it.name })
+        a.on { assertTrue(link.session!!.send(rest)) }
+        until("sent") { a.progress?.outcome == Outcome.DONE }
+        Thread.sleep(500)
+        assertEquals(1, b.saves.get())
+        assertEquals("nothing left behind", 0, b.inbox.list()!!.size)
+    }
+
+    @Test fun `whatever goes wrong nearby, it ends, and what's called sent is there and right`() {
+        hold = 1_500
+        val mishaps = listOf<(Phone, Phone) -> Unit>(
+            { a, _ -> a.air.sockets.forEach { it.close() } }, { a, b -> (a.wifiSockets + b.wifiSockets).forEach { it.close() } },
+            { a, _ -> a.cut() }, { a, _ -> a.on { link.session?.cancel() } }, { _, b -> b.on { link.session?.cancel() } },
+            { a, b -> listOf(a, b).map { p -> thread { p.on { link.session?.cancel() } } }.forEach { it.join() } },
+        )
+        for ((n, mishap) in (mishaps + mishaps).withIndex()) {
+            val (a, b) = paired()
+            a.slowReading = n % 2 == 0
+            val files = List(4) { file("$n-$it", if (it == 2) 0 else Random.nextInt(1, 1_500_000)) }
+            a.on { assertTrue(link.session!!.send(files)) }
+            Thread.sleep(Random.nextLong(0, 200))
+            mishap(a, b)
+            var rest = files
+            for (go in 1..8) {
+                until("round $n ends, go $go") { a.progress?.finished == true }
+                rest = a.unsent!!
+                files.filter { f -> rest.none { it.ref === f.ref } }.forEach { assertArrayEquals("${it.name} was called sent", it.ref as ByteArray, b.saved[it.name]) }
+                if (rest.isEmpty()) break
+                until("ready", 20) { a.ready(true) && b.ready(true) }
+                a.progress = null
+                a.on { if (link.session?.send(rest) != true) a.progress = Progress(true, rest.size, 0, outcome = Outcome.LOST) }
+            }
+            assertTrue("everything got there", rest.isEmpty())
+            assertEquals("and only once", files.size, b.saves.get())
+            listOf(a, b).forEach { it.on { link.stop() } }
+        }
     }
 }

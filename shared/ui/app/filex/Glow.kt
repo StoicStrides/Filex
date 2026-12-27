@@ -154,7 +154,7 @@ fun Glow(
         }
         val (reach, strength) = when (scene) {
             Scene.PERMISSION, Scene.PROBLEM -> 0f to 0f
-            Scene.SEARCHING, Scene.PAIR_PC -> 0.10f to 0.35f
+            Scene.SEARCHING, Scene.PAIR_PC, Scene.MEET -> 0.10f to 0.35f
             Scene.CODE -> 0.16f to 0.6f
             Scene.IDLE, Scene.CHOSEN, Scene.TROUBLE -> 0.13f to 0.8f
             Scene.ARMED -> 1.1f to 0.8f

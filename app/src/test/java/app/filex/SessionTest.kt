@@ -290,7 +290,11 @@ class SessionTest {
         assertTrue(Protocol.safeName("x".repeat(400) + ".jpg").let { it.length <= 120 && it.endsWith(".jpg") })
         assertNull(Protocol.decode("nonsense".toByteArray()))
         assertEquals("file/file/etc/a_b", Protocol.safePath("/../..//etc/./a\\b/"))
-        assertEquals(12, Protocol.safePath("a/".repeat(50)).split('/').size)
+        assertEquals(60, Protocol.safePath("a/".repeat(90)).split('/').size)
+        // Never cut in the middle of an emoji, which is two characters.
+        for (n in 0..1) assertFalse(Protocol.safeName("x".repeat(n) + "🎵".repeat(80)).last().isHighSurrogate())
+        val meta = Msg.Meta(1, "a.jpg", "image/jpeg", 5, "Trip", false, 1_560_000_000_000, -42)
+        assertEquals(meta, Protocol.decode(Protocol.encode(meta)))
         // The first versions don't know about folders, and leave them out.
         val old = Protocol.decode("""{"t":"meta","id":1,"n":"a.jpg","m":"image/jpeg","z":5}""".toByteArray())
         assertEquals(Msg.Meta(1, "a.jpg", "image/jpeg", 5), old)

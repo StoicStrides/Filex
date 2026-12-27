@@ -4,8 +4,11 @@ import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.lang.invoke.MethodHandle
+import java.lang.invoke.MethodHandles
+import java.lang.invoke.MethodType
 import java.nio.ByteOrder
 import java.util.Optional
+import kotlin.concurrent.thread
 
 val onWindows = System.getProperty("os.name").startsWith("Windows")
 
@@ -45,6 +48,29 @@ internal class Native(library: String) {
         val shape = shapeType.getMethod("of", layoutType, takes.javaClass).invoke(null, number, takes)
         val options = java.lang.reflect.Array.newInstance(optionType, 0)
         return linkerType.getMethod("downcallHandle", segmentType, shapeType, options.javaClass).invoke(linker, at, shape, options) as MethodHandle
+    }
+
+    /** A function that takes and gives back whole numbers. An L is for a long one, which addresses are too, and an I for a short one. */
+    fun numbers(name: String, gives: Char, takes: String): MethodHandle {
+        val at = (lookupType.getMethod("find", String::class.java).invoke(lookup, name) as Optional<*>).get()
+        val options = java.lang.reflect.Array.newInstance(optionType, 0)
+        return linkerType.getMethod("downcallHandle", segmentType, shapeType, options.javaClass).invoke(linker, at, shape(gives, takes), options) as MethodHandle
+    }
+
+    /** The address of [target] for Windows to call. Stays there for good. */
+    fun callback(target: MethodHandle, gives: Char, takes: String): Long {
+        val options = java.lang.reflect.Array.newInstance(optionType, 0)
+        return address(linkerType.getMethod("upcallStub", MethodHandle::class.java, shapeType, arenaType, options.javaClass).invoke(linker, target, shape(gives, takes), arena, options))
+    }
+
+    fun address(place: Any) = segmentType.getMethod("address").invoke(place) as Long
+    fun space(bytes: Long) = address(arenaType.getMethod("allocate", Long::class.java, Long::class.java).invoke(arena, bytes, 8L))
+
+    private fun shape(gives: Char, takes: String): Any {
+        fun layout(c: Char) = values.getField(if (c == 'L') "JAVA_LONG" else "JAVA_INT").get(null)
+        val all = java.lang.reflect.Array.newInstance(layoutType, takes.length)
+        takes.forEachIndexed { i, c -> java.lang.reflect.Array.set(all, i, layout(c)) }
+        return shapeType.getMethod("of", layoutType, all.javaClass).invoke(null, layout(gives), all)
     }
 
     /** Text the way that Windows wants it. Stays in memory, so only for a few fixed names. */
@@ -93,6 +119,68 @@ class WindowsClips : Clips {
             }
         }
         return null
+    }
+}
+
+/**
+ * Hears when this computer is being shut down, or an update wants to replace Filex. While files are on their way,
+ * Windows says so first, and lets the person decide. It asks windows, so this has one that nobody sees.
+ */
+class Ending(private val onEnd: () -> Unit) {
+    private val user = Native("user32")
+    private val usual = user.numbers("DefWindowProcW", 'L', "LILL")
+    private val post = user.numbers("PostMessageW", 'I', "LILL")
+    private val hold = user.numbers("ShutdownBlockReasonCreate", 'I', "LL")
+    private val release = user.numbers("ShutdownBlockReasonDestroy", 'I', "L")
+    private val why = user.address(user.text("Files are on their way."))
+    @Volatile private var window = 0L
+
+    /** Whether there's something that shouldn't be cut off. */
+    @Volatile var moving = false
+        set(on) {
+            field = on
+            // Only the thread that the window belongs to may say why.
+            if (window != 0L) post.invokeWithArguments(window, CHANGED, 0L, 0L)
+        }
+
+    init {
+        thread(name = "filex-ending", isDaemon = true) {
+            runCatching {
+                val at = user.numbers("CreateWindowExW", 'L', "ILLIIIIILLLL").invokeWithArguments(
+                    0, user.address(user.text("STATIC")), user.address(user.text(TITLE)), 0, 0, 0, 0, 0, 0L, 0L, 0L, 0L,
+                ) as Long
+                check(at != 0L)
+                val hear = MethodHandles.lookup().bind(this, "hear", MethodType.methodType(Long::class.java, Long::class.java, Int::class.java, Long::class.java, Long::class.java))
+                user.numbers("SetWindowLongPtrW", 'L', "LIL").invokeWithArguments(at, -4, user.callback(hear, 'L', "LILL"))
+                window = at
+                moving = moving
+                val next = user.numbers("GetMessageW", 'I', "LLII")
+                val pass = user.numbers("DispatchMessageW", 'L', "L")
+                val message = user.space(64)
+                while (next.invokeWithArguments(message, 0L, 0, 0) as Int > 0) pass.invokeWithArguments(message)
+            }
+        }
+    }
+
+    @Suppress("unused") // Windows calls this.
+    fun hear(window: Long, message: Int, w: Long, l: Long): Long = try {
+        when (message) {
+            CHANGED -> 0L.also { if (moving) hold.invokeWithArguments(window, why) else release.invokeWithArguments(window) }
+            ASKED -> if (moving) 0 else 1
+            // Windows waits for this to come back, but not for long.
+            OVER -> 0L.also { if (w != 0L) onEnd() }
+            else -> usual.invokeWithArguments(window, message, w, l) as Long
+        }
+    } catch (_: Throwable) {
+        // Nothing may get out of here, or all of Filex would go down.
+        0
+    }
+
+    companion object {
+        const val TITLE = "Filex, listening for shutdown"
+        const val ASKED = 0x11
+        const val OVER = 0x16
+        private const val CHANGED = 0x8001
     }
 }
 

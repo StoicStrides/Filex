@@ -1,5 +1,7 @@
 package app.filex.desktop
 
+import app.filex.Node
+import app.filex.Onion
 import app.filex.Scene
 import app.filex.core.Disk
 import app.filex.core.FOLDER
@@ -14,7 +16,9 @@ import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Peers
 import app.filex.core.Progress
+import app.filex.core.Protocol
 import app.filex.core.Stage
+import app.filex.core.Streams
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -33,6 +37,8 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.random.Random
+
+private val DeskState.phone get() = names.firstOrNull()
 
 /** The real Windows app, minus its window, against the phone app's own connection code, over a real network. */
 class PhoneAndPcTest {
@@ -60,7 +66,12 @@ class PhoneAndPcTest {
         override fun open(ref: Any) = (ref as ByteArray).inputStream()
         val saved = ConcurrentHashMap<String, ByteArray>()
         val metas = ConcurrentHashMap<String, Msg.Meta>()
-        override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); metas[meta.name] = meta; return true }
+        override fun save(file: File, meta: Msg.Meta): Boolean {
+            if (file.length() != meta.size) return false
+            saved[meta.name] = file.readBytes()
+            metas[meta.name] = meta
+            return true
+        }
         @Volatile var state: LinkState = LinkState.Off
         @Volatile var progress: Progress? = null
         @Volatile var stage: Stage? = null
@@ -73,6 +84,8 @@ class PhoneAndPcTest {
         override fun onPeerStage(stage: Stage?) { this.stage = stage }
         override fun onPeerPreview(index: Int, image: ByteArray) { previews[index] = image }
         override fun onPeerDrag(position: Float) { drag = position }
+        val clipped = java.util.concurrent.CopyOnWriteArrayList<String>()
+        override fun onPeerClip(text: String) { clipped += text }
         @Volatile var free = true
         val door = LanDoor({ exec.execute(it) }, callPortHere, linkPort) { s, first -> link.attach(s, first) }
         val link: Link = Link(
@@ -137,14 +150,45 @@ class PhoneAndPcTest {
         until("ready") { names().size == before + 1 && pc.state.phone != null }
     }
 
-    private inner class Pc(home: File = tmp.newFolder()) {
+    /** [hears] is where it listens for other computers, which has to differ when they're all on one machine. */
+    private inner class Pc(val home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null) {
         private val exec = Executors.newSingleThreadExecutor()
         val store = Store(home).apply { folder = File(home, "Downloads/Filex") }
+        val calls = calls
         val clips = FakeClips()
-        val desk = Desk(store, home, { exec.execute(it) }, callPort, linkPort, clips)
+        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears)
         fun <R> on(f: Desk.() -> R): R = exec.submit(Callable { desk.f() }).get()
         val state get() = on { state }
-        init { stops += { on { stop() } } }
+        val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+        init {
+            desk.onTell = { title, _ -> told += title }
+            stops += { on { stop() } }
+        }
+        fun ready(name: String? = null) = state.connected.any { name == null || it.name == name }
+        fun got(name: String) = File(store.folder, name).takeIf(File::exists)?.readBytes()
+        fun choose(name: String, size: Int): ByteArray {
+            val data = Random.nextBytes(size)
+            val f = File(tmp.newFolder(), name).apply { writeBytes(data) }
+            on { add(listOf(f)) }
+            until("$name is chosen") { state.files.any { it.name == name } }
+            return data
+        }
+    }
+
+    /** Two computers that can hear each other, or only one of them the other, like when Windows lets nothing in. */
+    private fun twoPcs(deafA: Boolean = false, deafB: Boolean = false, node: (Int) -> Node? = { null }): Pair<Pc, Pc> {
+        val (one, two) = List(2) { DatagramSocket().use { it.localPort } }
+        // What one calls is what the other one hears.
+        val nowhere = DatagramSocket().use { it.localPort }
+        return Pc(calls = if (deafB) nowhere else two, hears = one, node = node(0)) to Pc(calls = if (deafA) nowhere else one, hears = two, node = node(1))
+    }
+
+    private fun Pair<Pc, Pc>.pair() = also { (a, b) ->
+        listOf(a, b).forEach { it.on { start(); pairNew(computer = true) } }
+        until("the code on both") { a.state.scene == Scene.CODE && b.state.scene == Scene.CODE }
+        assertEquals((a.state.link as LinkState.Code).code, (b.state.link as LinkState.Code).code)
+        listOf(a, b).forEach { it.on { answerCode(true) } }
+        until("paired") { a.ready() && b.ready() }
     }
 
     private class FakeClips : Clips {
@@ -260,7 +304,7 @@ class PhoneAndPcTest {
         until("gone") { pc.state.phone == null }
         phone.on { link.start() }
         until("back") { phone.state is LinkState.Ready && pc.state.phone != null }
-        assertEquals("remembers where the phone was", true, pc.store.address != null)
+        assertEquals("remembers where the phone was", true, pc.store.addresses.firstOrNull() != null)
         phone.on { link.stop() }
         // A network that swallows calls: this phone listens for them somewhere else.
         val deaf = Phone(DatagramSocket().use { it.localPort })
@@ -333,7 +377,7 @@ class PhoneAndPcTest {
         assertTrue("the desktop never noticed", desktop.state.phone != null)
 
         // Each gets its own files.
-        val ids = phone.on { hub.ready.map { it.id } }
+        val ids = listOf(desktop, laptop).map { pc -> phone.on { hub.ready.single { it.link.peerId == pc.store.myId }.id } }
         val a = Random.nextBytes(3_000_000)
         val b = Random.nextBytes(2_000_000)
         phone.on { assertTrue(hub[ids[0]]!!.session!!.send(listOf(OutFile(a, "a.jpg", "image/jpeg", 3_000_000)))) }
@@ -351,6 +395,267 @@ class PhoneAndPcTest {
         until("both gone") { desktop.state.phone == null && laptop.state.phone == null }
         phone.on { hub.start() }
         until("both back") { phone.names().size == 2 }
+    }
+
+    @Test fun `two computers find each other, whichever one Windows lets in`() {
+        for ((deafA, deafB) in listOf(false to false, true to false, false to true)) {
+            val (a, b) = twoPcs(deafA, deafB).pair()
+            // Both can find the other at the same time. In the end there's one connection, and it stays.
+            Thread.sleep(7_000)
+            assertEquals("$deafA $deafB", listOf(1, 1), listOf(a, b).map { it.state.connected.size })
+            assertTrue(a.state.connected.single().computer && b.state.connected.single().computer)
+            val there = a.choose("there.bin", 20_000_000)
+            assertEquals(Scene.ARMED, a.state.scene)
+            until("it shows up on the other one") { b.state.scene == Scene.PEER_ARMED }
+            a.on { send() }
+            until("arrived") { b.state.scene == Scene.GOT && a.state.scene == Scene.SENT }
+            assertArrayEquals(there, b.got("there.bin"))
+            listOf(a, b).forEach { it.on { finish() } }
+            val back = b.choose("back.bin", 3_000_000)
+            b.on { send() }
+            until("arrived back") { a.state.scene == Scene.GOT }
+            assertArrayEquals(back, a.got("back.bin"))
+            // One of them restarts, and nobody has to do anything.
+            b.on { stop(); start() }
+            until("together again", 30) { a.ready() && b.ready() }
+            listOf(a, b).forEach { it.on { stop() } }
+        }
+    }
+
+    @Test fun `computers don't let each other in before that's asked for`() {
+        val (a, b) = twoPcs()
+        // Both have been paired with something else before.
+        listOf(a, b).forEach { it.store.remember("e".repeat(16), Random.nextBytes(32)); it.on { start() } }
+        Thread.sleep(3_000)
+        assertTrue(!a.ready() && !b.ready() && a.state.scene != Scene.CODE)
+        a.on { pairNew(computer = true) }
+        Thread.sleep(3_000)
+        assertTrue("one of them isn't enough", a.state.scene == Scene.PAIR_PC && b.state.scene != Scene.CODE)
+        a.on { stopPairing() }
+        assertTrue(!a.state.pairingPc)
+    }
+
+    @Test fun `with a phone and another computer around, the person picks who it's for`() {
+        val (desktop, laptop) = twoPcs().pair()
+        val phone = Phone(callPortHere = desktop.calls)
+        phone.on { link.pairNew() }
+        desktop.on { pairNew() }
+        until("the phone's code") { phone.state is LinkState.Code && desktop.state.scene == Scene.CODE }
+        phone.on { link.answerCode(true) }
+        desktop.on { answerCode(true) }
+        until("both are there") { desktop.state.connected.size == 2 }
+        assertEquals(setOf(true, false), desktop.state.connected.map { it.computer }.toSet())
+        val song = desktop.choose("song.flac", 2_000_000)
+        assertEquals("nobody yet", Scene.CHOSEN, desktop.state.scene)
+        assertEquals("Who's it for?", desktop.state.words().first)
+        fun id(computer: Boolean) = desktop.state.connected.first { it.computer == computer }.id
+        desktop.on { aim(state.connected.first { it.computer }.id) }
+        until("the laptop sees it, the phone doesn't") { laptop.state.scene == Scene.PEER_ARMED }
+        assertNull(phone.stage)
+        // Not the laptop after all.
+        desktop.on { aim(null) }
+        until("gone from the laptop") { laptop.state.scene == Scene.IDLE }
+        val it = id(computer = false)
+        desktop.on { aim(it) }
+        until("the phone sees it") { phone.stage?.count == 1 }
+        desktop.on { send() }
+        until("the phone has it") { phone.saved.containsKey("song.flac") }
+        assertArrayEquals(song, phone.saved["song.flac"])
+        assertNull(laptop.got("song.flac"))
+    }
+
+    /** The internet, without Tor. */
+    private class Internet {
+        private val hosts = ConcurrentHashMap<String, (Streams) -> Unit>()
+        inner class Way : Node {
+            @Volatile private var up = false
+            override fun open(onProgress: (Int) -> Unit) { up = true; onProgress(100) }
+            override fun close() { up = false }
+            override fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable {
+                val at = Onion.address(seed)
+                hosts[at] = onStreams
+                return AutoCloseable { hosts.remove(at) }
+            }
+            override fun dial(address: String, seconds: Long, lane: Int): Streams {
+                val host = hosts[address]?.takeIf { up } ?: throw java.io.IOException("nobody there")
+                val (x, y) = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { s -> java.net.Socket(s.inetAddress, s.localPort).let { it to s.accept() } }
+                host(Streams(y.getInputStream(), y.getOutputStream(), y::close))
+                return Streams(x.getInputStream(), x.getOutputStream(), x::close)
+            }
+        }
+    }
+
+    @Test fun `far away, the other one is asked first, and files wait until it's there`() {
+        val net = Internet()
+        // They were paired once, but aren't on the same network now.
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other, called) in listOf(Triple(a, b, "Laptop"), Triple(b, a, "Desktop"))) {
+            me.store.remember(other.store.myId, secret)
+            me.store.rename(other.store.myId, called)
+            me.store.setComputer(other.store.myId, true)
+        }
+        a.on { start() }
+        val first = a.choose("first.bin", 5_000_000)
+        assertEquals("not turned on, so nobody to send to", Scene.CHOSEN, a.state.scene)
+        a.on { setFar(b.store.myId, true) }
+        assertEquals("To Laptop" to "These go as soon as Laptop is there.", a.state.words())
+        a.on { send() }
+        until("waiting") { a.state.people.single().waiting == 1 }
+        assertEquals(Scene.IDLE, a.state.scene)
+        b.on { start() }
+        Thread.sleep(1_500)
+        assertTrue("it takes both", b.state.guest == null)
+        b.on { setFar(a.store.myId, true) }
+        until("asked", 30) { b.state.scene == Scene.ASKED }
+        // What a computer calls itself is what counts. Here, both have the same name.
+        val name = b.state.people.single().name
+        assertEquals(listOf("From $name" to "first.bin", listOf("$name has 1 file for you")), listOf(b.state.words(), b.told))
+        until("known to be asked") { a.state.people.single().asked }
+        assertNull(b.got("first.bin"))
+        b.on { answer(true) }
+        until("arrived") { b.state.scene == Scene.GOT && a.state.scene == Scene.SENT }
+        assertArrayEquals(first, b.got("first.bin"))
+        listOf(a, b).forEach { it.on { finish() } }
+        // And back, but this time the answer is no.
+        b.choose("no.bin", 1_000)
+        b.on { send() }
+        until("asked too") { a.state.scene == Scene.ASKED }
+        a.on { answer(false) }
+        until("told") { b.told.contains("$name said no") && b.state.people.single().waiting == 0 }
+        assertNull(a.got("no.bin"))
+        // Turned off again, it's as if there were no internet.
+        a.on { setFar(b.store.myId, false) }
+        until("gone") { b.state.people.single().link !is LinkState.Ready }
+        assertTrue(a.state.targets.isEmpty())
+    }
+
+    @Test fun `two PCs that have never been near each other pair with a code`() {
+        val net = Internet()
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        listOf(a, b).forEach { it.on { start() } }
+        a.on { meet() }
+        b.on { meet() }
+        assertEquals(listOf(Scene.MEET, Scene.MEET), listOf(a.state.scene, b.state.scene))
+        assertFalse(a.on { enter("no code") })
+        assertTrue(b.on { enter(a.state.meet!!.code) })
+        assertEquals("Looking for them", b.state.words().first)
+        until("numbers", 30) { a.state.scene == Scene.CODE && b.state.scene == Scene.CODE }
+        assertEquals(a.state.code!!.code, b.state.code!!.code)
+        assertTrue(a.told.contains("Someone is there"))
+        a.on { answerCode(true) }
+        b.on { answerCode(true) }
+        until("paired") { listOf(a, b).all { it.state.meet == null && it.state.people.size == 1 } }
+        assertTrue("paired as computers, and turned on", listOf(a, b).all { p -> p.state.people.single().let { it.computer && it.on } && p.told.any { it.startsWith("Paired with ") } })
+        assertTrue("Windows has nothing to ask about", listOf(a, b).none { it.state.hasPc })
+        until("connected as usual", 30) { listOf(a, b).all { it.state.people.single().link is LinkState.Ready } }
+        val sent = a.choose("song.flac", 2_000_000)
+        a.on { send() }
+        until("asked") { b.state.scene == Scene.ASKED }
+        b.on { answer(true) }
+        until("arrived") { b.state.scene == Scene.GOT && a.state.scene == Scene.SENT }
+        assertArrayEquals(sent, b.got("song.flac"))
+        // Saying no, or giving up, leaves nothing behind, and those who are connected stay so.
+        a.on { finish(); meet() }
+        assertEquals(Scene.MEET, a.state.scene)
+        a.on { stopMeeting() }
+        assertTrue(a.state.meet == null && a.state.scene != Scene.MEET)
+        Thread.sleep(500)
+        assertTrue(a.state.people.single().link is LinkState.Ready)
+    }
+
+    @Test fun `a PC that was left at home takes files from the laptop without anyone there`() {
+        val net = Internet()
+        val (laptop, desk) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(laptop to desk, desk to laptop)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.setComputer(other.store.myId, true)
+            me.on { start(); setFar(other.store.myId, true) }
+        }
+        desk.on { setNoAsk(laptop.store.myId, true) }
+        assertTrue(desk.state.people.single().noAsk && !laptop.state.people.single().noAsk)
+        until("connected", 30) { listOf(laptop, desk).all { it.state.people.single().link is LinkState.Ready } }
+        for (n in 1..3) {
+            val sent = laptop.choose("essay $n.docx", 400_000)
+            laptop.on { aim(state.people.single().id); send() }
+            until("arrived $n") { desk.got("essay $n.docx") != null && laptop.state.people.single().waiting == 0 }
+            assertArrayEquals(sent, desk.got("essay $n.docx"))
+            assertEquals(Scene.GOT, desk.state.scene)
+        }
+        assertTrue("nobody was asked", desk.told.none { "for you" in it } && desk.state.guest == null)
+        // Turned off and on again, it's like anyone else.
+        desk.on { setFar(laptop.store.myId, false); setFar(laptop.store.myId, true) }
+        assertFalse(desk.state.people.single().noAsk || desk.store.isNoAsk(laptop.store.myId))
+    }
+
+    @Test fun `files for someone far away wait through a restart of the PC`() {
+        val net = Internet()
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(a to b, b to a)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.setComputer(other.store.myId, true)
+            me.store.setFar(other.store.myId, true)
+        }
+        a.on { start() }
+        val sent = a.choose("while you were out.bin", 3_000_000)
+        // Quit right after that.
+        a.on { aim(state.people.single().id); send(); stop() }
+        // The same PC the next day.
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val next = Desk(a.store, a.home, { main.execute(it) }, 47_910, 47_920, node = net.Way())
+        fun <R> on(f: Desk.() -> R): R = main.submit(java.util.concurrent.Callable { next.f() }).get()
+        on { start() }
+        assertTrue("closing the window won't quit it", on { waits })
+        until("back") { on { state.people.single().waiting } == 1 }
+        b.on { start() }
+        until("asked", 30) { b.state.scene == Scene.ASKED }
+        b.on { answer(true) }
+        until("arrived") { b.state.scene == Scene.GOT }
+        assertArrayEquals(sent, b.got("while you were out.bin"))
+        until("nothing left") { !on { waits } && File(a.home, "waiting").listFiles().orEmpty().isEmpty() }
+        on { stop() }
+    }
+
+    @Test fun `someone who's on this network isn't far away as well`() {
+        val net = Internet()
+        val (a, b) = twoPcs { net.Way() }.pair()
+        a.on { setFar(b.store.myId, true) }
+        b.on { setFar(a.store.myId, true) }
+        until("both ways") { a.state.people.single().link is LinkState.Ready }
+        assertEquals(1, a.state.targets.size)
+        assertTrue(a.state.targets.single().id > 0)
+        assertEquals(1, a.state.names.size)
+    }
+
+    @Test fun `Tor starts and stops with Filex, and says so when it can't get anywhere`() {
+        val program = File("/usr/sbin/tor").takeIf { it.canExecute() } ?: Tor.program()
+        org.junit.Assume.assumeTrue(program != null)
+        // Spaces and quotes, like in some people's names.
+        val home = File(tmp.newFolder(), "Liv's \"folder\"".takeIf { File.separatorChar == '/' } ?: "Liv's folder").apply { mkdirs() }
+        val tor = Tor(program!!, home)
+        val before = ProcessHandle.current().children().count()
+        tor.host(ByteArray(32) { 7 }) {}.close()
+        assertEquals(before + 1, ProcessHandle.current().children().count())
+        assertTrue("no way out yet", runCatching { tor.dial(Onion.address(ByteArray(32) { 7 }), 3) }.isFailure)
+        tor.quit()
+        until("Tor is gone") { ProcessHandle.current().children().filter { it.isAlive }.count() == before }
+        assertTrue("and doesn't come back", runCatching { tor.host(ByteArray(32) { 7 }) {} }.isFailure)
+    }
+
+    @Test fun `copied text goes to another computer only if both want that`() {
+        val (a, b) = twoPcs().pair()
+        a.on { setSharesClips(true) }
+        Thread.sleep(600)
+        a.clips.copy("not yet")
+        Thread.sleep(1_500)
+        assertNull(b.clips.put)
+        b.on { setSharesClips(true) }
+        a.clips.copy("now")
+        until("copied") { b.clips.put == "now" }
+        Thread.sleep(1_500)
+        assertNull("it doesn't bounce", a.clips.put)
     }
 
     @Test fun `what is copied goes across, both ways, and doesn't bounce`() {
@@ -413,4 +718,189 @@ class PhoneAndPcTest {
     }
 
     @Test fun `the finished program checks itself`() = assertEquals(0, check())
+
+    // --- What the audit of December 2026 found -----------------------------------------------
+
+    private fun Pair<Pc, Pc>.farAway(noAsk: Boolean = false) = also { (a, b) ->
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(a to b, b to a)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.setComputer(other.store.myId, true)
+            me.on { start(); setFar(other.store.myId, true); setNoAsk(other.store.myId, noAsk) }
+        }
+        until("connected far away", 30) { listOf(a, b).all { it.state.people.single().link is LinkState.Ready } }
+    }
+
+    @Test fun `when the one that was picked goes, nobody else gets the files`() {
+        val (desktop, laptop) = twoPcs().pair()
+        val phone = Phone(callPortHere = desktop.calls)
+        phone.on { link.pairNew() }
+        desktop.on { pairNew() }
+        until("the phone's code") { phone.state is LinkState.Code && desktop.state.scene == Scene.CODE }
+        phone.on { link.answerCode(true) }
+        desktop.on { answerCode(true) }
+        until("both are there") { desktop.state.connected.size == 2 }
+        val data = desktop.choose("private.pdf", 50_000)
+        desktop.on { aim(state.connected.first { it.computer }.id) }
+        assertEquals(Scene.ARMED, desktop.state.scene)
+        laptop.on { stop() }
+        until("the laptop is gone") { desktop.state.connected.size == 1 }
+        assertEquals("Who's it for?", desktop.state.words().first)
+        desktop.on { send() }
+        Thread.sleep(700)
+        assertTrue(phone.saved.isEmpty())
+        // It's back, and still the one that was picked, although it has another number now.
+        val back = Pc(home = laptop.home, calls = DatagramSocket().use { it.localPort }, hears = desktop.calls)
+        back.on { start() }
+        until("the laptop is back", 30) { desktop.state.aim?.peer == back.store.myId }
+        desktop.on { send() }
+        until("the laptop has it") { back.got("private.pdf") != null && desktop.state.files.isEmpty() }
+        assertArrayEquals(data, back.got("private.pdf"))
+        assertTrue(phone.saved.isEmpty())
+        // The next files are for whoever is still there.
+        back.on { stop() }
+        until("the laptop is gone again") { desktop.state.connected.size == 1 }
+        desktop.choose("other.pdf", 10)
+        assertEquals(phone.myId, desktop.state.aim?.peer)
+    }
+
+    @Test fun `with only one around, that's who the files stay with`() {
+        val (a, b) = twoPcs().pair()
+        a.choose("x.bin", 10)
+        assertEquals(b.store.myId, a.state.aim?.peer)
+        b.on { stop() }
+        until("gone") { a.state.connected.isEmpty() }
+        val phone = Phone(callPortHere = a.calls)
+        phone.on { link.pairNew() }
+        a.on { pairNew() }
+        until("the phone's code") { phone.state is LinkState.Code && a.state.scene == Scene.CODE }
+        phone.on { link.answerCode(true) }
+        a.on { answerCode(true) }
+        until("the phone is there") { a.state.connected.size == 1 }
+        assertNull(a.state.aim)
+        assertEquals(Scene.CHOSEN, a.state.scene)
+    }
+
+    @Test fun `a file that's edited after it was chosen goes the way it is now, with its date`() {
+        val (a, b) = twoPcs().pair()
+        for (size in listOf(20_500, 19_500)) {
+            a.choose("essay $size.docx", 20_000)
+            val f = a.state.files.single().ref as File
+            f.writeBytes(Random.nextBytes(size))
+            f.setLastModified(1_560_000_000_000)
+            a.on { send() }
+            until("sent") { a.state.progress?.finished == true && b.state.scene == Scene.GOT }
+            assertEquals(Outcome.DONE to 0, a.state.progress!!.let { it.outcome to it.failedFiles })
+            assertArrayEquals(f.readBytes(), b.got("essay $size.docx"))
+            assertEquals(1_560_000_000_000, File(b.store.folder, "essay $size.docx").lastModified())
+            a.on { finish() }
+            b.on { finish() }
+        }
+    }
+
+    @Test fun `both send at once, and both see all that came`() {
+        val (a, b) = twoPcs().pair()
+        val sent = listOf(a, b).map { p ->
+            List(6) { File(tmp.newFolder(), "${p.store.myId.take(3)} $it.bin").apply { writeBytes(Random.nextBytes(4_000_000)) } }.also { p.on { add(it) } }
+        }
+        until("chosen") { a.state.files.size == 6 && b.state.files.size == 6 }
+        listOf(a, b).map { p -> kotlin.concurrent.thread { p.on { send() } } }.forEach { it.join() }
+        for ((p, theirs) in listOf(a to sent[1], b to sent[0])) {
+            until("the last word is what came in", 40) { p.state.scene == Scene.GOT && p.state.progress?.outcome == Outcome.DONE }
+            assertEquals(6, p.state.received.size)
+            theirs.forEach { assertArrayEquals(it.readBytes(), p.got(it.name)) }
+            assertTrue(p.state.files.isEmpty())
+        }
+    }
+
+    @Test fun `what a PC far away can't save is told, kept, and goes again`() {
+        val net = Internet()
+        val (laptop, desk) = twoPcs(deafA = true, deafB = true) { net.Way() }.farAway(noAsk = true)
+        // Nothing can be saved below a file.
+        val blocked = File(tmp.newFolder(), "drive").apply { writeText("not a folder") }
+        desk.on { setFolder(File(blocked, "Filex")) }
+        val essay = laptop.choose("essay.docx", 40_000)
+        laptop.on { send() }
+        until("over", 30) { laptop.state.scene == Scene.TROUBLE }
+        assertEquals(1, laptop.state.people.single().waiting)
+        assertEquals("1 file didn't make it" to "Try again and only that one goes.", laptop.state.words())
+        assertEquals(listOf("1 file didn't make it"), laptop.told.toList())
+        assertTrue("nothing to stay open for", !laptop.on { waits } && laptop.state.retry != null)
+        desk.on { setFolder(File(desk.home, "Downloads/Filex")) }
+        laptop.on { again(state.retry!!.id) }
+        until("there") { desk.got("essay.docx") != null && laptop.state.people.single().waiting == 0 }
+        assertArrayEquals(essay, desk.got("essay.docx"))
+    }
+
+    @Test fun `quitting asks first while files are on their way`() {
+        val (a, b) = twoPcs().pair()
+        assertTrue(a.on { mayQuit() } && !a.state.quitting)
+        a.choose("film.bin", 200_000_000)
+        a.on { send() }
+        until("on its way") { (b.state.progress?.doneBytes ?: 0) > 1_000_000 }
+        assertFalse(a.on { mayQuit() } || b.on { mayQuit() })
+        assertTrue(a.state.quitting && b.state.quitting)
+        a.on { keepGoing() }
+        assertFalse(a.state.quitting)
+        until("all there", 60) { a.state.progress?.outcome == Outcome.DONE && b.state.progress?.outcome == Outcome.DONE }
+        assertTrue("nothing to ask any more", b.on { mayQuit() } && !b.state.quitting)
+    }
+
+    @Test fun `settings come through a power cut`() {
+        val home = tmp.newFolder()
+        val id = "b".repeat(16)
+        Store(home).apply { remember(id, ByteArray(32)); rename(id, "Oppo"); staysOpen = false }
+        val me = Store(home).myId
+        val f = File(home, "settings.properties")
+        for (damage in listOf<(File) -> Unit>({ it.writeBytes(ByteArray(it.length().toInt())) }, { it.writeText("") }, { it.delete() }, { it.writeBytes(it.readBytes().copyOf(20)) })) {
+            damage(f)
+            val s = Store(home)
+            assertEquals(me, s.myId)
+            assertTrue(s.secret(id) != null)
+            // Writes a good one again, and the one before is good as well.
+            repeat(2) { s.staysOpen = !s.staysOpen }
+            assertTrue(Store(home).secret(id) != null)
+        }
+    }
+
+    @Test fun `saving goes around a file with the folder's name, and leaves nothing half done`() {
+        val home = tmp.newFolder()
+        val store = Store(home).apply { folder = File(home, "save") }
+        val got = ArrayList<Arrival>()
+        val disk = FolderDisk(store, home) { got += it }
+        disk.inbox.mkdirs()
+        fun save(name: String, dir: String, size: Int = 10, said: Long = size.toLong()) =
+            disk.save(File(disk.inbox, "x").apply { writeBytes(ByteArray(size)) }, Msg.Meta(1, name, "", said, Protocol.safePath(dir)))
+        store.folder.mkdirs()
+        File(store.folder, "Live").writeText("a file")
+        assertTrue(save("1.flac", "Live/Disc 1") && save("2.flac", "Live/Disc 1", 2_000_000))
+        assertEquals(setOf("Live", "Live (1)/Disc 1/1.flac", "Live (1)/Disc 1/2.flac"), store.folder.walkTopDown().filter { it.isFile }.map { it.relativeTo(store.folder).invariantSeparatorsPath }.toSet())
+        assertEquals(File(store.folder, "Live (1)"), got.last().folder)
+        assertFalse(save("short.bin", "", 10, 11))
+        val deep = List(30) { "level $it" }.joinToString("/")
+        assertTrue(save("deep.txt", deep) && File(store.folder, "$deep/deep.txt").isFile)
+        // Left by a PC that went off, a day ago and just now on another one that saves in the same place.
+        val old = File(store.folder, ".filex-00000000-1.part").apply { writeText("half"); setLastModified(System.currentTimeMillis() - 86_400_000) }
+        val new = File(store.folder, ".filex-11111111-1.part").apply { writeText("half") }
+        disk.tidy()
+        assertTrue(!old.exists() && new.exists())
+    }
+
+    @Test fun `copied text only goes where it should, and says when it's too much`() {
+        val (phone, pc) = paired()
+        pc.on { setSharesClips(true) }
+        Thread.sleep(900)
+        pc.clips.copy("one")
+        until("copied") { "one" in phone.clipped }
+        pc.on { setGetsClips(phone.myId, false) }
+        assertFalse(pc.state.people.single().getsClips)
+        pc.clips.copy("two")
+        Thread.sleep(900)
+        pc.on { setGetsClips(phone.myId, true) }
+        pc.clips.copy("three")
+        until("copied again") { "three" in phone.clipped }
+        assertFalse("two" in phone.clipped)
+        pc.clips.copy("x".repeat(1_000_000))
+        until("said so") { pc.state.notice == "That's too much text to copy across" }
+    }
 }

@@ -1,0 +1,135 @@
+package app.filex
+
+import app.filex.core.Disk
+import app.filex.core.Door
+import app.filex.core.Hub
+import app.filex.core.Link
+import app.filex.core.LinkState
+import app.filex.core.Msg
+import app.filex.core.OutFile
+import app.filex.core.Outcome
+import app.filex.core.Peers
+import app.filex.core.Progress
+import app.filex.core.Stage
+import app.filex.core.Streams
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.random.Random
+
+/** Two computers on two networks at once, for example with a cable and with Wi-Fi, turn up twice. */
+class HubTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val all = ArrayList<Pc>()
+    @After fun stop() = all.forEach { it.on { hub.stop() } }
+
+    private inner class Pc(id: Char, quietMs: Long) : Peers, Door {
+        private val exec = Executors.newSingleThreadExecutor()
+        fun <R> on(f: Pc.() -> R): R = exec.submit(Callable { f() }).get()
+        override val myId = id.toString().repeat(16)
+        override val myName = "PC $id"
+        override val hasPeers = true
+        override fun secret(id: String) = ByteArray(32) { 5 }
+        override fun name(id: String): String? = null
+        override fun remember(id: String, secret: ByteArray) = Unit
+        override fun rename(id: String, name: String) = Unit
+        override val last: InetAddress = InetAddress.getLoopbackAddress()
+        override fun search() = Unit
+        override fun rest() = Unit
+        override fun avoid(who: InetAddress, ms: Long) = Unit
+        override fun forgive() = Unit
+        val saved = ConcurrentHashMap<String, ByteArray>()
+        @Volatile var progress: Progress? = null
+        val hub: Hub = Hub(
+            this, this, { exec.execute(it) }, { System.nanoTime() / 1_000_000 },
+            disk = {
+                object : Disk {
+                    override val inbox = tmp.newFolder()
+                    override val room = 10_000_000_000L
+                    override fun open(ref: Any) = (ref as ByteArray).inputStream()
+                    override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
+                }
+            },
+            free = { true },
+            events = {
+                object : Link.Events {
+                    override fun onLink(state: LinkState) = Unit
+                    override fun onBump() = Unit
+                    override fun onProgress(progress: Progress) { this@Pc.progress = progress }
+                    override fun onUnsent(unsent: List<OutFile>) = Unit
+                    override fun onPeerStage(stage: Stage?) = Unit
+                    override fun onPeerPreview(index: Int, image: ByteArray) = Unit
+                    override fun onPeerDrag(position: Float) = Unit
+                }
+            },
+            quietMs = quietMs,
+        ).also { it.start(); all += this }
+        val ready get() = on { hub.ready.size }
+    }
+
+    private inner class Way {
+        /** Nothing gets through any more, and nobody notices. */
+        @Volatile var dead = false
+        @Volatile var slow = 0L
+        private fun end(s: Socket) = Streams(object : FilterInputStream(s.getInputStream() as InputStream) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (slow > 0 && len > 10_000) Thread.sleep(slow)
+                return super.read(b, off, len).also { while (dead) Thread.sleep(20) }
+            }
+        }, s.getOutputStream(), s::close)
+        fun connect(from: Pc, to: Pc) = apply {
+            val (x, y) = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { s -> Socket(s.inetAddress, s.localPort).let { it to s.accept() } }
+            to.on { hub.attach(end(y), false, computer = true) }
+            from.on { hub.attach(end(x), true, computer = true) }
+        }
+    }
+
+    @Test fun `files on their way aren't cut off when the same computer turns up twice`() {
+        for (old in listOf(true, false)) for (new in listOf(true, false)) for (sends in listOf(true, false)) {
+            val what = "first made by a: $old, then by a: $new, a sends: $sends"
+            val a = Pc('a', 5_000)
+            val b = Pc('b', 5_000)
+            val way = Way().connect(if (old) a else b, if (old) b else a)
+            until("connected, $what") { a.ready == 1 && b.ready == 1 }
+            way.slow = 10
+            val (from, to) = if (sends) a to b else b to a
+            val film = Random.nextBytes(12_000_000)
+            from.on { assertTrue(hub.ready.single().link.session!!.send(listOf(OutFile(film, "film.mkv", "video/x-matroska", film.size.toLong())))) }
+            until("on its way, $what") { (to.progress?.doneBytes ?: 0) > 1_000_000 }
+            Way().connect(if (new) a else b, if (new) b else a)
+            until("over, $what") { from.progress?.finished == true && to.progress?.finished == true }
+            assertEquals(what, listOf(Outcome.DONE, Outcome.DONE), listOf(from.progress?.outcome, to.progress?.outcome))
+            assertArrayEquals(what, film, to.saved["film.mkv"])
+            assertEquals("one is left, $what", listOf(1, 1), listOf(a.ready, b.ready))
+        }
+    }
+
+    @Test fun `a connection that died with files on their way makes room for the next one`() {
+        val a = Pc('a', 3_000)
+        val b = Pc('b', 3_000)
+        val way = Way().connect(a, b)
+        until("connected") { a.ready == 1 && b.ready == 1 }
+        way.slow = 10
+        val film = Random.nextBytes(12_000_000)
+        a.on { hub.ready.single().link.session!!.send(listOf(OutFile(film, "film.mkv", "video/x-matroska", film.size.toLong()))) }
+        until("on its way") { (b.progress?.doneBytes ?: 0) > 1_000_000 }
+        way.dead = true
+        val next = generateSequence { Way().connect(b, a).also { Thread.sleep(700) } }.take(12).firstOrNull { a.ready == 1 && b.ready == 1 && a.progress?.outcome == Outcome.LOST }
+        assertTrue("the new one takes over", next != null)
+        a.on { assertTrue(hub.ready.single().link.session!!.send(listOf(OutFile(film, "again.mkv", "video/x-matroska", film.size.toLong())))) }
+        until("there after all") { b.saved.containsKey("again.mkv") }
+    }
+}

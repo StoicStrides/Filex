@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -72,7 +73,10 @@ import androidx.compose.ui.unit.sp
 import app.filex.Big
 import app.filex.CardHeight
 import app.filex.Choice
+import app.filex.ClipPeople
 import app.filex.Dark
+import app.filex.Duo
+import app.filex.FarPeople
 import app.filex.Feel
 import app.filex.Glow
 import app.filex.Heading
@@ -81,16 +85,19 @@ import app.filex.Light
 import app.filex.LocalTone
 import app.filex.Look
 import app.filex.LookSettings
+import app.filex.MeetPanel
 import app.filex.Mode
 import app.filex.Quiet
 import app.filex.Scene
 import app.filex.Stack
 import app.filex.Stream
+import app.filex.Targets
 import app.filex.Tick
 import app.filex.core.LinkState
 import app.filex.files
-import kotlinx.coroutines.launch
+import app.filex.list
 import java.io.File
+import kotlinx.coroutines.launch
 
 class DeskActions(
     val choose: () -> Unit = {},
@@ -104,6 +111,24 @@ class DeskActions(
     val answerCode: (Boolean) -> Unit = {},
     val tryAddress: (String) -> Boolean = { true },
     val pairNew: () -> Unit = {},
+    val pairPc: () -> Unit = {},
+    val stopPairing: () -> Unit = {},
+    /** Whether files from a device are saved without asking. */
+    val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
+    /** Pairs with someone far away. */
+    val meet: () -> Unit = {},
+    val enter: (String) -> Boolean = { true },
+    val stopMeeting: () -> Unit = {},
+    val copy: (String) -> Unit = {},
+    /** Picks who the files are for, or nobody yet. */
+    val aim: (Int?) -> Unit = {},
+    val answer: (Boolean) -> Unit = {},
+    val takeBack: (Int) -> Unit = {},
+    val again: (Int) -> Unit = {},
+    val keepGoing: () -> Unit = {},
+    val quit: () -> Unit = {},
+    val setGetsClips: (String, Boolean) -> Unit = { _, _ -> },
+    val setFar: (peer: String, on: Boolean) -> Unit = { _, _ -> },
     val forgetAll: () -> Unit = {},
     val setLook: (Look) -> Unit = {},
     val pickFolder: () -> Unit = {},
@@ -137,6 +162,9 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
             AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskSettings(s, act, version) { settings = false }
             }
+            AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+                Quitting(s, act)
+            }
         }
     }
 }
@@ -147,7 +175,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val scene = s.scene
-    val glow = s.peer?.glow.orEmpty()
+    val glow = s.theirGlow
     val colors = if (s.theirs && glow.size == 4) glow.map { Color(it) } else s.look.colors
     val back by animateColorAsState(tone.back)
 
@@ -155,12 +183,14 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.5f, 1.1f)
-        val rest = high * 0.37f
+        val names = if (scene == Scene.CHOSEN) s.targets else emptyList()
+        // Lower down while there are names above it.
+        val rest = high * if (names.isEmpty()) 0.37f else if (names.size <= 4) 0.47f else 0.5f
         val off = high + with(density) { CardHeight.toPx() * 0.72f * fit }
         val y = remember { Animatable(rest) }
         val scale = remember { Animatable(0f) }
 
-        LaunchedEffect(scene, s.cards.isEmpty(), high) {
+        LaunchedEffect(scene, s.cards.isEmpty(), rest) {
             val bouncy = spring<Float>(0.62f, 260f)
             when (scene) {
                 Scene.ARMED -> {
@@ -174,7 +204,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                     // What goes above the top of the phone comes in over the bottom of this window.
                     snapshotFlow { peerDrag() }.collect { y.snapTo((high + with(density) { it.dp.toPx() }).coerceIn(rest, off)) }
                 }
-                Scene.GETTING -> {
+                Scene.GETTING, Scene.ASKED -> {
                     if (scale.value < 0.1f || y.value > off) {
                         scale.snapTo(fit)
                         y.snapTo(off)
@@ -187,7 +217,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                     y.animateTo(high * 0.29f, bouncy)
                 }
                 Scene.SENDING -> if (y.value < off) y.animateTo(off, tween(280))
-                Scene.SENT, Scene.CODE, Scene.PROBLEM -> scale.animateTo(0f, tween(150))
+                Scene.SENT, Scene.CODE, Scene.PROBLEM, Scene.PAIR_PC, Scene.MEET -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
                 } else {
@@ -204,6 +234,8 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         LaunchedEffect(scene == Scene.ARMED, high) {
             if (scene == Scene.ARMED) snapshotFlow { y.value }.collect { act.drag((high - it) / density.density) }
         }
+        // What's left between the top line and the words, in dp.
+        var room by remember { mutableStateOf(1000f) }
         val launchFiles: (Float) -> Unit = { speed ->
             scope.launch {
                 y.animateTo(off, spring(1f, 380f, 4f), speed.coerceAtLeast(500f))
@@ -225,10 +257,10 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         }
         Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text(s.phone ?: "Filex", Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (scene == Scene.CHOSEN || s.names.isEmpty()) "Filex" else s.names.list(), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Quiet("Settings", Still, settings)
             }
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
             Words(s, scene)
             if (scene == Scene.GOT) Arrived(s, act)
             Spacer(Modifier.height(22.dp))
@@ -250,12 +282,19 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             ),
         )
         val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.37f - 165.dp).size(300.dp, 330.dp)
+        // Smaller, and further up, when there's a lot to say below it.
+        val small by animateFloatAsState(minOf(fit, (room - 24f) / 330f), spring(0.8f, 260f))
+        val higher by animateFloatAsState(minOf(0f, 60f + room / 2 - tall.value * 0.37f).takeIf { small < fit - 0.01f || 60f + room - tall.value * 0.37f < 165f * fit } ?: 0f, spring(0.8f, 260f))
         when {
             scene == Scene.SENT -> Tick(colors, art)
-            s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PEER_ARMED) ->
-                Hero(scene != Scene.SEARCHING, computer = true, colors, art.graphicsLayer { scaleX = fit; scaleY = fit })
+            s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
+                if (small > 0.25f) Hero(
+                    scene != Scene.SEARCHING && scene != Scene.PAIR_PC && scene != Scene.MEET, if (scene == Scene.PAIR_PC || scene == Scene.MEET) Duo.COMPUTERS else Duo.COMPUTER, colors,
+                    art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density },
+                )
         }
-        if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE) key(s.theirs) {
+        if (names.isNotEmpty()) Targets(names, colors, Still) { act.aim(it) }
+        if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
             Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
         }
     }
@@ -312,8 +351,8 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
         when (scene) {
             Scene.CODE -> {
-                val waiting = (s.link as LinkState.Code).waiting
-                if (!waiting) Big("Yes, same code", Still) { act.answerCode(true) }
+                val waiting = s.code?.waiting == true
+                if (!waiting) Big("Yes, it's the same", Still) { act.answerCode(true) }
                 Big(if (waiting) "Cancel" else "No", Still, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
@@ -322,8 +361,15 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                     Quiet("Clear", Still, act.clear)
                     Quiet("Add files", Still, act.choose)
                     Quiet("Add folder", Still, act.chooseFolder)
+                    if (s.targets.size > 1) Quiet("Back", Still) { act.aim(null) }
                 }
             }
+            Scene.ASKED -> {
+                Big("Accept", Still) { act.answer(true) }
+                Big("No thanks", Still, main = false) { act.answer(false) }
+            }
+            Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, s.trouble, Still, act.copy, act.enter, act.meet, act.stopMeeting) }
+            Scene.PAIR_PC -> Big("Not now", Still, main = false, onClick = act.stopPairing)
             Scene.PEER_ARMED, Scene.PROBLEM -> Spacer(Modifier.height(48.dp))
             Scene.SENDING, Scene.GETTING -> Big("Cancel", Still, main = false, onClick = act.cancel)
             Scene.SENT -> Big("Done", Still, onClick = act.finish)
@@ -331,7 +377,10 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big("Show in folder", Still, onClick = act.showFolder)
                 Quiet("Done", Still, act.finish)
             }
-            Scene.TROUBLE -> Big(if (s.files.isEmpty()) "OK" else "Back to your files", Still, onClick = act.finish)
+            Scene.TROUBLE -> if (s.retry != null) {
+                Big("Try again", Still) { act.again(s.retry!!.id) }
+                Big("Not now", Still, main = false, onClick = act.finish)
+            } else Big(if (s.files.isEmpty()) "OK" else "Back to your files", Still, onClick = act.finish)
             Scene.CHOSEN -> Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Quiet("Clear", Still, act.clear)
                 Quiet("Add files", Still, act.choose)
@@ -339,9 +388,56 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
             }
             Scene.SEARCHING -> Address(act)
             else -> {
+                Waiting(s, act)
                 Big("Choose files", Still, onClick = act.choose)
                 Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
             }
+        }
+    }
+}
+
+/** Asks before files on their way are cut off. */
+@Composable
+private fun Quitting(s: DeskState, act: DeskActions) {
+    val tone = LocalTone.current
+    Column(
+        // Takes the clicks, so that nothing underneath gets them.
+        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.padding(30.dp),
+        Arrangement.spacedBy(10.dp, Alignment.Bottom), Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "Files are on their way", color = tone.ink, fontSize = 32.sp, lineHeight = 37.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = (-1).sp, textAlign = TextAlign.Center,
+            )
+            Text(
+                if (s.via < 0) "The rest goes when Filex is open again." else "Quitting stops them.", Modifier.padding(top = 10.dp, bottom = 12.dp),
+                color = tone.soft, fontSize = 16.sp, lineHeight = 23.sp, textAlign = TextAlign.Center,
+            )
+        }
+        Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(10.dp)) {
+            Big("Keep going", Still, onClick = act.keepGoing)
+            Big("Quit anyway", Still, main = false, onClick = act.quit)
+        }
+    }
+}
+
+/** Files that will go to someone far away, once they're there and say yes. */
+@Composable
+private fun Waiting(s: DeskState, act: DeskActions) {
+    val tone = LocalTone.current
+    val waiting = s.people.filter { it.waiting > 0 }
+    if (waiting.isNotEmpty()) Column(Modifier.heightIn(max = 170.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+        for (p in waiting) Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("${files(p.waiting)} for ${p.name}", color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.waitingWords(s.standing(p)), color = tone.soft, fontSize = 13.sp)
+            }
+            if (p.stuck != null) Quiet("Try again", Still) { act.again(p.id) }
+            Quiet("Cancel", Still) { act.takeBack(p.id) }
         }
     }
 }
@@ -385,23 +481,33 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             Text(s.folder.path, color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Big("Change folder", Still, main = false, onClick = act.pickFolder)
             Heading("When you copy something here")
-            Choice(listOf("Keep it here" to false, "Send it to my phone" to true), s.sharesClips, Still, act.setSharesClips)
+            Choice(listOf("Keep it here" to false, "Send it to my devices" to true), s.sharesClips, Still, act.setSharesClips)
+            if (s.sharesClips && s.people.isNotEmpty()) ClipPeople(s.people, Still, act.setGetsClips)
             Text(
-                "Text only, and only to the phone that's connected. Filex skips what password managers mark as private, but not all of them do that.",
+                "Text only, and only to what's connected on this network. Another PC needs this on too. Filex skips what password managers mark as private, but not all of them do that.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
+            if (s.farPossible) {
+                Heading("Far away")
+                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, act.setNoAsk)
+                Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+                Big("Pair far away", Still, main = false) { act.meet(); close() }
+            }
             s.startsWithWindows?.let {
                 Heading("When Windows starts")
                 Choice(listOf("Do nothing" to false, "Start Filex" to true), it, Still, act.setStartsWithWindows)
             }
             Heading("When you close the window")
             Choice(listOf("Keep running" to true, "Quit" to false), s.staysOpen, Still, act.setStaysOpen)
-            Text("Your phone can only reach this computer while Filex is running.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            Text("Others can only reach this computer while Filex is running.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Spacer(Modifier.height(4.dp))
-            Big("Pair another phone", Still, main = false) { act.pairNew(); close() }
-            Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired phones", Still) { act.forgetAll(); close() } }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) { Big("Pair a phone", Still, main = false) { act.pairNew(); close() } }
+                Box(Modifier.weight(1f)) { Big("Pair another PC", Still, main = false) { act.pairPc(); close() } }
+            }
+            Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired devices", Still) { act.forgetAll(); close() } }
             Text(
-                "Filex $version. No internet, no tracking.", Modifier.fillMaxWidth().padding(bottom = 24.dp), color = tone.soft,
+                "Filex $version. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(bottom = 24.dp), color = tone.soft,
                 fontSize = 13.sp, textAlign = TextAlign.Center,
             )
         }

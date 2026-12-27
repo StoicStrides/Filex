@@ -9,6 +9,15 @@ foreach ($table in 'InstallExecuteSequence', 'InstallUISequence') {
   $view.Execute()
   $view.Close()
 }
+# Windows can't remove a program that's running, and would want to restart the PC. So it quits first, also for an update,
+# which starts with removing the old one. 98 is a program in the installation folder that's waited for, whatever comes of
+# it. It goes before Windows looks for what's in use.
+foreach ($sql in "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('FilexQuit', 98, 'INSTALLDIR', '""[INSTALLDIR]Filex.exe"" --quit')",
+    "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexQuit', 'REMOVE=""ALL""', 1399)") {
+  $view = $db.OpenView($sql)
+  $view.Execute()
+  $view.Close()
+}
 $db.Commit()
 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)

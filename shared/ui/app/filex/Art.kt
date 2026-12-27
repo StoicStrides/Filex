@@ -27,12 +27,15 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
+/** What gets close to each other in the picture. */
+enum class Duo { PHONES, COMPUTER, COMPUTERS }
+
 /**
  * Two phones, top to top, or a phone under a computer screen. While searching they call out; once
  * connected they keep bumping.
  */
 @Composable
-fun Hero(connected: Boolean, computer: Boolean, colors: List<Color>, modifier: Modifier) {
+fun Hero(connected: Boolean, who: Duo, colors: List<Color>, modifier: Modifier) {
     val tone = LocalTone.current
     val t by rememberInfiniteTransition("hero").animateFloat(
         0f, 1f, infiniteRepeatable(tween(if (connected) 2600 else 3400, easing = LinearEasing)), "hero",
@@ -77,13 +80,30 @@ fun Hero(connected: Boolean, computer: Boolean, colors: List<Color>, modifier: M
                 )
             }
         }
-        phone(Offset(mid.x - w / 2, mid.y + apart / 2), Size(w, h), tone, colors, up = true)
-        if (computer) {
+        if (who == Duo.COMPUTERS) laptop(Offset(mid.x, mid.y + apart / 2), tone, colors)
+        else phone(Offset(mid.x - w / 2, mid.y + apart / 2), Size(w, h), tone, colors, up = true)
+        if (who != Duo.PHONES) {
             screen(Offset(mid.x, mid.y - apart / 2), tone, colors)
         } else {
             phone(Offset(mid.x - w / 2, mid.y - apart / 2 - h), Size(w, h), tone, colors, up = false)
         }
     }
+}
+
+private fun DrawScope.laptop(top: Offset, tone: Tone, colors: List<Color>) {
+    val w = 168.dp.toPx()
+    val h = 106.dp.toPx()
+    val base = 10.dp.toPx()
+    val at = Offset(top.x - w / 2, top.y)
+    val round = CornerRadius(14.dp.toPx())
+    drawRoundRect(tone.ink, at, Size(w, h), round)
+    drawRect(tone.ink, at + Offset(0f, h / 2), Size(w, h / 2))
+    val rim = 5.dp.toPx()
+    drawRoundRect(
+        Brush.verticalGradient(listOf(colors[0], colors[1].copy(alpha = 0.75f), tone.card), at.y, at.y + h),
+        at + Offset(rim, rim), Size(w - 2 * rim, h - 2 * rim), CornerRadius(10.dp.toPx()),
+    )
+    drawRoundRect(tone.ink, Offset(top.x - w / 2 - 16.dp.toPx(), top.y + h), Size(w + 32.dp.toPx(), base), CornerRadius(base / 2))
 }
 
 private fun DrawScope.screen(foot: Offset, tone: Tone, colors: List<Color>) {

@@ -114,6 +114,10 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Get Tor, for long distance
+        shell: bash
+        run: .github/get-tor.sh
+
       - name: Test and build
         shell: bash
         run: ./gradlew --console=plain :desktop:test :desktop:packageMsi

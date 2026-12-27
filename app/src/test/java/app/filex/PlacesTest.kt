@@ -8,6 +8,7 @@ import app.filex.core.asFolder
 import app.filex.core.bundles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -39,6 +40,12 @@ class PlacesTest {
             return File(doc.id).outputStream().use { from.copyTo(it) }
         }
         override fun delete(doc: Doc) { File(doc.id).delete() }
+        var renames = true
+        override fun rename(doc: Doc, name: String): Doc? {
+            val to = File(File(doc.id).parentFile, name)
+            return if (renames && !to.exists() && File(doc.id).renameTo(to)) doc(to) else null
+        }
+        override fun date(doc: Doc, time: Long) { File(doc.id).setLastModified(time) }
     }
 
     private fun Place.put(name: String, dir: String, text: String = name) = put(name, dir, text.length.toLong()) { text.byteInputStream() }
@@ -118,5 +125,33 @@ class PlacesTest {
         assertEquals(Kind.FILES, kind("application/pdf"))
         assertEquals("the cover stays with its album", Kind.MUSIC, kind("image/jpeg", "Live", true))
         assertEquals("a folder stays in one piece", Kind.FILES, kind("image/jpeg", "Trip"))
+    }
+
+    @Test fun `a file has its name only once all of it is there`() {
+        val dir = tmp.newFolder()
+        val docs = Real()
+        val seen = ArrayList<List<String>>()
+        val slow = object : InputStream() {
+            private val all = "0123456789".byteInputStream()
+            override fun read() = all.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                seen += tree(dir)
+                return all.read(b, off, minOf(len, 3))
+            }
+        }
+        val saved = Place(docs, dir.path).put("film.mp4", "Trip", 10, 1_560_000_000_000) { slow }!!
+        assertEquals("film.mp4", saved.name)
+        assertTrue("$seen", seen.size > 2 && seen.flatten().none { "film" in it })
+        assertEquals(listOf("Trip/film.mp4"), tree(dir))
+        assertEquals(1_560_000_000_000, File(dir, "Trip/film.mp4").lastModified())
+        // Cut short the last time that Filex ran.
+        File(dir, "filex-0123abcd-4.part").writeText("half")
+        assertNotNull(Place(docs, dir.path).put("b.txt", "", "b"))
+        assertEquals(listOf("Trip/film.mp4", "b.txt"), tree(dir))
+        // Where nothing can be renamed, it gets its name straight away, as before.
+        docs.renames = false
+        val place = Place(docs, dir.path)
+        repeat(2) { assertNotNull(place.put("c.txt", "", "c")) }
+        assertEquals(listOf("Trip/film.mp4", "b.txt", "c (1).txt", "c.txt"), tree(dir))
     }
 }

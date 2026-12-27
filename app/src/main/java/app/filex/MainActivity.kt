@@ -4,7 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -13,6 +16,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.view.WindowManager
@@ -21,13 +25,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
+import androidx.core.os.BundleCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val vm get() = (application as FilexApp).engine
@@ -41,7 +46,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(), ::add)
+    // Not Android's own photo picker: that one takes the place out of photos, and their names.
+    private val pickMedia = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addFolder) }
@@ -51,8 +57,18 @@ class MainActivity : ComponentActivity() {
 
     private fun add(uris: List<Uri>) = vm.add(uris)
 
+    /** Android takes the place out of photos that are shared, unless it may be read. What was shared waits for the answer. */
+    private var shared = emptyList<Uri>()
+    private val askForPlaces = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+        // Android says no by itself when it's asking something else already. That can be asked again another time.
+        if (yes || shouldShowRequestPermissionRationale(PLACES)) vm.askedForPlaces = true
+        add(shared)
+        shared = emptyList()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shared = savedInstanceState?.let { BundleCompat.getParcelableArrayList(it, "shared", Uri::class.java) }.orEmpty()
         placeFor = Kind.entries.getOrElse(savedInstanceState?.getInt("placeFor") ?: 0) { Kind.MUSIC }
         enableEdgeToEdge()
         // A sleeping screen would cut the connection.
@@ -64,6 +80,13 @@ class MainActivity : ComponentActivity() {
                 Mode.LIGHT -> false
                 Mode.DARK -> true
             }
+            // Files that go at once don't need this.
+            val waiting = state.people.any { it.waiting > 0 }
+            LaunchedEffect(waiting) {
+                if (!waiting) return@LaunchedEffect
+                delay(3_000)
+                if (vm.asksToStay()) stayAwake()
+            }
             LaunchedEffect(dark) {
                 val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(bars, bars)
@@ -72,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 state,
                 Actions(
                     allow = { askPermissions.launch(NEEDED + Manifest.permission.POST_NOTIFICATIONS) },
-                    pickMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    pickMedia = { pickMedia.launch(arrayOf("image/*", "video/*")) },
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
                     pickFolder = { pickFolder.launch(null) },
                     move = { pickMove.launch(TreeDocs.start((vm.state.value.received.firstOrNull()?.kind ?: Kind.FILES).start)) },
@@ -91,6 +114,10 @@ class MainActivity : ComponentActivity() {
                     shareAgain = vm::shareAgain,
                     pairPc = vm::pairPc,
                     stopPairingPc = vm::stopPairingPc,
+                    meet = vm::meet,
+                    enter = vm::enter,
+                    stopMeeting = vm::stopMeeting,
+                    copy = { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Filex", it)) },
                     forgetPcs = vm::forgetPcs,
                     disarm = vm::disarm,
                     drag = vm::drag,
@@ -105,8 +132,10 @@ class MainActivity : ComponentActivity() {
                     setBackground = { on -> vm.setBackground(on); if (on) stayAwake() },
                     answer = vm::answer,
                     takeBack = { vm.takeBack(it) },
+                    again = vm::again,
                     setFar = vm::setFar,
                     setFarMobile = vm::setFarMobile,
+                    setNoAsk = vm::setNoAsk,
                     setFarAlways = { on -> vm.setFarAlways(on); if (on) stayAwake() },
                     setTakesClips = vm::setTakesClips,
                     addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },
@@ -123,6 +152,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("placeFor", placeFor.ordinal)
+        outState.putParcelableArrayList("shared", ArrayList(shared))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -162,7 +192,13 @@ class MainActivity : ComponentActivity() {
         }
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         when {
-            uris.isNotEmpty() -> vm.add(uris)
+            uris.isNotEmpty() ->
+                if (uris.any { it.authority == MediaStore.AUTHORITY } && checkSelfPermission(PLACES) != PackageManager.PERMISSION_GRANTED && !vm.askedForPlaces) {
+                    shared += uris
+                    askForPlaces.launch(PLACES)
+                } else {
+                    vm.add(uris)
+                }
             !text.isNullOrBlank() && vm.state.value.hasPc -> vm.sendClip(text)
             else -> vm.notice("Text and links can only go to a computer. You can pair one in Settings.")
         }
@@ -209,6 +245,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val PLACES = Manifest.permission.ACCESS_MEDIA_LOCATION
+
         /** Filex also asks for notifications, but works without them. */
         val NEEDED = arrayOf(
             Manifest.permission.BLUETOOTH_ADVERTISE,

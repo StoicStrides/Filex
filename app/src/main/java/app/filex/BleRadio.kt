@@ -274,7 +274,7 @@ class BleRadio(
         stopScan()
         thread(name = "filex-connect", isDaemon = true) {
             val socket = runCatching { device.createInsecureL2capChannel(psm) }.getOrNull()
-            val tooLong = app.filex.core.Pipe.timer.schedule({ runCatching { socket?.close() } }, 12, TimeUnit.SECONDS)
+            val tooLong = app.filex.core.Pipe.timer.schedule({ thread(isDaemon = true) { runCatching { socket?.close() } } }, 12, TimeUnit.SECONDS)
             val ok = socket != null && runCatching { socket.connect() }
                 .onFailure { Log.w(TAG, "connect failed", it) }.isSuccess
             tooLong.cancel(false)
