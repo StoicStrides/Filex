@@ -178,7 +178,7 @@ internal class Lanes(
         const val WINDOW = PIECE * 48
         /** Over Wi-Fi. */
         const val NEAR_PIECE = 256 * 1024
-        const val NEAR_WINDOW = NEAR_PIECE * 8
+        const val NEAR_WINDOW = NEAR_PIECE * 4
     }
 }
 

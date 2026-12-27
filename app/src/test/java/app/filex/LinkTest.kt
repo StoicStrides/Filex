@@ -601,17 +601,17 @@ class LinkTest {
 
     @Test fun `big files go over several connections at once, and it doesn't matter when some of those break`() {
         val (a, b) = paired()
-        val files = listOf(file("one.mkv", 40_000_000), file("empty.txt", 0), file("two.jpg", 3_000_001), file("small.jpg", 700), file("three.mkv", 20_000_000))
+        val files = listOf(file("one.mkv", 16_000_000), file("empty.txt", 0), file("two.jpg", 3_000_001), file("small.jpg", 700), file("three.mkv", 6_000_000))
         listOf(a, b).forEach { it.slowReading = true }
         a.on { assertTrue(link.session!!.send(files)) }
         until("more connections") { a.extras.size + b.extras.size >= 8 }
         repeat(4) {
-            Thread.sleep(80)
+            Thread.sleep(50)
             (a.extras + b.extras).random().close()
         }
         until("all there", 40) { a.progress?.finished == true && a.on { !link.busy } && b.on { !link.busy } }
         // And back over what's left of them.
-        val back = listOf(file("back.mkv", 15_000_000), file("back.jpg", 1_000_000))
+        val back = listOf(file("back.mkv", 9_000_000), file("back.jpg", 1_000_000))
         b.on { assertTrue(link.session!!.send(back)) }
         until("back again", 40) { back.all { a.saved[it.name] != null } }
         for (f in files) assertArrayEquals(f.name, f.ref as ByteArray, b.saved[f.name])
@@ -625,7 +625,7 @@ class LinkTest {
         val r = Random(System.nanoTime())
         repeat(12) { round ->
             val (a, b) = paired()
-            val all = List(5) { file("$round-$it", if (it == 2) 900 else r.nextInt(1_000_000, 9_000_000)) }
+            val all = List(5) { file("$round-$it", if (it == 2) 900 else r.nextInt(1_000_000, 5_000_000)) }
             var todo = all
             for (turn in 0..8) {
                 if (todo.isEmpty()) break
@@ -650,7 +650,8 @@ class LinkTest {
             }
             assertTrue("round $round, all of it in the end", todo.isEmpty())
             until("nothing is left lying around") { b.inbox.listFiles().orEmpty().isEmpty() }
-            phones.forEach { it.on { link.stop() } }
+            // What waits for a while after that, like a timer, shouldn't hold on to all these files.
+            phones.forEach { it.on { link.stop() }; it.saved.clear(); it.unsent = null }
             phones.clear()
         }
     }

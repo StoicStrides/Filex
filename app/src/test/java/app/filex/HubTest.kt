@@ -54,6 +54,8 @@ class HubTest {
         override fun avoid(who: InetAddress, ms: Long) = Unit
         override fun forgive() = Unit
         val saved = ConcurrentHashMap<String, ByteArray>()
+        /** How long it takes to read a piece, in milliseconds. */
+        @Volatile var pause = 0L
         @Volatile var progress: Progress? = null
         val hub: Hub = Hub(
             this, this, { exec.execute(it) }, { System.nanoTime() / 1_000_000 },
@@ -61,7 +63,9 @@ class HubTest {
                 object : Disk {
                     override val inbox = tmp.newFolder()
                     override val room = 10_000_000_000L
-                    override fun open(ref: Any) = (ref as ByteArray).inputStream()
+                    override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as ByteArray) {
+                        override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { Thread.sleep(pause) }
+                    }
                     override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
                 }
             },
@@ -150,7 +154,8 @@ class HubTest {
         a.on { hub.attach(dial().also { it.again = ::dial }, true, computer = true) }
         until("connected") { a.ready == 1 && b.ready == 1 }
         for ((from, to) in listOf(a to b, b to a)) {
-            val film = Random.nextBytes(90_000_000)
+            from.pause = 10
+            val film = Random.nextBytes(20_000_000)
             from.on { assertTrue(hub.ready.single().link.session!!.send(listOf(OutFile(film, "film.mkv", "video/x-matroska", film.size.toLong())))) }
             until("several") { sockets.size >= 4 }
             sockets.drop(1).random().close()

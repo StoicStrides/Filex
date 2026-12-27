@@ -398,6 +398,7 @@ class Link(
         private val sizes = ConcurrentHashMap<Long, Pair<Long, Long>>()
         private val pieceSize = if (far) Lanes.PIECE else Lanes.NEAR_PIECE
         private val lanes = Lanes(PIECE, pieceSize, if (far) Lanes.WINDOW else Lanes.NEAR_WINDOW) { id, bytes -> onConfirmed(id, bytes) }
+        private val extra = if (far) EXTRA else NEAR_EXTRA
         /** Makes another connection beside the one over Wi-Fi. Only the side that made that one can. */
         private var again = streams.again.takeIf { direct }
         private val call: ((Int) -> Streams)? get() = dial ?: again?.let { make -> { _ -> make() } }
@@ -1114,7 +1115,7 @@ class Link(
                 comparing = true
                 compare()
             }
-            while (lanes.count + opening.get() < 1 + EXTRA) {
+            while (lanes.count + opening.get() < 1 + extra) {
                 val beside = again
                 opening.incrementAndGet()
                 thread(name = "filex-lane-call", isDaemon = true) {
@@ -1171,7 +1172,7 @@ class Link(
         }
 
         private fun openLane(s: Streams, key: ByteArray, first: Boolean) {
-            if (conn !== this || lanes.count > EXTRA * 2) return closeQuietly(s)
+            if (conn !== this || lanes.count > extra * 2) return closeQuietly(s)
             val pipe = Pipe(s, Handshake.fromKey(key, first), pieceSize, this, quietMs)
             pieces[pipe] = 0
             pipe.start()
@@ -1350,6 +1351,7 @@ class Link(
         private const val KNOWN = -1L
         /** How many routes besides the first. More than this hardly makes it any faster. */
         private const val EXTRA = 6
+        private const val NEAR_EXTRA = 8
         private const val WORTH_IT = 1_000_000L
         private const val NEAR_WORTH_IT = 8_000_000L
         private const val MOST_FAILURES = 20
