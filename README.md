@@ -9,7 +9,7 @@ Open the latest run under **Actions**, download **Filex-apk** and install the `F
 both phones.
 
 **Updates** go from one of your devices to the next. When a paired device has a newer Filex, nearby or far away, an
-**Update Filex** button shows up on the others. It takes one of the same kind: a phone gets it from a phone, and a PC from a
+**Update Filex** button in your glow colours shows up on the others. It takes one of the same kind: a phone gets it from a phone, and a PC from a
 PC with the same kind of processor. For everything at once, download **Filex-all** and give the zip to Filex on any device,
 like a file you want to send. That device updates itself and has the right version for all the others. Nothing is looked up
 online, and every version is checked before it's installed. **What's new** shows up once after each update.

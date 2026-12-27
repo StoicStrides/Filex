@@ -538,7 +538,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
     var adding by rememberSaveable(s.files.size) { mutableStateOf(false) }
     BackHandler(adding && s.choosing) { adding = false }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-        Newer(s.update.takeIf { s.home }, feel, act.update)
+        Newer(s.update.takeIf { s.home }, s.look.colors, feel, act.update)
         when (scene) {
             Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
             Scene.CODE -> {

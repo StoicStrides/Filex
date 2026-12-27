@@ -439,7 +439,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> 
     var moving by remember(s.received.size) { mutableStateOf(false) }
     val home = scene == Scene.IDLE || scene == Scene.SEARCHING
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-        Newer(s.update.takeIf { home }, Still, act.update)
+        Newer(s.update.takeIf { home }, s.look.colors, Still, act.update)
         when (scene) {
             Scene.CODE -> {
                 val waiting = s.code?.waiting == true
