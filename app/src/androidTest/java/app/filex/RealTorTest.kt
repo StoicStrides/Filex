@@ -1,5 +1,6 @@
 package app.filex
 
+import android.app.Application
 import android.Manifest
 import android.net.ConnectivityManager
 import android.util.Log
@@ -59,6 +60,12 @@ class RealTorTest {
         override fun dial(address: String, seconds: Long, lane: Int) = runCatching { tor.dial(address, seconds, lane) }.also { say("call: ${it.exceptionOrNull() ?: "through"}") }.getOrThrow()
     }
 
+    /** With settings of its own. Another test can have opened the app itself, and that would answer in its place. */
+    private val apart = object : Application() {
+        init { attachBaseContext(app) }
+        override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("test-$name", mode)
+    }
+
     private fun <R> main(block: () -> R): R {
         var r: Result<R>? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync { r = runCatching(block) }
@@ -76,12 +83,12 @@ class RealTorTest {
         val tor = Tor(app)
         val node = Shared(tor)
         val secret = Random.nextBytes(32)
-        val prefs = Prefs(app)
+        val prefs = Prefs(apart)
         val mum = FarPhone("b".repeat(16), "Mum", File(app.cacheDir, "mum"), node, quietMs = 60_000, waitMs = 4_000L..60_000L)
         prefs.remember(mum.myId, secret)
         prefs.rename(mum.myId, "Mum")
         mum.secrets[prefs.myId] = secret
-        val engine = main { Engine(app, node).also { it.setFarMobile(true); it.setFarAlways(true); it.setFar(mum.myId, true) } }
+        val engine = main { Engine(apart, node).also { it.setFarMobile(true); it.setFarAlways(true); it.setFar(mum.myId, true) } }
         val now = { engine.state.value }
         mum.on { far.set(listOf(prefs.myId)); far.open() }
         timed("connected to Tor") { until("Tor", 240) { now().tor == 100 } }
