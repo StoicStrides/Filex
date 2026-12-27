@@ -13,6 +13,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +37,7 @@ import app.filex.core.Outcome
 import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Radio
+import app.filex.core.Recents
 import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.Streams
@@ -49,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -68,8 +71,13 @@ class Engine(
 ) : SensorEventListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
-    private val storage = Storage(app, { prefs.place(it) }) { file -> _state.update { it.copy(received = it.received + file) } }
+    private val names = ShareNames(app)
     private val handler = Handler(Looper.getMainLooper())
+    private val recents = Recents(File(app.filesDir, "recent.json"), Dispatchers.IO.limitedParallelism(1).let { one -> { scope.launch(one) { it() } } })
+    private val storage = Storage(app, { prefs.place(it) }) { file ->
+        _state.update { it.copy(received = it.received + file) }
+        handler.post { recents.add(file.over, nameOf(file.over), file.kept()) }
+    }
     private val radio = nearby(
         { s, first, gathers -> if (crowd.running) crowd.attach(s, first) else link.attach(s, first, stranger = gathers) },
         { if (crowd.running) notice(it) else link.onProblem(it) },
@@ -155,13 +163,14 @@ class Engine(
     private val busy get() = link.busy || crowd.busy || hub.busy || far.busy
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val detector = BumpDetector(prefs.threshold)
+    private val slow = Slow(app)
     val haptics = Haptics(app).apply { level = prefs.look.haptics }
 
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
             background = prefs.background, takesClips = prefs.takesClips, places = places(),
-            farMobile = prefs.farMobile, farAlways = prefs.farAlways,
+            farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
     )
@@ -195,6 +204,9 @@ class Engine(
         LinkService.onCancel = ::cancel
         storage.clearInboxes(both.everyone)
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
+        scope.launch { state.map { it.holds }.distinctUntilChanged().collect { if (!it) Grip.letGo(app) } }
+        // Not before it's known who there is.
+        scope.launch { state.map { it.people }.distinctUntilChanged().drop(1).collect(names::show) }
     }
 
     // --- Lifecycle -------------------------------------------------------------------------
@@ -324,8 +336,10 @@ class Engine(
 
     // --- What the person does --------------------------------------------------------------
 
-    fun add(uris: List<Uri>) {
-        if (uris.isNotEmpty()) add {
+    /** [to] is who they're for, if that's clear already. */
+    fun add(uris: List<Uri>, to: String? = null) {
+        if (uris.isNotEmpty()) add(to) {
+            Grip.hold(app, uris)
             val files = uris.distinct().map(storage::describe)
             val missing = files.count { it == null }
             files.filterNotNull() to if (missing > 0) "${files(missing)} couldn't be opened" else null
@@ -334,6 +348,7 @@ class Engine(
 
     /** A folder goes with everything in it, and arrives the same way. */
     fun addFolder(tree: Uri) = add {
+        Grip.hold(app, listOf(tree))
         val files = storage.readFolder(tree)
         files.take(Storage.MOST) to when {
             files.isEmpty() -> "There's nothing in that folder"
@@ -343,7 +358,7 @@ class Engine(
     }
 
     /** [read] finds the files, and has something to say if that didn't go well. */
-    private fun add(read: () -> Pair<List<OutFile>, String?>) {
+    private fun add(to: String? = null, read: () -> Pair<List<OutFile>, String?>) {
         scope.launch {
             _state.update { it.tidied().copy(adding = true) }
             val (found, problem) = withContext(Dispatchers.IO) { read() }
@@ -360,10 +375,53 @@ class Engine(
             val now = _state.value
             if (now.gathering) now.chosen.forEach(::show)
             if (now.files.isEmpty() || now.armed || now.gathering) return@launch
+            if (to != null) return@launch aimFor(to)
             // With only one computer around, there's nothing to bump or choose, so go straight on.
             if (now.waitingForFiles) arm() else if (now.phoneName == null) now.computers.singleOrNull()?.takeIf { now.away.isEmpty() }?.let { arm(it.id) }
         }
     }
+
+    /** Goes on as soon as whoever was picked in the share menu is there. Android may have started Filex only just now. */
+    private suspend fun aimFor(peer: String) {
+        repeat(60) { n ->
+            val s = _state.value
+            // The person has gone on in the meantime.
+            if (s.files.isEmpty() || s.armed || s.gathering || busy) return
+            val id = if (s.nearby == peer) PHONE else s.computers.firstOrNull { it.peer == peer }?.id
+                ?: s.away.firstOrNull { it.peer == peer }?.takeIf { it.link is LinkState.Ready || n > 20 }?.id
+            if (id != null) return arm(id)
+            delay(250)
+        }
+    }
+
+    private fun nameOf(over: String) = (if (over.isEmpty()) _state.value.phoneName else _state.value.computers.firstOrNull { "pc${it.id}" == over }?.name ?: both.name(over)) ?: "Someone"
+
+    /** All of it has arrived, or whatever could. */
+    private fun keep(over: String) {
+        recents.end(over)
+        showRecent()
+    }
+
+    /** Folders that something was moved to are only kept for as long as they're in the list. */
+    private fun showRecent() {
+        _state.update { it.copy(recent = recents.all) }
+        val trees = recents.all.flatMap { it.files }.mapNotNullTo(HashSet()) { k -> Uri.parse(k.ref).takeIf(DocumentsContract::isTreeUri)?.let(::treeOf) }
+        for (tree in prefs.movedTo.filter { it !in trees && it != _state.value.moved?.folder }) {
+            prefs.movedTo -= tree
+            if (Kind.entries.none { prefs.place(it) == tree }) runCatching { app.contentResolver.releasePersistableUriPermission(tree, BOTH) }
+        }
+    }
+
+    private fun treeOf(uri: Uri) = DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
+
+    fun clearRecent() {
+        recents.clear()
+        showRecent()
+    }
+
+    /** Whether something that arrived earlier is still there, and the folder that it's in. */
+    fun has(uri: Uri) = storage.has(uri)
+    fun folderOf(uri: Uri) = storage.folderOf(uri)
 
     /** Pictures for the cards. The files themselves are never opened for changing. */
     private suspend fun loadImages() {
@@ -575,7 +633,9 @@ class Engine(
         // Whoever it was for has gone just now.
         if (!_state.value.armed) return
         tidy?.cancel()
-        if (_state.value.via < 0) return sendFar()
+        val s = _state.value
+        (if (s.via == PHONE) s.nearby else s.computers.firstOrNull { it.id == s.via }?.peer ?: s.people.firstOrNull { it.id == s.via }?.peer)?.let(names::used)
+        if (s.via < 0) return sendFar()
         batch = files
         val going = active?.session?.send(files.map { it.copy(place = _state.value.picked.orEmpty()) }) == true
         if (!going) active?.stage(null)
@@ -763,6 +823,8 @@ class Engine(
         if (files.isEmpty() || s.moving != null) return
         tidy?.cancel()
         _state.update { it.copy(moving = 0, moved = null, notice = null) }
+        // To be able to open them later. Unless it's kept for something else already.
+        if (app.contentResolver.persistedUriPermissions.none { it.uri == folder } && runCatching { app.contentResolver.takePersistableUriPermission(folder, BOTH) }.isSuccess) prefs.movedTo += folder
         scope.launch {
             val now = withContext(Dispatchers.IO) { storage.move(files, folder) { n -> _state.update { it.copy(moving = n) } } }
             val stuck = now.zip(files).count { (a, b) -> a === b }
@@ -774,6 +836,8 @@ class Engine(
                     notice = if (stuck > 0) "${files(stuck)} couldn't be moved, and stayed where they were" else null,
                 )
             }
+            recents.moved(files.zip(now).associate { (from, to) -> from.uri.toString() to to.kept() })
+            showRecent()
             if (stuck == 0) haptics.done() else haptics.trouble()
         }
     }
@@ -786,16 +850,15 @@ class Engine(
 
     /** Picks the folder where [kind] is saved, or goes back to the usual one. */
     fun setPlace(kind: Kind, folder: Uri?): Boolean {
-        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         // Without this, Android would forget about it as soon as Filex closes.
-        if (folder != null && runCatching { app.contentResolver.takePersistableUriPermission(folder, both) }.isFailure) {
+        if (folder != null && runCatching { app.contentResolver.takePersistableUriPermission(folder, BOTH) }.isFailure) {
             notice("Android doesn't let Filex keep using that folder. Try another one.")
             return false
         }
         val before = prefs.place(kind)
         prefs.setPlace(kind, folder)
-        if (before != null && Kind.entries.none { prefs.place(it) == before }) {
-            runCatching { app.contentResolver.releasePersistableUriPermission(before, both) }
+        if (before != null && before !in prefs.movedTo && Kind.entries.none { prefs.place(it) == before }) {
+            runCatching { app.contentResolver.releasePersistableUriPermission(before, BOTH) }
         }
         _state.update { it.copy(places = places()) }
         return true
@@ -975,6 +1038,7 @@ class Engine(
 
         override fun onProgress(progress: Progress) {
             if (id != PHONE) radio.hush(hub.busy)
+            if (progress.finished && !progress.sending) keep(if (pc) "pc$id" else "")
             if (!mine) {
                 if (progress.finished) return gone(progress)
                 _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }
@@ -1037,6 +1101,7 @@ class Engine(
         }
 
         override fun onProgress(progress: Progress) {
+            if (progress.finished && !progress.sending) far[id]?.peer?.let(::keep)
             if (!mine) {
                 if (progress.finished) return gone(progress)
                 _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }
@@ -1119,6 +1184,7 @@ class Engine(
         val starting = before == null || before.finished
         if (starting) {
             pace.clear()
+            slow.start()
             shownAt = 0
             tidy?.cancel()
             // In a pocket, one buzz at the end is enough.
@@ -1136,8 +1202,11 @@ class Engine(
         } else {
             _state.value.speed
         }
+        val via = _state.value.via
+        val why = if (via < 0) null else if (shownAt == now) slow.why(speed, now, home = via != PHONE) else _state.value.slow
         _state.update {
             it.copy(
+                slow = if (progress.finished) null else why,
                 progress = progress, speed = if (starting) 0 else speed, notice = null,
                 armed = it.armed && progress.sending && !progress.finished,
                 moved = if (starting) null else it.moved,
@@ -1171,6 +1240,7 @@ class Engine(
     companion object {
         /** The other phone, among the numbers that computers have. */
         const val PHONE = 0
+        private const val BOTH = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
         /** Well below the top edge of the other screen, which is out of sight on this one. */
         private const val FAR = 1000f

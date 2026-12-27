@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -44,6 +45,17 @@ fun <T> Pills(options: List<Pair<String, T>>, picked: T?, feel: Feel, wraps: Boo
     else Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         for ((name, it) in options) Pill(name, it == picked) { feel.press(); pick(it) }
     }
+}
+
+/** Something small that's on or off. */
+@Composable
+fun Tag(name: String, on: Boolean, set: (Boolean) -> Unit) {
+    val tone = LocalTone.current
+    val back by animateColorAsState(if (on) tone.ink else tone.back, label = "tag")
+    Text(
+        name, Modifier.clip(RoundedCornerShape(13.dp)).background(back).toggleable(on, role = Role.Checkbox, onValueChange = set).padding(horizontal = 13.dp, vertical = 8.dp),
+        color = if (on) tone.back else tone.soft, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+    )
 }
 
 @Composable

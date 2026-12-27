@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -19,10 +20,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import app.filex.core.Ask
 import app.filex.core.FOLDER
+import app.filex.core.Kept
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
+import app.filex.core.Recent
 import app.filex.core.Spot
 import app.filex.core.Stage
 import org.junit.Assert.assertEquals
@@ -95,6 +98,9 @@ val states = mapOf(
         people = family.map { if (it.peer == "mum") it.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)) else if (it.peer == "dad") it.copy(waiting = 2) else it },
     ),
     "29-places" to UiState(pcs = listOf(desks[0].copy(peer = "d")), hasPc = true, files = picked, armed = true, via = desks[0].id, spots = mapOf("d" to listOf(Spot("1", "Memories"), Spot("2", "Uni work"))), spot = "1"),
+    "30-recent" to UiState(link = ready, pcs = listOf(desks[0]), hasPc = true, recent = listOf(
+        Recent("Desktop", 1_000, listOf(Kept("content://a", "Filex-0.6.60.apk"))), Recent("Liv", 500, List(3) { Kept("content://$it", "$it.flac", "audio/flac", "Holocene", "Music/Filex") }),
+    )),
     "22-connecting-wifi" to UiState(link = LinkState.Ready("Galaxy S25 FE", fast = false, joining = true), files = picked, progress = running.copy(doneFiles = 0, doneBytes = 0)),
 )
 
@@ -222,6 +228,20 @@ class ScreenTest {
         state = state.copy(files = album, people = state.people.filter { it.peer != "dad" })
         rule.onNodeWithText("Mum").performClick()
         assertEquals(listOf("to -1", "to -2", "back -1", "to -1"), done)
+    }
+
+    @Test fun `what arrived lately can be opened, and found in its folder`() {
+        val done = ArrayList<String>()
+        rule.setContent { FilexScreen(states.getValue("30-recent"), Actions(openRecent = { done += "open ${it.name}"; GONE.takeIf { _ -> it.name == "1.flac" } }, showRecent = { done += "show ${it.name}"; null }, clearRecent = { done += "clear" })) }
+        rule.onNodeWithText("Recent").performClick()
+        rule.onNodeWithText("Install").performClick()
+        // The first one is for sending a folder, on the screen behind it.
+        rule.onAllNodesWithText("Folder")[2].performClick()
+        rule.onNodeWithText("Holocene, 3 files").performClick()
+        rule.onNodeWithText("1.flac").performClick()
+        rule.onNodeWithText(GONE).assertExists()
+        rule.onNodeWithText("Clear this list").performClick()
+        assertEquals(listOf("open Filex-0.6.60.apk", "show 0.flac", "open 1.flac", "clear"), done)
     }
 
     @Test fun `files for a computer can go to one of its places`() {

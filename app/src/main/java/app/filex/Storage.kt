@@ -58,11 +58,13 @@ class Storage(
     /** The same storage with a room of its own for arriving files, for a second connection. */
     fun inboxFor(name: String): Disk = object : Disk by this {
         override val inbox get() = File(context.cacheDir, "inbox-$name")
+        override fun save(file: File, meta: Msg.Meta) = save(file, meta, name)
     }
 
     /** For someone far away. What was cut short stays there, so it's not in the cache, which Android can empty. */
     fun inboxFrom(peer: String): Disk = object : Disk by this {
         override val inbox get() = File(context.filesDir, "far-$peer")
+        override fun save(file: File, meta: Msg.Meta) = save(file, meta, peer)
     }
 
     override fun open(ref: Any): InputStream? = when (ref) {
@@ -76,6 +78,17 @@ class Storage(
         // A part of a bigger file goes by the bigger one, and that's not what's asked for.
         val fd = (open as? FileInputStream)?.takeIf { it !is AssetFileDescriptor.AutoCloseInputStream }?.fd ?: return null
         Os.fstat(fd).takeIf { OsConstants.S_ISREG(it.st_mode) }?.let { Facts(it.st_size, it.st_mtime * 1000) }
+    }.getOrNull()
+
+    /** Whether a file that arrived earlier can still be read. */
+    fun has(uri: Uri) = runCatching { resolver.openFileDescriptor(uri, "r")!!.close() }.isSuccess
+
+    /** The folder that a file is in, for the app that shows folders. */
+    fun folderOf(uri: Uri): Uri? = runCatching {
+        val path = resolver.path(uri)?.let { File(it).parent } ?: return null
+        val home = Environment.getExternalStorageDirectory().path
+        val id = if (path == home || path.startsWith("$home/")) "primary:" + path.removePrefix(home).trim('/') else path.removePrefix("/storage/").let { it.substringBefore('/') + ":" + it.substringAfter('/', "") }
+        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id)
     }.getOrNull()
 
     fun describe(uri: Uri): OutFile? = runCatching {
@@ -154,10 +167,12 @@ class Storage(
     fun lookAgain() = known.clear()
 
     /** Moves an arrived file to the folder chosen for its kind, or else to the usual one. */
-    override fun save(file: File, meta: Msg.Meta): Boolean {
+    override fun save(file: File, meta: Msg.Meta) = save(file, meta, "")
+
+    private fun save(file: File, meta: Msg.Meta, over: String): Boolean {
         val kind = Kind.of(meta)
         val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, file::inputStream) } ?: usual(file, meta, kind)
-        result?.let(onReceived)
+        result?.let { onReceived(it.copy(over = over)) }
         return result != null
     }
 

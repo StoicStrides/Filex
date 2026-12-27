@@ -35,6 +35,8 @@ import app.filex.core.Outcome
 import app.filex.core.Progress
 import app.filex.core.Handshake
 import app.filex.core.Protocol
+import app.filex.core.Recent
+import app.filex.core.Recents
 import app.filex.core.Spot
 import app.filex.list
 import app.filex.core.Stage
@@ -87,6 +89,8 @@ data class DeskState(
     val peer: Stage? = null,
     val peerImages: Map<Int, ImageBitmap> = emptyMap(),
     val received: List<Arrival> = emptyList(),
+    /** What arrived lately, also after it has left the window. */
+    val recent: List<Recent> = emptyList(),
     /** Goes up to play the glow all the way around. */
     val flashes: Int = 0,
     val look: Look = Look(),
@@ -270,10 +274,13 @@ class Desk(
     private val node: Node? = null,
     hearPort: Int = callPort,
 ) {
+    private val work = Executors.newSingleThreadExecutor { Thread(it, "filex-pictures").apply { isDaemon = true } }
+    private val recents = Recents(File(home, "recent.json"), { work.execute(it) })
+
     var state by mutableStateOf(
         DeskState(
             look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips,
-            startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, sorts = store.sorts, places = store.places,
+            startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, sorts = store.sorts, places = store.places, recent = recents.all,
         ),
     )
         private set
@@ -287,18 +294,39 @@ class Desk(
     /** Says something by the clock, for when the window is closed. */
     var onTell: (title: String, text: String) -> Unit = { _, _ -> }
 
-    private fun disk(place: String) = FolderDisk(store, home, place) { f -> main { state = state.copy(received = state.received + f) } }
+    /** [from] is who sends what's saved with it. */
+    private fun disk(place: String, from: () -> String = { "" }) = FolderDisk(store, home, place) { f ->
+        main {
+            state = state.copy(received = state.received + f)
+            recents.add(place, from(), f.kept())
+        }
+    }
+
+    /** All of it has arrived, or whatever could. */
+    private fun keep(place: String) {
+        recents.end(place)
+        state = state.copy(recent = recents.all)
+    }
+
+    fun clearRecent() {
+        recents.clear()
+        state = state.copy(recent = emptyList())
+    }
+
+    private fun nameOf(id: Int) = (state.devices.firstOrNull { it.id == id }?.name ?: (state.link as? LinkState.Ready)?.name).orEmpty().ifEmpty { hub[id]?.peerId?.let(store::name) ?: "Someone" }
+
+    private fun inbox(id: Int) = "inbox${if (id == 1) "" else id}"
     private val now = { System.nanoTime() / 1_000_000 }
     private val caller: LanCaller = LanCaller(main, callPort, linkPort, taken = { hub.has(it) }, hearPort = hearPort, onLane = { id, s -> hub.lane(id, s) }) { s, first, computer -> hub.attach(s, first, computer) }
     private val hub: Hub = Hub(
-        store, caller, main, now, disk = { id -> disk("inbox${if (id == 1) "" else id}") },
+        store, caller, main, now, disk = { id -> disk(inbox(id)) { nameOf(id) } },
         // One thing at a time, or the window would have two stories to tell.
         free = { id -> far?.busy != true && hub.ready.none { it.id != id && it.link.busy } },
         events = { id -> Side(id) },
     )
     private val far: Far? = node?.let {
         Far(
-            store, it, main, now, disk = { peer -> disk("far/$peer") },
+            store, it, main, now, disk = { peer -> disk("far/$peer") { store.name(peer) ?: "Someone" } },
             free = { id -> !hub.busy && theFar().everyone.none { p -> p.id != id && p.link.busy } },
             events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) }, onProgress = { percent -> state = state.copy(tor = percent, trouble = it.trouble) },
             computer = true, remember = { peer, secret, computer ->
@@ -319,7 +347,6 @@ class Desk(
         onTell("Paired with $name", "You can send each other files now.")
     })
     private val busy get() = hub.busy || far?.busy == true
-    private val work = Executors.newSingleThreadExecutor { Thread(it, "filex-pictures").apply { isDaemon = true } }
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "filex-tidy").apply { isDaemon = true } }
     private val previews = HashMap<Any, ByteArray>()
     private var batch: List<OutFile> = emptyList()
@@ -567,23 +594,27 @@ class Desk(
 
     /** With null, that type goes with everything else again. */
     fun setFolderFor(sort: Sort, folder: File?) {
+        if (folder != null) addPlace(folder)
         store.setFolderFor(sort, folder)
         state = state.copy(sorts = store.sorts)
     }
 
     fun addPlace(folder: File) {
         if (store.places.size >= MOST_PLACES || store.places.any { it.folder == folder }) return
-        setPlaces(store.places + Place(Spot(Protocol.hex(Handshake.random(4)), placeName(folder.name.ifEmpty { "Drive ${folder.path.take(1)}" })), folder))
+        setPlaces(store.places + Place.of(folder))
     }
 
     fun renamePlace(id: String, name: String) {
-        val new = placeName(name)
+        val new = Place.name(name)
         if (new.isNotEmpty() && store.places.any { it.spot.id == id && it.spot.name != new }) setPlaces(store.places.map { if (it.spot.id == id) it.copy(spot = it.spot.copy(name = new)) else it })
     }
 
-    fun removePlace(id: String) = setPlaces(store.places.filter { it.spot.id != id })
-
-    private fun placeName(raw: String) = raw.filterNot(Char::isISOControl).trim().take(40)
+    /** What went there by itself goes with everything else again. */
+    fun removePlace(id: String) {
+        val folder = store.places.firstOrNull { it.spot.id == id }?.folder
+        setPlaces(store.places.filter { it.spot.id != id })
+        for ((sort, at) in store.sorts) if (at == folder) setFolderFor(sort, null)
+    }
 
     private fun setPlaces(places: List<Place>) {
         store.places = places
@@ -608,6 +639,8 @@ class Desk(
         state = state.copy(spot = id)
     }
 
+    fun cantOpen(name: String) = say("Windows can't open $name")
+
     /** Moves what has just arrived. */
     fun move(name: String, folder: File) {
         val all = state.received
@@ -616,7 +649,8 @@ class Desk(
         work.execute {
             val moved = disk("").move(all, folder)
             main {
-                state = state.copy(movingTo = null, received = if (state.received == all) moved else state.received)
+                recents.moved(all.zip(moved).associate { (from, to) -> from.file.path to to.kept() })
+                state = state.copy(movingTo = null, received = if (state.received == all) moved else state.received, recent = recents.all)
                 val left = moved.count { it in all && it.file.parentFile != folder && it.folder?.parentFile != folder }
                 if (left > 0) say("${files(left)} couldn't be moved")
             }
@@ -802,6 +836,7 @@ class Desk(
         }
 
         override fun onProgress(progress: Progress) {
+            if (progress.finished && !progress.sending) far?.get(id)?.peer?.let { keep("far/$it") }
             if (!mine) {
                 if (progress.finished) return ended(progress)
                 state = state.copy(via = id, peer = null, peerImages = emptyMap())
@@ -885,6 +920,7 @@ class Desk(
         override fun onUnsent(unsent: List<OutFile>) = this@Desk.onUnsent(unsent)
 
         override fun onProgress(progress: Progress) {
+            if (progress.finished && !progress.sending) keep(inbox(id))
             if (!mine) {
                 if (progress.finished) return ended(progress)
                 state = state.copy(via = id, peer = null, peerImages = emptyMap())

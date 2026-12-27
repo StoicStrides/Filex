@@ -9,12 +9,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import app.filex.Guest
 import app.filex.Person
@@ -43,9 +48,10 @@ class ClickTest {
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
-        showFolder = { done += "show" }, pickFolderFor = { done += "folder $it" }, resetFolderFor = { done += "reset $it" }, addPlace = { done += "add place" },
+        showFolder = { done += "show" }, sortInto = { sort, place -> done += "$sort into ${place?.spot?.name}" }, addPlace = { done += "add place" },
         renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" },
         pickSpot = { done += "spot $it" }, move = { done += "move ${it?.spot?.name}" },
+        openRecent = { done += "open ${it.name}"; app.filex.GONE.takeIf { _ -> it.name == "gone.pdf" } }, showRecent = { done += "show ${it.name}"; null }, clearRecent = { done += "clear recent" },
     )
 
     /** Moves the mouse to where [text] is on the screen and clicks whatever is there. */
@@ -107,12 +113,48 @@ class ClickTest {
         expect("address", "Phone not showing up?", "Connect")
     }
 
+    @Test fun `every file that arrived can be opened, however many there are`() {
+        var size by mutableStateOf(DpSize(480.dp, 760.dp))
+        rule.setContent { Box(Modifier.requiredSize(size)) { DeskScreen(state, act, version = "test") } }
+        for (s in listOf(DpSize(400.dp, 560.dp), DpSize(480.dp, 760.dp), DpSize(1000.dp, 700.dp))) for (n in listOf(1, 3, 8)) {
+            size = s
+            state = DeskState(link = ready, received = List(n) { Arrival(File("$it.msi")) }, progress = Progress(false, n, 4_000, n, outcome = Outcome.DONE))
+            for (i in 0 until minOf(n, 3)) expect("open $i.msi", "$i.msi")
+        }
+    }
+
+    @Test fun `what arrived lately is one click away, and out of the way`() {
+        val now = System.currentTimeMillis()
+        val album = List(3) { app.filex.core.Kept("/$it", "$it.flac", dir = "Holocene") }
+        val recent = listOf(
+            app.filex.core.Recent("Oppo", now, listOf(app.filex.core.Kept("/s", "Setup.msi"))), app.filex.core.Recent("Liv", now - 1, album),
+            app.filex.core.Recent("Nick", now - 2, listOf(app.filex.core.Kept("/g", "gone.pdf"))),
+        )
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        state = DeskState(link = ready)
+        rule.onNodeWithText("Recent").assertDoesNotExist()
+        state = DeskState(link = ready, recent = recent)
+        click("Recent")
+        expect("open Setup.msi", "Setup.msi")
+        done.clear()
+        rule.onAllNodesWithText("Folder")[1].performClick()
+        assertEquals(listOf("show 0.flac"), done)
+        rule.onNodeWithText("1.flac").assertDoesNotExist()
+        expect("open 1.flac", "Holocene, 3 files", "1.flac")
+        rule.onNodeWithText("It isn't there any more").assertDoesNotExist()
+        expect("open gone.pdf", "gone.pdf")
+        rule.onNodeWithText("It isn't there any more").assertExists()
+        expect("clear recent", "Clear this list")
+        state = DeskState(link = ready, recent = recent, files = listOf(file))
+        rule.onNodeWithText("Recent").assertDoesNotExist()
+    }
+
     @Test fun `every setting can be changed`() {
         state = DeskState(link = ready, startsWithWindows = false)
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
         click("Settings")
         for ((text, what) in listOf(
-            "Ocean" to "Ocean", "Photos" to "folder PHOTOS", "Music" to "folder MUSIC", "Everything else" to "folder", "Add a place" to "add place", "Send it to my devices" to "clips true", "Start Filex" to "starts true",
+            "Ocean" to "Ocean", "Everything" to "folder", "Add a folder" to "add place", "Send it to my devices" to "clips true", "Start Filex" to "starts true",
             "Quit" to "stays false",
         )) {
             rule.onNodeWithText(text).performScrollTo()
@@ -140,11 +182,17 @@ class ClickTest {
 
     @Test fun `places are added, named, picked and used`() {
         val places = listOf(Place(app.filex.core.Spot("1", "Memories"), File("m")), Place(app.filex.core.Spot("2", "Uni"), File("u")))
-        state = DeskState(link = ready, places = places, sorts = mapOf(Sort.VIDEOS to File("v")), people = listOf(Person("liv", "Liv")))
+        state = DeskState(link = ready, places = places, sorts = mapOf(Sort.VIDEOS to File("m")), people = listOf(Person("liv", "Liv")))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
         click("Settings")
-        rule.onNodeWithText("Reset").performScrollTo()
-        expect("reset VIDEOS", "Reset")
+        rule.onNodeWithText("Everything else").performScrollTo()
+        // Each folder says what goes there by itself. The first one is Memories, and the second one Uni.
+        rule.onAllNodesWithText("Videos")[0].assertIsOn()
+        rule.onAllNodesWithText("Videos")[1].assertIsOff()
+        done.clear()
+        rule.onAllNodesWithText("Videos")[0].performClick()
+        rule.onAllNodesWithText("Videos")[1].performClick()
+        assertEquals(listOf("VIDEOS into null", "VIDEOS into Uni"), done)
         rule.onNodeWithText("Liv").performScrollTo()
         expect("picks liv true", "Liv")
         done.clear()

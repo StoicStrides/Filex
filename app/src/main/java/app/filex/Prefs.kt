@@ -112,6 +112,11 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     /** The folder that was picked for saving something in, or null for the usual one. */
     fun place(kind: Kind): Uri? = p.getString("place:$kind", null)?.let(Uri::parse)
 
+    /** Folders that something was moved to, which Android lets Filex read for the list of recent files. */
+    var movedTo: Set<Uri>
+        get() = p.getStringSet("movedTo", emptySet())!!.mapTo(HashSet(), Uri::parse)
+        set(v) = p.edit { putStringSet("movedTo", v.mapTo(HashSet(), Uri::toString)) }
+
     fun setPlace(kind: Kind, folder: Uri?) = p.edit { putString("place:$kind", folder?.toString()) }
 
     private val peer get() = if (computers) "computer:" else "peer:"

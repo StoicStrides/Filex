@@ -126,4 +126,29 @@ class WindowsTest {
         }
         at.deleteRecursively()
     }
+
+    /** Java's own way of opening files refuses these. */
+    @Test fun `programs and installers open`() {
+        assumeTrue(onWindows)
+        val dir = java.nio.file.Files.createTempDirectory("some folder, ü").toFile()
+        fun installers() = ProcessHandle.allProcesses().filter { it.info().command().orElse("").endsWith("\\msiexec.exe", true) }.toList()
+        val before = installers().map { it.pid() }
+        // A small program that leaves a file behind in the folder where it was started.
+        val tool = java.io.File(dir, "Set up.exe")
+        val ran = java.io.File(dir, "ran.txt")
+        val source = java.io.File(dir, "p.cs").apply { writeText("class P { static void Main() { System.IO.File.WriteAllText(\"ran.txt\", \"yes\"); } }") }
+        powershell("Add-Type -OutputType ConsoleApplication -OutputAssembly '${tool.path}' -Path '${source.path}'")
+        val setup = java.io.File(dir, "Set up.msi").apply { writeText("not a real one, so Windows only says that") }
+        var failed = 0
+        openLike(tool) { failed++ }
+        openLike(setup) { failed++ }
+        val end = System.nanoTime() + 20_000_000_000
+        while (System.nanoTime() < end && (!ran.exists() || installers().all { it.pid() in before })) Thread.sleep(100)
+        val new = installers().filter { it.pid() !in before }
+        new.forEach { it.destroyForcibly() }
+        assertEquals("the program ran, the installer opened, and neither failed", listOf(true, true, 0), listOf(ran.exists(), new.isNotEmpty(), failed))
+        openLike(java.io.File(dir, "gone.exe")) { failed++ }
+        while (System.nanoTime() < end + 10_000_000_000 && failed == 0) Thread.sleep(50)
+        assertEquals("says so when it can't", 1, failed)
+    }
 }

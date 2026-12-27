@@ -49,6 +49,13 @@ class WindowPictures {
     private val nick = Person("n", "Nick's S23 Ultra", -1, LinkState.Ready("Nick's S23 Ultra", true))
     private val mum = Person("m", "Mum", -2)
 
+    private val recent = System.currentTimeMillis().let { now ->
+        fun f(name: String, dir: String = "") = app.filex.core.Kept("/$name", name, dir = dir)
+        listOf(
+            app.filex.core.Recent("Find X9 Ultra", now, listOf(f("Filex-Setup-ARM.msi"))), app.filex.core.Recent("Find X9 Ultra", now - 3_600_000, listOf(f("IMG_1.jpg")), 54),
+            app.filex.core.Recent("Liv", now - 90_000_000, List(12) { f("$it.flac", "Holocene") }), app.filex.core.Recent("Laptop", now - 900_000_000, listOf(f("A very long name for an essay about something, final version 3.docx"))),
+        )
+    }
     private val places = listOf("Memories" to "D:\\Photos\\Memories", "Uni work" to "C:\\Users\\me\\Documents\\Uni", "Films" to "E:\\Films").mapIndexed { i, (n, f) -> Place(app.filex.core.Spot("$i", n), File(f)) }
 
     /** Letters, because more than nine. */
@@ -67,6 +74,7 @@ class WindowPictures {
         "m-quitting" to DeskState(link = ready, files = picked, progress = running, speed = 48_000_000, quitting = true),
         "n-places" to DeskState(link = ready, people = listOf(nick.copy(name = "Desktop", computer = true)), files = picked, to = -1, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100, spots = mapOf(nick.peer to places.map { it.spot }), spot = "1"),
         "o-arrived" to DeskState(link = ready, devices = listOf(phone), via = 1, progress = Progress(false, 2, 9_000_000, 2, 0, 9_000_000, Outcome.DONE), received = listOf(Arrival(File("/home/me/Memories/beach.jpg")), Arrival(File("/home/me/Downloads/Filex/notes.pdf"))), places = places),
+        "p-idle" to DeskState(link = ready, devices = listOf(phone, laptop), hasPc = true, recent = recent),
         "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
     )
 
@@ -88,9 +96,16 @@ class WindowPictures {
             File(out, "$name-${mode.name.lowercase()}.png").writeBytes(scene.render(2_400_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
             scene.close()
         }
+        if ('p' in which) {
+            val scene = ImageComposeScene(480, 520, Density(1f)) {
+                androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskRecent(DeskState(recent = recent), DeskActions()) {} }
+            }
+            File(out, "p-recent.png").writeBytes(scene.render(100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+            scene.close()
+        }
         if ('9' !in which) return
         val scene = ImageComposeScene(480, 2350, Density(1f)) {
-            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, sorts = mapOf(Sort.PHOTOS to File("D:\\Photos")), places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
+            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, sorts = mapOf(Sort.PHOTOS to places[0].folder, Sort.VIDEOS to places[2].folder), places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
         }
         for (t in 0..20) scene.render(t * 100_000_000L).close()
         File(out, "9-settings.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)

@@ -66,6 +66,22 @@ fun Settings(s: UiState, act: Actions, close: () -> Unit) {
     }
 }
 
+/** What arrived lately. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Recents(s: UiState, act: Actions, close: () -> Unit) {
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = LocalTone.current.back) { RecentsContent(s, act, close) }
+}
+
+@Composable
+fun RecentsContent(s: UiState, act: Actions, close: () -> Unit = {}) = Column(
+    Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding(), Arrangement.spacedBy(12.dp),
+) {
+    Heading("Recent")
+    RecentList(s.recent, act.feel, act.openRecent, act.showRecent)
+    Box(Modifier.fillMaxWidth().padding(bottom = 18.dp), Alignment.Center) { Quiet("Clear this list", act.feel) { act.clearRecent(); close() } }
+}
+
 @Composable
 fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
     val tone = LocalTone.current

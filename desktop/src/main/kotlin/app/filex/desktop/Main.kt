@@ -31,6 +31,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import app.filex.GONE
 import app.filex.Onion
 import app.filex.core.Handshake
 import app.filex.core.LinkState
@@ -216,6 +217,7 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
             }
         }
         val act = remember {
+            fun openFile(f: File) = openLike(f) { SwingUtilities.invokeLater { desk.cantOpen(f.name) } }
             DeskActions(
                 choose = {
                     val pick = FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
@@ -229,12 +231,14 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
-                pickFolderFor = { sort -> pickFolder(window, desk.state.sorts[sort] ?: desk.state.folder, "Save ${sort.title.lowercase()} in", "Use this folder")?.let { desk.setFolderFor(sort, it) } },
-                resetFolderFor = { desk.setFolderFor(it, null) },
-                addPlace = { pickFolder(window, desk.state.folder, "Add a place", "Use this folder")?.let(desk::addPlace) },
+                sortInto = { sort, place -> desk.setFolderFor(sort, place?.folder) },
+                addPlace = { pickFolder(window, desk.state.folder, "Add a folder", "Use this folder")?.let(desk::addPlace) },
                 renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, pickSpot = desk::pickSpot,
                 move = { to -> (to?.let { it.spot.name to it.folder } ?: pickFolder(window, desk.state.folder, "Move to", "Move here")?.let { it.name to it })?.let { (name, folder) -> desk.move(name, folder) } },
-                open = { f -> runCatching { Desktop.getDesktop().open(f) } },
+                open = ::openFile,
+                openRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { openFile(File(k.ref)) } },
+                showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showInFolder(File(k.ref)) } },
+                clearRecent = desk::clearRecent,
                 showFolder = { showInFolder(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }

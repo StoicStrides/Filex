@@ -5,6 +5,7 @@ import app.filex.Mode
 import app.filex.core.Disk
 import app.filex.core.Facts
 import app.filex.core.Handshake
+import app.filex.core.Kept
 import app.filex.core.Msg
 import app.filex.core.Peers
 import app.filex.core.Protocol
@@ -19,6 +20,9 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.Properties
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** This computer's identity, paired phones and settings, in one small file in the person's own profile. */
@@ -138,7 +142,7 @@ class Store(private val home: File) : Peers {
         get() = text("saidItStays") == "true"
         set(v) = save { setProperty("saidItStays", v.toString()) }
 
-    /** Where a type of file goes, if not with everything else. */
+    /** Which of the places a type of file goes to by itself, if not with everything else. */
     fun folderFor(sort: Sort) = text("folder.$sort")?.let(::File)
     val sorts get() = Sort.entries.mapNotNull { s -> folderFor(s)?.let { s to it } }.toMap()
     fun setFolderFor(sort: Sort, folder: File?) = save { if (folder == null) remove("folder.$sort") else setProperty("folder.$sort", folder.path) }
@@ -157,6 +161,12 @@ class Store(private val home: File) : Peers {
                 setProperty("place:${it.spot.id}", it.folder.path)
             }
         }
+
+    init {
+        // The folder for a type didn't use to be one of the places.
+        val left = sorts.values.distinct().filter { f -> places.none { it.folder == f } }
+        if (left.isNotEmpty()) places = places + left.map(Place::of)
+    }
 
     /** Whether someone may pick one of the places here for what they send. A device of the person's own may, unless they say no. */
     fun mayPick(id: String) = text("picks:$id")?.toBoolean() ?: isNoAsk(id)
@@ -198,10 +208,17 @@ enum class Sort(val title: String) {
 }
 
 /** A folder on this computer with a name, for the person's other devices to pick. */
-data class Place(val spot: Spot, val folder: File)
+data class Place(val spot: Spot, val folder: File) {
+    companion object {
+        fun of(folder: File) = Place(Spot(Protocol.hex(Handshake.random(4)), name(folder.name.ifEmpty { "Drive ${folder.path.take(1)}" })), folder)
+        fun name(raw: String) = raw.filterNot(Char::isISOControl).trim().take(40)
+    }
+}
 
 /** A file that arrived, and the folder that it came in, if any. */
-data class Arrival(val file: File, val folder: File? = null)
+data class Arrival(val file: File, val folder: File? = null) {
+    fun kept() = Kept(file.path, file.name, dir = folder?.name.orEmpty(), where = (folder ?: file).parentFile?.name.orEmpty())
+}
 
 /** Opens the files being sent and keeps the ones that arrive. */
 class FolderDisk(private val store: Store, home: File, place: String = "inbox", private val onReceived: (Arrival) -> Unit) : Disk {
@@ -243,16 +260,28 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         try {
             Files.move(file.toPath(), half.toPath())
             if (meta.size >= 0 && half.length() != meta.size) throw IOException("cut short")
-            // A big one might otherwise still be on its way to the drive when the power goes.
-            if (half.length() > BIG) FileChannel.open(half.toPath(), StandardOpenOption.WRITE).use { it.force(true) }
             if (meta.time in 1..System.currentTimeMillis() + DAY) half.setLastModified(meta.time)
         } catch (_: IOException) {
             half.delete()
             return false
         }
         val named = name(half, folder, windowsName(meta.name)) ?: return false.also { half.delete() }
+        settle(named)
         onReceived(Arrival(named, top))
         return true
+    }
+
+    /**
+     * A big one might still be on its way to the drive when the power goes. Waiting for the drive after each file would
+     * hold up all the others, down to a few MB/s on a slow one, so that happens once nothing more is coming.
+     */
+    private fun settle(file: File) {
+        if (file.length() < BIG) return
+        loose += file
+        val mine = round.incrementAndGet()
+        settler.schedule({
+            while (mine == round.get()) (loose.poll() ?: break).let { f -> runCatching { FileChannel.open(f.toPath(), StandardOpenOption.WRITE).use { it.force(true) } } }
+        }, 10, TimeUnit.SECONDS)
     }
 
     /** Moves what has arrived to another folder. What can't be moved stays where it is. */
@@ -313,6 +342,9 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         private const val PART = ".part"
         private val RUN = Protocol.hex(Handshake.random(4))
         private val count = AtomicInteger()
+        private val loose = ConcurrentLinkedQueue<File>()
+        private val round = AtomicInteger()
+        private val settler = Executors.newSingleThreadScheduledExecutor { Thread(it, "filex-settle").apply { isDaemon = true } }
         private const val BIG = 1_000_000L
         private const val DAY = 86_400_000L
         private val DEVICES = Regex("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?")
