@@ -368,14 +368,27 @@ class PhoneAndPcTest {
         System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.let { n -> for (pc in listOf(true, false)) assertTrue(News.read(Desk::class.java.getResource("/news.txt")!!.readText().lineSequence(), pc).all { it.build <= n }) }
     }
 
+    private companion object {
+        fun png(image: java.awt.image.BufferedImage) = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+    }
+
     private class FakeClips : Clips {
         @Volatile var put: String? = null
         @Volatile private var now: String? = null
         private var count = 0
-        @Synchronized fun copy(text: String, private: Boolean = false) { count++; now = if (private) null else text }
+        @Synchronized fun copy(text: String, private: Boolean = false) { count++; now = if (private) null else text; files = emptyList(); picture = null }
         @Synchronized override fun number() = count
         override fun read() = now
         @Synchronized override fun put(text: String) { put = text; copy(text) }
+        @Volatile private var files = emptyList<File>()
+        @Volatile private var picture: ByteArray? = null
+        @Volatile var gotFiles: List<File>? = null
+        @Volatile var gotPicture: java.awt.image.BufferedImage? = null
+        @Synchronized fun copy(files: List<File> = emptyList(), picture: ByteArray? = null) { count++; now = null; this.files = files; this.picture = picture }
+        override fun files() = files
+        override fun picture() = picture
+        @Synchronized override fun put(files: List<File>) { gotFiles = files; copy(files) }
+        @Synchronized override fun put(picture: java.awt.image.BufferedImage) { gotPicture = picture; copy(picture = png(picture)) }
     }
 
     private fun until(what: String, seconds: Int = 15, f: () -> Boolean) {
@@ -755,7 +768,8 @@ class PhoneAndPcTest {
         until("the last one", 40) { laptop.got("fine.jpg")?.size == 300_000 }
         assertArrayEquals(fine, laptop.got("fine.jpg"))
         Thread.sleep(500)
-        assertEquals("what's wrong: ${desktop.state.run { "$queue $files $progress" }}", "Couldn't be read", desktop.state.queue.firstOrNull { it.files[0].name == "gone.jpg" }?.why)
+        // Which of the two depends on who notices first.
+        assertTrue("${desktop.state.queue}", desktop.state.queue.firstOrNull { it.files[0].name == "gone.jpg" }?.why in listOf("Couldn't be read", "Didn't get there"))
         assertTrue("the busy one just waits: ${desktop.state.queue}", desktop.state.queue.any { it.files[0].name == "busy.jpg" && it.why == null } || desktop.state.files.isNotEmpty())
         phone.free = true
         until("not busy any more", 30) { phone.saved.containsKey("busy.jpg") }
@@ -927,14 +941,99 @@ class PhoneAndPcTest {
         assertTrue("and doesn't come back", runCatching { tor.host(ByteArray(32) { 7 }) {} }.isFailure)
     }
 
+    private fun File.contents() = walkTopDown().filter { it.isFile }.associate { it.relativeTo(this).invariantSeparatorsPath to it.readBytes().toList() }
+
+    @Test fun `files and folders that are copied can be pasted on the other computer`() {
+        val (a, b) = twoPcs().pair()
+        val folder = File(tmp.newFolder(), "Holiday 🏖").apply { File(this, "Day 1/empty").mkdirs() }
+        File(folder, "Day 1/a.jpg").writeBytes(Random.nextBytes(3_000_000))
+        File(folder, "nothing.txt").writeText("")
+        val one = File(tmp.newFolder(), "one.pdf").apply { writeBytes(Random.nextBytes(700_001)) }
+        // Not unless both want everything.
+        a.on { setSharesClips(true, true) }
+        b.on { setSharesClips(true, false) }
+        a.clips.copy(listOf(folder, one))
+        Thread.sleep(1_500)
+        assertNull(b.clips.gotFiles)
+        b.on { setSharesClips(true, true) }
+        a.clips.copy(listOf(folder, one))
+        until("copied") { b.clips.gotFiles != null }
+        val got = b.clips.gotFiles!!
+        assertEquals(setOf(folder.name, "one.pdf"), got.map { it.name }.toSet())
+        assertEquals(folder.contents(), got.first { it.name == folder.name }.contents())
+        assertArrayEquals(one.readBytes(), got.first { it.name == "one.pdf" }.readBytes())
+        // It doesn't come back, and nothing lands in the folder where files are saved.
+        Thread.sleep(1_500)
+        assertNull(a.clips.gotFiles)
+        assertFalse(b.store.folder.exists())
+        assertTrue(b.state.recent.isEmpty() && b.state.received.isEmpty())
+        // The last thing that was copied is what counts, and what was there before goes away.
+        val many = List(12) { n -> File(tmp.newFolder(), "$n.bin").apply { writeBytes(Random.nextBytes(8_000_000)) } }
+        a.clips.copy(many)
+        Thread.sleep(450)
+        a.clips.copy(listOf(one))
+        until("the last one") { b.clips.gotFiles!!.singleOrNull()?.name == "one.pdf" }
+        Thread.sleep(1_500)
+        assertEquals("one.pdf", b.clips.gotFiles!!.single().name)
+        assertTrue(File(b.home, "clipboard").list()!!.size <= 3)
+        // Too much is left alone.
+        val big = File(tmp.newFolder(), "big.bin").apply { java.io.RandomAccessFile(this, "rw").use { it.setLength(100_000_001) } }
+        a.clips.copy(listOf(big))
+        until("it says so") { a.state.notice?.contains("too much") == true }
+        assertEquals("one.pdf", b.clips.gotFiles!!.single().name)
+        // Text still goes the way it did.
+        a.clips.copy("words")
+        until("text") { b.clips.put == "words" }
+    }
+
+    @Test fun `a picture that's copied is the same picture on the other computer`() {
+        val (a, b) = twoPcs().pair()
+        for (p in listOf(a, b)) p.on { setSharesClips(true, true) }
+        val image = java.awt.image.BufferedImage(640, 400, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for (x in 0 until 640) for (y in 0 until 400) image.setRGB(x, y, Random.nextInt() and 0xFFFFFF)
+        a.clips.copy(picture = png(image))
+        until("copied") { b.clips.gotPicture != null }
+        val got = b.clips.gotPicture!!
+        for (x in 0 until 640) for (y in 0 until 400) assertEquals(image.getRGB(x, y), got.getRGB(x, y))
+        Thread.sleep(1_500)
+        assertNull("it doesn't come back", a.clips.gotPicture)
+    }
+
+    @Test fun `a clipboard can't put anything outside its folder, or more than it said`() {
+        val (phone, pc) = paired()
+        fun head(kind: Int, id: Int) = java.nio.ByteBuffer.allocate(5).put(kind.toByte()).putInt(id).array()
+        fun about(id: Int, vararg files: Triple<String, String, Long>) =
+            head(1, id) + org.json.JSONObject().put("p", false).put("f", org.json.JSONArray(files.map { (d, n, s) -> org.json.JSONObject().put("d", d).put("n", n).put("s", s) })).toString().toByteArray()
+        val at = File(pc.home, "clipboard")
+        fun nothing(what: String) { Thread.sleep(300); assertNull(what, pc.clips.gotFiles); assertTrue(what, at.listFiles().orEmpty().isEmpty()) }
+        // More than it said, too many, too big, the same name twice, and pieces of something else.
+        phone.on { link.passGoods(about(1, Triple("", "a.txt", 5))); link.passGoods(head(2, 1) + ByteArray(9)) }
+        nothing("more than it said")
+        phone.on { link.passGoods(about(2, Triple("", "a.txt", 200_000_000))); link.passGoods(head(2, 2) + ByteArray(9)) }
+        nothing("too big")
+        phone.on { link.passGoods(about(3, Triple("", "a.txt", 2), Triple("", "A.txt", 2))); link.passGoods(head(2, 3) + ByteArray(4)) }
+        nothing("twice")
+        phone.on { link.passGoods(about(4, Triple("", "a.txt", 5))); link.passGoods(head(2, 5) + ByteArray(5)); link.passGoods(head(3, 4)) }
+        nothing("stopped")
+        phone.on { link.passGoods(byteArrayOf(1)); link.passGoods(head(1, 6) + "{".toByteArray()); link.passGoods(head(9, 6)) }
+        nothing("nonsense")
+        phone.on { link.passGoods(about(7, Triple("../../..", "../evil.txt", 2), Triple("C:/Windows", "con", 0))); link.passGoods(head(2, 7) + "hi".toByteArray()) }
+        until("something harmless") { pc.clips.gotFiles != null }
+        val inside = at.walkTopDown().filter { it.isFile }.toList()
+        assertEquals(inside.toString(), 2, inside.size)
+        assertTrue(inside.all { it.canonicalPath.startsWith(at.canonicalPath + File.separator) })
+        assertEquals("hi", inside.first { "evil" in it.name }.readText())
+        assertTrue(inside.none { it.name == "con" })
+    }
+
     @Test fun `copied text goes to another computer only if both want that`() {
         val (a, b) = twoPcs().pair()
-        a.on { setSharesClips(true) }
+        a.on { setSharesClips(true, false) }
         Thread.sleep(600)
         a.clips.copy("not yet")
         Thread.sleep(1_500)
         assertNull(b.clips.put)
-        b.on { setSharesClips(true) }
+        b.on { setSharesClips(true, false) }
         a.clips.copy("now")
         until("copied") { b.clips.put == "now" }
         Thread.sleep(1_500)
@@ -953,7 +1052,7 @@ class PhoneAndPcTest {
         desktop.clips.copy("off by default")
         Thread.sleep(1_500)
         assertTrue(phone.clips.isEmpty())
-        desktop.on { setSharesClips(true) }
+        desktop.on { setSharesClips(true, false) }
         Thread.sleep(800)
         assertTrue("only what's copied from now on", phone.clips.isEmpty())
         desktop.clips.copy("line one\r\nline two")
@@ -1173,7 +1272,7 @@ class PhoneAndPcTest {
 
     @Test fun `copied text only goes where it should, and says when it's too much`() {
         val (phone, pc) = paired()
-        pc.on { setSharesClips(true) }
+        pc.on { setSharesClips(true, false) }
         Thread.sleep(900)
         pc.clips.copy("one")
         until("copied") { "one" in phone.clipped }

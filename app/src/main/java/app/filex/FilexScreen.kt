@@ -127,6 +127,7 @@ class Actions(
     val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
     val setStraight: (String, Boolean) -> Unit = { _, _ -> },
     val setTakesClips: (Boolean) -> Unit = {},
+    val setSendsClips: (Boolean) -> Unit = {},
     val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},
     val stopPairingPc: () -> Unit = {},

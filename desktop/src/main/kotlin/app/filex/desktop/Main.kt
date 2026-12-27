@@ -73,6 +73,7 @@ fun main(args: Array<String>) {
     val home = File(System.getenv("LOCALAPPDATA") ?: "${System.getProperty("user.home")}/.local/share", "Filex Data").apply { mkdirs() }
     val show = File(home, "show")
     val quit = File(home, "quit")
+    val update = File(home, "update")
     // The installer does this, because Windows can't replace a program that's running.
     if ("--quit" in args) exitProcess(askToQuit(home, quit))
     // Opening Filex again brings the running one to the front. The lock goes when the program does.
@@ -83,6 +84,7 @@ fun main(args: Array<String>) {
     }
     show.delete()
     quit.delete()
+    update.delete()
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
     val clips = if (onWindows) runCatching { WindowsClips() }.getOrNull() else null
     val store = try {
@@ -97,7 +99,7 @@ fun main(args: Array<String>) {
     )
     SwingUtilities.invokeLater(desk::start)
     // Started along with Windows, it waits by the clock instead of opening a window.
-    run(desk, show, quit, quiet = "--quiet" in args)
+    run(desk, show, quit, update, quiet = "--quiet" in args)
     // Keeps hold of the lock for as long as the window lives.
     lock.release()
     exitProcess(0)
@@ -122,7 +124,7 @@ private fun askToQuit(home: File, quit: File): Int {
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
-private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = application {
+private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean) = application {
     val icon = remember { BitmapPainter(picture("filex.png").toComposeImageBitmap()) }
     val tray = rememberTrayState()
     var visible by remember { mutableStateOf(!quiet) }
@@ -163,6 +165,8 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
+            // The same as a click on the button, for the build to try it out.
+            if (update.delete()) desk.update()
             if (quit.delete() && desk.mayQuit()) quit()
             if (leaving && !desk.waits && !desk.moving) {
                 delay(5_000)
@@ -312,6 +316,8 @@ fun check(): Int = runCatching {
     check(mine == code && mine.length == 6)
     check(picture("filex.png").width == 256)
     if (onWindows) check(WindowsClips().number() >= 0)
+    // Once it's installed, this version can be passed on. Builds without the key can't be.
+    if (System.getenv("FILEX_SEALED") == "yes") check(itself(build!!, File(".")).own() != null) { "Can't pass this version on: ${installer()}" }
     // On the same thread as in real life: drawing from another one can lock up.
     SwingUtilities.invokeAndWait(::checkDrawing)
     0

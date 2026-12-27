@@ -98,6 +98,8 @@ data class UiState(
     val background: Boolean = false,
     /** Whether what's copied on a computer ends up on this phone's clipboard. */
     val takesClips: Boolean = true,
+    /** Whether what's copied here goes to computers when Filex opens. */
+    val sendsClips: Boolean = false,
     /** Where this phone is on the home network, for typing in on a computer that can't find it. */
     val address: String? = null,
     val pairing: Boolean = false,

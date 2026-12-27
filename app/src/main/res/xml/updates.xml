@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The only thing that Android's installer may read from here is a new version of Filex. -->
-<paths>
-    <files-path name="updates" path="updates/" />
-</paths>

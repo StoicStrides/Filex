@@ -92,6 +92,11 @@ class Store(private val home: File) : Peers {
     fun setName(id: String, name: String) = save { Place.name(name).let { if (it.isEmpty()) remove("nick:$id") else setProperty("nick:$id", it) } }
     override fun remember(id: String, secret: ByteArray) = save { setProperty("peer:$id", Protocol.hex(secret)) }
     override fun rename(id: String, name: String) = save { setProperty("name:$id", name) }
+    /** Whether pictures and files go across as well, and not only text. */
+    var sharesAll: Boolean
+        get() = text("sharesAll") == "true"
+        set(v) = save { setProperty("sharesAll", v.toString()) }
+
     /** The latest version that the person has seen the changes of. Null when nothing was here before this one. */
     var newsRead: Int?
         get() = text("newsRead")?.toIntOrNull() ?: 55.takeIf { before }

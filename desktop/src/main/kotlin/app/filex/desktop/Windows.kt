@@ -21,6 +21,12 @@ interface Clips {
     /** The text that was copied, or null when it isn't text, or whoever copied it marked it as private. */
     fun read(): String?
     fun put(text: String)
+
+    /** Files that were copied, and a picture, as a PNG. Nothing for what's private. */
+    fun files(): List<File> = emptyList()
+    fun picture(): ByteArray? = null
+    fun put(files: List<File>) = Unit
+    fun put(picture: java.awt.image.BufferedImage) = Unit
 }
 
 /**
@@ -119,6 +125,35 @@ class WindowsClips : Clips {
 
     override fun put(text: String) {
         patiently { clipboard.setContents(StringSelection(text), null) }
+    }
+
+    private fun <T> get(flavor: DataFlavor): T? = patiently {
+        if (private.any { available.invokeWithArguments(it) as Int != 0 } || !clipboard.isDataFlavorAvailable(flavor)) null
+        else @Suppress("UNCHECKED_CAST") (clipboard.getData(flavor) as? T)
+    }
+
+    override fun files() = get<List<*>>(DataFlavor.javaFileListFlavor).orEmpty().filterIsInstance<File>()
+
+    override fun picture(): ByteArray? {
+        val image = get<java.awt.Image>(DataFlavor.imageFlavor) ?: return null
+        return runCatching {
+            val drawn = image as? java.awt.image.BufferedImage ?: java.awt.image.BufferedImage(image.getWidth(null), image.getHeight(null), java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                .also { b -> b.createGraphics().run { drawImage(image, 0, 0, null); dispose() } }
+            java.io.ByteArrayOutputStream().also { check(javax.imageio.ImageIO.write(drawn, "png", it)) }.toByteArray()
+        }.getOrNull()
+    }
+
+    override fun put(files: List<File>) = hold(DataFlavor.javaFileListFlavor, files)
+    override fun put(picture: java.awt.image.BufferedImage) = hold(DataFlavor.imageFlavor, picture)
+
+    private fun hold(flavor: DataFlavor, what: Any) {
+        patiently {
+            clipboard.setContents(object : java.awt.datatransfer.Transferable {
+                override fun getTransferDataFlavors() = arrayOf(flavor)
+                override fun isDataFlavorSupported(f: DataFlavor) = f == flavor
+                override fun getTransferData(f: DataFlavor) = if (f == flavor) what else throw java.awt.datatransfer.UnsupportedFlavorException(f)
+            }, null)
+        }
     }
 
     /** Only one program can have the clipboard open, so another one may be in the way for a moment. */

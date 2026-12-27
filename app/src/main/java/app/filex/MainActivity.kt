@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
                     setStraight = vm::setStraight,
                     setFarAlways = { on -> vm.setFarAlways(on); if (on) stayAwake() },
                     setTakesClips = vm::setTakesClips,
+                    setSendsClips = vm::setSendsClips,
                     addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },
                     addClipTile = { addTile(ClipTile::class.java, "Send clipboard", R.drawable.ic_clip) },
                     open = ::open,
@@ -173,6 +174,11 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         takeShared(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) vm.onFocus()
     }
 
     override fun onStart() {

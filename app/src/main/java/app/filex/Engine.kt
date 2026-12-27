@@ -2,6 +2,7 @@ package app.filex
 
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -30,7 +31,9 @@ import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
+import app.filex.core.Carrier
 import app.filex.core.Itself
+import app.filex.core.Msg
 import app.filex.core.LinkState
 import app.filex.core.Straight
 import app.filex.core.Update
@@ -47,6 +50,8 @@ import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Wifi
 import app.filex.core.asFolder
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import java.net.Inet4Address
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
@@ -81,7 +86,7 @@ class Engine(
     private val handler = Handler(Looper.getMainLooper())
     private val recents = Recents(File(app.filesDir, "recent.json"), Dispatchers.IO.limitedParallelism(1).let { one -> { scope.launch(one) { it() } } })
     private val storage = Storage(app, { prefs.place(it) }) { file ->
-        _state.update { it.copy(received = it.received + file) }
+        if (!file.over.startsWith(CLIP)) _state.update { it.copy(received = it.received + file) }
         handler.post { recents.add(file.over, nameOf(file.over), file.kept()) }
     }
     private val radio = nearby(
@@ -182,7 +187,7 @@ class Engine(
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips, places = places(),
+            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, places = places(),
             news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
@@ -211,7 +216,7 @@ class Engine(
     private var draggedAt = 0L
 
     /** Something copied while no computer was connected, kept for a moment in case one turns up. */
-    private var clipWaiting: String? = null
+    private var clipWaiting: (() -> List<String>)? = null
 
     init {
         LinkService.onCancel = ::cancel
@@ -534,7 +539,7 @@ class Engine(
         }
     }
 
-    private fun nameOf(over: String) = (if (over.isEmpty()) _state.value.phoneName else _state.value.computers.firstOrNull { "pc${it.id}" == over }?.name ?: both.name(over)) ?: "Someone"
+    private fun nameOf(over: String) = (if (over.isEmpty()) _state.value.phoneName else _state.value.computers.firstOrNull { "pc${it.id}" == over }?.name ?: both.name(over.removePrefix(CLIP))) ?: "Someone"
 
     /** All of it has arrived, or whatever could. */
     private fun keep(over: String) {
@@ -1082,24 +1087,94 @@ class Engine(
     // --- What gets copied ------------------------------------------------------------------
 
     /** Puts [text] on the clipboard of every computer. Needs a tap: Android lets no app do it alone. */
-    fun sendClip(text: String) {
-        if (text.isBlank()) return say("There's no text to send")
-        if (text.length > 300_000) return say("That's too long to send as text")
-        val names = hub.clip(text)
+fun sendClip(text: String, quiet: Boolean = false) {
+        if (text.isBlank()) return if (quiet) Unit else say("There's nothing to send")
+        if (text.length > 300_000) return if (quiet) Unit else say("That's too long to send as text")
+        pass(quiet) { hub.clip(text) }
+    }
+
+    /** [go] gives the names of whoever got it. */
+    private fun pass(quiet: Boolean, go: () -> List<String>) {
+        val names = go()
         if (names.isNotEmpty()) return say("Copied to ${names.list()}")
-        if (!pcs.hasPeers) return say("Pair a computer in Filex first")
+        if (!pcs.hasPeers) return if (quiet) Unit else say("Pair a computer in Filex first")
         // Filex may have been closed, so give the computers a moment to find it.
-        clipWaiting = text
+        clipWaiting = go
         hub.start()
         if (!visible) hub.rest(false)
         scope.launch {
             delay(9_000)
-            if (clipWaiting == text) {
+            if (clipWaiting === go) {
                 clipWaiting = null
-                say("No computer is connected right now")
+                if (!quiet) say("No computer is connected right now")
             }
             delay(3_000)
             if (!visible && !busy) if (prefs.background) hub.rest(true) else hub.stop()
+        }
+    }
+
+    /** Sends whatever is on the clipboard. Only while something of Filex is on the screen, because Android shows it to nobody else. */
+    fun sendClipboard(quiet: Boolean = false) {
+        val board = app.getSystemService(ClipboardManager::class.java)
+        prefs.clipAt = board.primaryClipDescription?.timestamp ?: 0
+        val clip = board.primaryClip
+        val items = List(clip?.itemCount ?: 0) { clip!!.getItemAt(it) }
+        val text = items.firstNotNullOfOrNull { it.text?.toString()?.takeIf(String::isNotBlank) }
+        val uris = items.mapNotNull { it.uri }
+        if (text != null || uris.isEmpty()) return sendClip(text.orEmpty(), quiet)
+        scope.launch {
+            // Read right away, because the permission for it ends with the next thing that's copied.
+            val goods = withContext(Dispatchers.IO) { runCatching { storage.goods(uris) }.getOrNull() } ?: return@launch if (quiet) Unit else say("That's too much to send like this")
+            pass(quiet) {
+                val to = hub.ready.filter { it.link.peerId != null }
+                carrier.send(goods, to.map { it.link })
+                to.mapNotNull { (it.state as? LinkState.Ready)?.name }
+            }
+        }
+    }
+
+    /** Filex is on the screen. What was copied since the last time goes to the computers, if the person wants that. */
+    fun onFocus() {
+        if (!prefs.sendsClips || !pcs.hasPeers) return
+        val about = app.getSystemService(ClipboardManager::class.java).primaryClipDescription ?: return
+        if (about.timestamp <= prefs.clipAt || about.label == FROM_PC || about.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return
+        sendClipboard(quiet = true)
+    }
+
+    fun setSendsClips(sends: Boolean) {
+        prefs.sendsClips = sends
+        // Not what was there before.
+        prefs.clipAt = app.getSystemService(ClipboardManager::class.java).primaryClipDescription?.timestamp ?: 0
+        _state.update { it.copy(sendsClips = sends) }
+    }
+
+    private val carrier: Carrier by lazy {
+        Carrier(
+            File(app.cacheDir, "clip"), Executors.newSingleThreadExecutor(), { handler.post(it) },
+            takes = { link -> prefs.takesClips && hub.ready.any { it.link === link } }, room = { app.cacheDir.usableSpace - 500_000_000 },
+        ) { link, picture, files, _ -> onGoods(link, picture, files) }.also { it.start() }
+    }
+
+    /** A picture goes on the clipboard here. Hardly any app takes files from there, so those are saved. */
+    private fun onGoods(link: Link, picture: Boolean, files: List<File>) {
+        if (picture) {
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", files[0])
+            return app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newUri(app.contentResolver, FROM_PC, uri))
+        }
+        val name = link.peerId?.let(both::name) ?: "your computer"
+        val over = CLIP + link.peerId
+        val root = files[0].let { f -> generateSequence(f.parentFile) { it.parentFile }.first { it.parentFile == File(app.cacheDir, "clip") } }
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                val disk = storage.inboxFor(over)
+                files.count { f ->
+                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
+                    disk.save(f, Msg.Meta(0, f.name, mime, f.length(), f.parentFile!!.relativeTo(root).invariantSeparatorsPath))
+                }
+            }
+            root.deleteRecursively()
+            keep(over)
+            say(if (saved == files.size) "${files(saved)} from $name saved" else "${files(files.size - saved)} from $name couldn't be saved")
         }
     }
 
@@ -1155,6 +1230,7 @@ class Engine(
 
         override fun onLink(state: LinkState) {
             updates.onLink(id, if (pc) hub[id] else link, state)
+            if (pc && state !is LinkState.Ready) hub[id]?.let(carrier::gone)
             val gone = mine && _state.value.armed && state !is LinkState.Ready
             if (gone) tidy?.cancel()
             _state.update {
@@ -1177,13 +1253,14 @@ class Engine(
             keepConnected()
             // Its connection is still settling in, so let that finish first.
             if (state is LinkState.Ready) handler.post {
-                val text = clipWaiting ?: return@post
+                val go = clipWaiting ?: return@post
                 clipWaiting = null
-                sendClip(text)
+                pass(quiet = true, go)
             }
         }
 
         override fun onPeerUpdate(data: ByteArray) { (if (pc) hub[id] else link)?.let { updates.onMessage(it, data) } }
+        override fun onPeerGoods(data: ByteArray) { if (pc) hub[id]?.let { carrier.onMessage(it, data) } }
 
         override fun onPeerSpots(spots: List<Spot>) {
             if (pc) onSpots(hub[id]?.peerId, spots)
@@ -1191,7 +1268,7 @@ class Engine(
 
         override fun onPeerClip(text: String) {
             if (!pc || !prefs.takesClips) return
-            app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("From your computer", text))
+            app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(FROM_PC, text))
         }
 
         override fun onBump() {
@@ -1437,6 +1514,9 @@ class Engine(
     companion object {
         /** The other phone, among the numbers that computers have. */
         const val PHONE = 0
+        /** Where files from a computer's clipboard come in, and what's on the clipboard here from there. */
+        private const val CLIP = "clip-"
+        private const val FROM_PC = "From your computer"
         private const val BOTH = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
         /** Well below the top edge of the other screen, which is out of sight on this one. */

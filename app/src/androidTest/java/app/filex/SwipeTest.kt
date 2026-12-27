@@ -10,20 +10,9 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import app.filex.core.Disk
-import app.filex.core.Hub
 import app.filex.core.Lan
-import app.filex.core.LanCaller
-import app.filex.core.Link
-import app.filex.core.LinkState
-import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Outcome
-import app.filex.core.Peers
-import app.filex.core.Progress
-import app.filex.core.Spot
-import app.filex.core.Stage
-import app.filex.core.Streams
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -32,11 +21,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
-import java.io.InputStream
-import java.net.DatagramSocket
-import java.util.concurrent.Callable
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import kotlin.random.Random
 
 /** Photos shared from another app go to the computer that was picked in Android's share menu, and keep going when Filex is swiped away. */
@@ -47,63 +31,12 @@ class SwipeTest {
     )
     private val tools = InstrumentationRegistry.getInstrumentation()
     private val app = tools.targetContext.applicationContext as FilexApp
-    private val pc = Pc()
+    private val pc = NearbyPc(app)
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(tools.uiAutomation.executeShellCommand(command)).bufferedReader().readText()
     private fun main(f: Engine.() -> Unit) = tools.runOnMainSync { app.engine.f() }
     private fun until(what: String, seconds: Int = 30, f: () -> Boolean) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
         while (!f()) if (System.nanoTime() > end) throw AssertionError("never happened: $what, with ${app.engine.state.value.words()}") else Thread.sleep(50)
-    }
-
-    /** A computer in the same process, which only reads a few MB per second. */
-    private inner class Pc : Peers, Disk {
-        private val exec = Executors.newSingleThreadExecutor()
-        fun <R> on(f: Pc.() -> R): R = exec.submit(Callable { f() }).get()
-        override val myId = "c0c0c0c0c0c0c0c0"
-        override val myName = "Desk"
-        private val secrets = ConcurrentHashMap<String, ByteArray>()
-        override val hasPeers get() = secrets.isNotEmpty()
-        override fun secret(id: String) = secrets[id]
-        override fun name(id: String): String? = null
-        override fun remember(id: String, secret: ByteArray) { secrets[id] = secret }
-        /** What the phone calls itself. */
-        @Volatile var phone: String? = null
-        override fun rename(id: String, name: String) { phone = name }
-        override fun spots(id: String) = listOf(Spot("", "Filex"), Spot("m", "Memories"))
-        val places = ConcurrentHashMap<String, String>()
-        override val inbox = File(app.cacheDir, "desk")
-        override val room = 10_000_000_000L
-        override fun open(ref: Any): InputStream = (ref as ByteArray).inputStream()
-        val saved = ConcurrentHashMap<String, ByteArray>()
-        override fun save(file: File, meta: Msg.Meta): Boolean {
-            places[meta.name] = meta.place
-            saved[meta.name] = file.readBytes()
-            return file.length() == meta.size
-        }
-
-        private fun slow(s: Streams): Streams = Streams(object : InputStream() {
-            override fun read() = s.input.read()
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                val n = s.input.read(b, off, minOf(len, 64 * 1024))
-                synchronized(secrets) { Thread.sleep(n.coerceAtLeast(0) / 6_000L) }
-                return n
-            }
-        }, s.output, s.close).apply { again = s.again?.let { make -> { slow(make()) } } }
-
-        val caller: LanCaller = LanCaller(
-            { exec.execute(it) }, taken = { hub.has(it) }, hearPort = DatagramSocket().use { it.localPort }, onLane = { id, s -> hub.lane(id, s) },
-        ) { s, first, computer -> hub.attach(slow(s), first, computer) }
-        val hub: Hub = Hub(this, caller, { exec.execute(it) }, { System.nanoTime() / 1_000_000 }, { this }, { true }, { id ->
-            object : Link.Events {
-                override fun onLink(state: LinkState) { if (state is LinkState.Code && !state.waiting) exec.execute { hub[id]?.answerCode(true) } }
-                override fun onBump() = Unit
-                override fun onProgress(progress: Progress) = Unit
-                override fun onUnsent(unsent: List<OutFile>) = Unit
-                override fun onPeerStage(stage: Stage?) = Unit
-                override fun onPeerPreview(index: Int, image: ByteArray) = Unit
-                override fun onPeerDrag(position: Float) = Unit
-            }
-        })
     }
 
     @Before fun open() { Lan.allowLoopback = true }

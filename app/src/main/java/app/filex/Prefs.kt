@@ -31,6 +31,14 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getInt("newsRead", 0)
         set(v) = p.edit { putInt("newsRead", v) }
 
+    /** Whether what's copied here goes to computers when Filex opens, and when the last thing that went was copied. */
+    var sendsClips: Boolean
+        get() = p.getBoolean("sendsClips", false)
+        set(v) = p.edit { putBoolean("sendsClips", v) }
+    var clipAt: Long
+        get() = p.getLong("clipAt", 0)
+        set(v) = p.edit { putLong("clipAt", v) }
+
     var threshold: Float
         get() = p.getFloat("threshold", BumpDetector.NORMAL)
         set(v) = p.edit { putFloat("threshold", v) }

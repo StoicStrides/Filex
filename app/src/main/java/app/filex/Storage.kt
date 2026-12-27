@@ -27,6 +27,9 @@ import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Protocol
 import java.io.ByteArrayOutputStream
+import app.filex.core.Carrier
+import app.filex.core.Good
+import app.filex.core.Goods
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -90,6 +93,20 @@ class Storage(
         val id = if (path == home || path.startsWith("$home/")) "primary:" + path.removePrefix(home).trim('/') else path.removePrefix("/storage/").let { it.substringBefore('/') + ":" + it.substringAfter('/', "") }
         DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id)
     }.getOrNull()
+
+    /** What was copied, read into memory or a copy of its own. Computers don't know every kind of picture that phones have. */
+    fun goods(uris: List<Uri>): Goods {
+        val all = uris.map { it to checkNotNull(describe(it)) }
+        check(all.sumOf { it.second.size } <= Carrier.MOST)
+        val (uri, one) = all[0]
+        if (all.size == 1 && one.mime.startsWith("image/")) {
+            if (one.mime == "image/png" || one.mime == "image/jpeg") return Carrier.picture(resolver.openInputStream(uri)!!.use { it.readBytes() }, one.name)
+            val picture = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { d, _, _ -> d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE }
+            return Carrier.picture(java.io.ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray(), "Picture.png")
+        }
+        val to = File(context.cacheDir, "copied").apply { deleteRecursively(); mkdirs() }
+        return Goods(false, all.mapIndexed { i, (_, f) -> File(to, "$i").also { c -> open(f.ref)!!.use { o -> c.outputStream().use { o.copyTo(it) } } }.let { c -> Good(f.name, "", c.length(), c::inputStream) } })
+    }
 
     fun describe(uri: Uri): OutFile? = runCatching {
         // Sharing apps can hand over file:// links to anything; only accept proper shared content.

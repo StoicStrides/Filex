@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.filex.Card
 import app.filex.Far
@@ -37,6 +38,7 @@ import app.filex.QueueActions
 import app.filex.Queued
 import app.filex.putBack
 import app.filex.Router
+import app.filex.core.Carrier
 import app.filex.core.Itself
 import app.filex.core.LinkState
 import app.filex.core.News
@@ -110,7 +112,7 @@ data class DeskState(
     val look: Look = Look(),
     val folder: File = File("."),
     val staysOpen: Boolean = true,
-    val sharesClips: Boolean = false,
+    val sharesClips: Boolean = false, val sharesAll: Boolean = false,
     /** The person's own places here, for the others to pick. */
     val places: List<Place> = emptyList(),
     /** The places on other computers, by who they belong to, and which ones were picked there the last time. */
@@ -326,7 +328,7 @@ class Desk(
 
     var state by mutableStateOf(
         DeskState(
-            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips,
+            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll,
             startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, myName = store.myName, places = store.places, recent = recents.all, news = news,
         ),
     )
@@ -424,6 +426,7 @@ class Desk(
         running = true
         work.execute { disk("").tidy() }
         updates?.start()
+        carrier.start()
         if (clips != null) thread(name = "filex-clips", isDaemon = true) { watch(clips) }
         if (far != null) thread(name = "filex-network", isDaemon = true) { watchNetwork() }
     }
@@ -444,13 +447,50 @@ class Desk(
             val number = clips.number()
             if (number == seen) continue
             seen = number
+            // Filex has put it there itself.
+            if (synchronized(putting) { number == ours }) continue
             val s = state
             if (!s.sharesClips || s.connected.isEmpty()) continue
+            if (s.sharesAll && carry(clips)) continue
             val text = runCatching { clips.read()?.replace("\r\n", "\n") }.getOrNull() ?: continue
             // What just came from another device doesn't need to go back.
             if (text == fromPhone) continue
             main { if (Link.tooLong(text)) say("That's too much text to copy across") else hub.clip(text) { store.getsClips(it) } }
         }
+    }
+
+    private val putting = Object()
+    private var ours = -1
+
+    /** Puts something on the clipboard here, and remembers that it isn't new. */
+    private fun put(what: (Clips) -> Unit) = work.execute {
+        val clips = clips ?: return@execute
+        synchronized(putting) {
+            what(clips)
+            ours = clips.number()
+        }
+    }
+
+    /** Sends what was copied if that's files or a picture. When there's text too, like from a spreadsheet, that's what counts. */
+    private fun carry(clips: Clips): Boolean {
+        val files = clips.files()
+        val goods = if (files.isNotEmpty()) Carrier.files(files) else if (clips.read() != null) return false else clips.picture()?.let { Carrier.picture(it, "Picture.png") } ?: return false
+        main {
+            if (goods == null) say("That's too much to copy across. Send it the usual way.")
+            else carrier.send(goods, hub.ready.map { it.link }.filter { l -> l.peerId?.let(store::getsClips) == true })
+        }
+        return true
+    }
+
+    private val carrier = Carrier(
+        File(home, "clipboard"), Executors.newSingleThreadExecutor { Thread(it, "filex-clipboard").apply { isDaemon = true } }, main,
+        // On a phone, the person asked for this. Another computer does it by itself, so that depends on the setting.
+        takes = { link -> clips != null && hub.ready.firstOrNull { it.link === link }?.let { !isComputer(it.id) || state.sharesClips && state.sharesAll } == true },
+        room = { home.usableSpace - 500_000_000 }, safe = FolderDisk::windowsName,
+    ) { link, picture, files, top ->
+        val image = if (picture) runCatching { Image.makeFromEncoded(files[0].readBytes()).toComposeImageBitmap().toAwtImage() }.getOrNull() else null
+        put { if (image != null) it.put(image) else it.put(top) }
+        say("Copied from ${link.peerId?.let(store::name) ?: "your phone"}. Paste it anywhere.")
     }
 
     /** Tor doesn't notice when a laptop wakes up or changes networks. */
@@ -858,9 +898,11 @@ class Desk(
         state = state.copy(staysOpen = stays)
     }
 
-    fun setSharesClips(shares: Boolean) {
+    /** Whether what's copied here goes to the others: text, and with [all] also pictures and files. */
+    fun setSharesClips(shares: Boolean, all: Boolean) {
         store.sharesClips = shares
-        state = state.copy(sharesClips = shares)
+        store.sharesAll = all
+        state = state.copy(sharesClips = shares, sharesAll = all)
     }
 
     /** Whether what's copied here goes to this device too. */
@@ -1064,9 +1106,11 @@ class Desk(
         private val mine get() = state.via == id
 
         override fun onPeerUpdate(data: ByteArray) { hub[id]?.let { updates?.onMessage(it, data) } }
+        override fun onPeerGoods(data: ByteArray) { hub[id]?.let { carrier.onMessage(it, data) } }
 
         override fun onLink(state: LinkState) {
             updates?.onLink(id, hub[id], state)
+            if (state !is LinkState.Ready) hub[id]?.let(carrier::gone)
             val before = this@Desk.state
             val there = state is LinkState.Ready || state is LinkState.Code || state is LinkState.Outdated
             val new = state is LinkState.Ready && before.devices.none { it.id == id && it.link is LinkState.Ready }
@@ -1124,7 +1168,7 @@ class Desk(
             // On a phone, the person tapped something to send this. Another computer does it by itself, so that depends on the setting.
             if (isComputer(id) && !state.sharesClips) return
             fromPhone = text.replace("\r\n", "\n")
-            work.execute { clips?.put(text) }
+            put { it.put(text) }
             say("Copied from ${state.devices.firstOrNull { it.id == id }?.name ?: "your phone"}. Paste it anywhere.")
         }
 

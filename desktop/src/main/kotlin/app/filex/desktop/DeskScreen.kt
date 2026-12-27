@@ -168,7 +168,7 @@ class DeskActions(
     /** Moves what has arrived to a place, or to a folder that it asks for. */
     val move: (Place?) -> Unit = {},
     val setStaysOpen: (Boolean) -> Unit = {},
-    val setSharesClips: (Boolean) -> Unit = {},
+    val setSharesClips: (Boolean, Boolean) -> Unit = { _, _ -> },
     val setStartsWithWindows: (Boolean) -> Unit = {},
     val open: (File) -> Unit = {},
     val showFolder: () -> Unit = {},
@@ -634,10 +634,10 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             Names(s.myName, s.people, computer = true, act.call)
             Text("Click a name to change it.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Heading("When you copy something here")
-            Choice(listOf("Keep it here" to false, "Send it to my devices" to true), s.sharesClips, Still, act.setSharesClips)
+            Choice(listOf("Keep it here" to 0, "Send text" to 1, "Send everything" to 2), if (!s.sharesClips) 0 else if (s.sharesAll) 2 else 1, Still) { act.setSharesClips(it > 0, it == 2) }
             if (s.sharesClips && s.people.isNotEmpty()) ClipPeople(s.people, Still, act.setGetsClips)
             Text(
-                "Text only, and only to what's connected on this network. Another PC needs this on too. Filex skips what password managers mark as private, but not all of them do that.",
+                "Only to what's connected on this network. Another PC needs the same setting. Everything means pictures too, and files up to 100 MB. Filex skips what password managers mark as private, but not all of them do that.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
             if (s.farPossible) {

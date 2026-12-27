@@ -78,7 +78,7 @@ class Updates(private val me: Itself, private val host: Host, private val io: Ex
                 else if (f.extension != "part") {
                     // Nobody has needed it for a month.
                     if (System.currentTimeMillis() - f.lastModified() > 30L * 24 * 3600 * 1000) f.delete()
-                    else if (kind == me.kind) here = Update(build, 1f, f).takeIf { me.real(f, build) } ?: here
+                    else if (kind == me.kind) if (me.real(f, build)) here = Update(build, 1f, f) else f.delete()
                     else if ((found[kind]?.build ?: 0) < build) {
                         found.put(kind, Held(build, f))?.file?.delete()
                     } else f.delete()

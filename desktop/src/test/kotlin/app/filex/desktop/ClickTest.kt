@@ -47,7 +47,8 @@ class ClickTest {
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
-        setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
+        setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" },
+        queue = app.filex.QueueActions(pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" }, addPlace = { done += "add place" },
         renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" },
         putIn = { some, spot -> done += "${some.size} into $spot" }, settle = { done += "settled $it" }, call = { who, name -> done += "call $who $name" }, move = { done += "move ${it?.spot?.name}" },
@@ -160,7 +161,7 @@ class ClickTest {
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
         click("Settings")
         for ((text, what) in listOf(
-            "Ocean" to "Ocean", "Usual folder" to "folder", "Add a folder" to "add place", "Send it to my devices" to "clips true", "Start Filex" to "starts true",
+            "Ocean" to "Ocean", "Usual folder" to "folder", "Add a folder" to "add place", "Send text" to "clips true false", "Send everything" to "clips true true", "Start Filex" to "starts true",
             "Quit" to "stays false",
         )) {
             rule.onNodeWithText(text).performScrollTo()
@@ -181,9 +182,77 @@ class ClickTest {
         state = state.copy(people = listOf(Person("nick", "Nick", -1)))
         rule.onNodeWithText("Don't ask").performScrollTo()
         expect("no ask nick true", "Don't ask")
+        rule.onNodeWithText("Direct").performScrollTo()
+        expect("straight nick true", "Direct")
         state = DeskState(link = ready, sharesClips = true, people = listOf(Person("liv", "Liv")))
         node("Liv").performScrollTo()
         expect("copies liv false", "Liv")
+    }
+
+    @Test fun `a newer version, what's new and the download for everything`() {
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        state = DeskState(link = ready)
+        for (nothing in listOf("Update Filex", "Install the update", "What’s new")) rule.onNodeWithText(nothing).assertDoesNotExist()
+        for (link in listOf(ready, LinkState.Searching)) {
+            state = DeskState(link = link, update = app.filex.core.Update(60))
+            expect("update", "Update Filex")
+            state = state.copy(update = app.filex.core.Update(60, 0.456f))
+            rule.onNodeWithText("Getting the update, 45%").assertExists()
+            state = state.copy(update = app.filex.core.Update(60, 1f, File("x")))
+            expect("update", "Install the update")
+        }
+        // Out of the way as soon as there's something else to do.
+        state = state.copy(files = listOf(file))
+        rule.waitForIdle()
+        rule.onNodeWithText("Install the update").assertDoesNotExist()
+        state = DeskState(link = ready, forAll = File("Filex-all.zip"))
+        expect("pass on true", "Update")
+        expect("pass on false", "Send it as a file")
+    }
+
+    @Test fun `what's new waits for its button`() {
+        state = DeskState(link = ready, news = listOf(app.filex.core.News(56, listOf("One thing", "Another")), app.filex.core.News(55, List(60) { "Line $it" })))
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 560.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.onNodeWithText("Version 0.5.56").assertExists()
+        done.clear()
+        rule.onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(4f, 4f)); press(); release() }
+        rule.onRoot().performMouseInput { moveTo(center); press(); release() }
+        rule.waitForIdle()
+        assertEquals("nothing underneath gets the click", emptyList<String>(), done)
+        expect("news", "Dismiss")
+        state = state.copy(files = listOf(file), progress = Progress(true, 1, 4_000))
+        rule.waitForIdle()
+        rule.onNodeWithText("Dismiss").assertDoesNotExist()
+    }
+
+    @Test fun `something else can be picked while files are on their way`() {
+        val desk = Device(1, ready, "laptop", computer = true)
+        state = DeskState(link = ready, devices = listOf(desk), files = listOf(file), progress = Progress(true, 1, 4_000))
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        expect("choose", "Send something else", "Choose files")
+        click("Done")
+        state = state.copy(next = app.filex.Next(listOf(file, file)))
+        rule.waitForIdle()
+        rule.onNodeWithText("Who's it for?").assertExists()
+        rule.onNodeWithText("2 files to send next.").assertExists()
+        expect("pick 1", ready.name)
+        expect("clear next", "Cancel")
+        state = state.copy(next = null, queue = listOf(app.filex.Queued(4, "laptop", "Laptop", listOf(file)), app.filex.Queued(5, "phone", "Oppo", listOf(file), why = "Couldn't be read")))
+        rule.waitForIdle()
+        done.clear()
+        click("Queue (2)")
+        rule.onNodeWithText("Waiting its turn").assertExists()
+        rule.onNodeWithText("Couldn't be read").assertExists()
+        expect("again 5", "Try again")
+        rule.onAllNodesWithText("Cancel")[1].performClick()
+        assertEquals("take 4", done.last())
+        // They stay in sight when nothing is moving any more.
+        state = state.copy(files = emptyList(), progress = null)
+        rule.waitForIdle()
+        rule.onNodeWithText("Getting ready").assertExists()
+        state = state.copy(devices = emptyList())
+        rule.waitForIdle()
+        rule.onNodeWithText("When it's here").assertExists()
     }
 
     @Test fun `places are added, named, picked and used`() {

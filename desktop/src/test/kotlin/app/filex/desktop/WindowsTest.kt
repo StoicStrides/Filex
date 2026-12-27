@@ -127,6 +127,59 @@ class WindowsTest {
         at.deleteRecursively()
     }
 
+    @Test fun `the window for picking files gives back every one that was picked`() {
+        assumeTrue(onWindows)
+        val user = Native("user32")
+        val find = user.numbers("FindWindowW", 'L', "LL")
+        val post = user.numbers("PostMessageW", 'I', "LILL")
+        val type = user.numbers("SetDlgItemTextW", 'I', "LIL")
+        val at = java.nio.file.Files.createTempDirectory("Fötos 💡 ").toFile()
+        val all = listOf("one.txt", "zwei ü.jpg", "three, and more.pdf").map { java.io.File(at, it).apply { writeText(it) } }
+        for (want in listOf(all.take(1), all)) {
+            val title = "Filex files ${want.size}"
+            var got: Result<List<java.io.File>>? = null
+            val asked = kotlin.concurrent.thread { got = runCatching { Folders().pick(0L, title, "Choose", at, many = true, folders = false) } }
+            var window = 0L
+            for (n in 0 until 150) {
+                window = find.invokeWithArguments(0L, user.address(user.text(title))) as Long
+                if (window != 0L || !asked.isAlive) break
+                Thread.sleep(100)
+            }
+            for (n in 0 until 20) if (asked.isAlive) {
+                Thread.sleep(1_500)
+                // The box for the name, which takes several in quotes.
+                type.invokeWithArguments(window, 0x47C, user.address(user.text(want.joinToString(" ") { "\"${it.name}\"" })))
+                post.invokeWithArguments(window, 0x111, 1L, 0L)
+                asked.join(1_000)
+            }
+            assertEquals("${want.size}, window $window, ${got?.exceptionOrNull()}", want.map { it.canonicalPath }.toSet(), got?.getOrNull()?.map { it.canonicalPath }?.toSet())
+        }
+        at.deleteRecursively()
+    }
+
+    @Test fun `pictures and files go on the real clipboard and come off it again`() {
+        assumeTrue(onWindows)
+        val clips = WindowsClips()
+        val at = java.nio.file.Files.createTempDirectory("Clip ü ").toFile()
+        val files = listOf(java.io.File(at, "a b.txt").apply { writeText("x") }, java.io.File(at, "folder").apply { mkdirs() })
+        val before = clips.number()
+        clips.put(files)
+        assertTrue(clips.number() != before)
+        assertEquals(files.map { it.canonicalPath }, clips.files().map { it.canonicalPath })
+        assertEquals(null, clips.read())
+        // What another program sees.
+        powershell("if (((Get-Clipboard -Format FileDropList).Name -join '|') -ne 'a b.txt|folder') { exit 3 }")
+        val image = java.awt.image.BufferedImage(64, 48, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for (x in 0 until 64) for (y in 0 until 48) image.setRGB(x, y, x * 4 shl 16 or (y * 5 shl 8) or (x xor y))
+        clips.put(image)
+        assertEquals(emptyList<java.io.File>(), clips.files())
+        val got = javax.imageio.ImageIO.read(clips.picture()!!.inputStream())
+        for (x in 0 until 64) for (y in 0 until 48) assertEquals(image.getRGB(x, y), got.getRGB(x, y))
+        clips.put("words")
+        assertEquals(listOf<Any?>("words", emptyList<java.io.File>(), null), listOf(clips.read(), clips.files(), clips.picture()?.size))
+        at.deleteRecursively()
+    }
+
     /** Java's own way of opening files refuses these. */
     @Test fun `programs and installers open`() {
         assumeTrue(onWindows)

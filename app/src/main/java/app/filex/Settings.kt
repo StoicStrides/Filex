@@ -153,13 +153,19 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
                 "Staying connected lets your computers send files and copied text at any time. Android shows a notification while it does.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
-            Heading("Text copied on a computer")
-            Choice(listOf("Ignore" to false, "Copy it here too" to true), s.takesClips, act.feel, act.setTakesClips)
+            Heading("Copied on this phone")
+            Choice(listOf("Send with the tile" to false, "Also when Filex opens" to true), s.sendsClips, act.feel, act.setSendsClips)
             Text(
-                "This has to be on in Filex on the computer as well. To send text from here, copy it and tap the Send clipboard tile, or select it and choose Send to PC.",
+                "Android only lets Filex see what you copy while it's on the screen. For text there's also Send to PC, in the menu where Copy is.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
             Big("Add the Send clipboard tile", act.feel, main = false, onClick = act.addClipTile)
+            Heading("Copied on a computer")
+            Choice(listOf("Ignore" to false, "Copy it here too" to true), s.takesClips, act.feel, act.setTakesClips)
+            Text(
+                "This has to be on in Filex on the computer as well. Text and pictures can be pasted here. Files are saved.",
+                color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
+            )
         }
         Big(if (s.hasPc) "Pair another computer" else "Pair a computer", act.feel, main = false) { act.pairPc(); close() }
         Big("Add to Quick Settings", act.feel, main = false, onClick = act.addTile)

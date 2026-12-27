@@ -149,6 +149,8 @@ class Link(
         fun onPeerSpots(spots: List<Spot>) = Unit
         /** For [Updates]. */
         fun onPeerUpdate(data: ByteArray) = Unit
+        /** For [Carrier]. */
+        fun onPeerGoods(data: ByteArray) = Unit
         /** From far away: whether files go straight to the other device, instead of through Tor. */
         fun onStraight(on: Boolean) = Unit
         /** From far away: files that the other person would like to send, or null when they don't any more. */
@@ -254,7 +256,14 @@ class Link(
     /** Something about new versions of Filex, for [Updates] on the other device. False when that isn't connected. */
     fun passUpdate(data: ByteArray, sent: () -> Unit = {}): Boolean {
         val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return false
-        c.pass(data, sent)
+        c.pass(UPDATE, data, sent)
+        return true
+    }
+
+    /** A picture or files from the clipboard, for [Carrier] on the other device. False when that isn't connected. */
+    fun passGoods(data: ByteArray, sent: () -> Unit = {}): Boolean {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return false
+        c.pass(GOODS, data, sent)
         return true
     }
 
@@ -749,6 +758,7 @@ class Link(
                     SPOTS -> decodeSpots(data)?.let(events::onPeerSpots)
                     UPDATE -> events.onPeerUpdate(data)
                     STRAIGHT -> onStraight(data)
+                    GOODS -> events.onPeerGoods(data)
                     STAGE -> events.onPeerStage(decodeStage(data))
                     PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
                     DRAG -> if (data.size == 4) {
@@ -817,7 +827,7 @@ class Link(
         }
 
         val quick get() = fastUp
-        fun pass(data: ByteArray, sent: () -> Unit) = control.post(UPDATE, data, sent)
+        fun pass(type: Int, data: ByteArray, sent: () -> Unit) = control.post(type, data, sent)
 
         /** This device has another name now, or the other one goes by another one here. */
         fun tellName() {
@@ -1543,6 +1553,8 @@ class Link(
         private const val MOST_SPOTS = 30
         /** About new versions of Filex. See [Updates]. */
         private const val UPDATE = 23
+        /** Pictures and files from the clipboard. See [Carrier]. */
+        private const val GOODS = 25
         private const val KNOWN = -1L
         /** How many routes besides the first. More than this hardly makes it any faster. */
         private const val EXTRA = 6
