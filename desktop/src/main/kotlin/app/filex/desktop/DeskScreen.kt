@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.filex.Big
+import app.filex.CopyText
 import app.filex.CardHeight
 import app.filex.Choice
 import app.filex.ClipPeople
@@ -152,6 +153,9 @@ class DeskActions(
     val takeBack: (Int) -> Unit = {},
     val again: (Int) -> Unit = {},
     val keepGoing: () -> Unit = {},
+    val paste: () -> Unit = {},
+    /** Puts what a text file says on the clipboard, unless that's too much. */
+    val copyText: (File) -> Boolean = { true },
     val quit: () -> Unit = {},
     val setGetsClips: (String, Boolean) -> Unit = { _, _ -> },
     val setFar: (peer: String, on: Boolean) -> Unit = { _, _ -> },
@@ -226,6 +230,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
                 QueueSheet(s.queue, s.next, s.nextGoing, s.targets, s::there, Still, act.queue, close = { queue = false }) {
                     Big("Choose files", Still, onClick = act.choose)
                     Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
+                    Quiet("Paste", Still, act.paste)
                 }
             }
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
@@ -419,8 +424,10 @@ private fun Arrived(s: DeskState, act: DeskActions) {
             .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
         s.received.groupBy { it.folder ?: it.file }.forEach { (f, inside) ->
-            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { act.open(f) }.padding(horizontal = 18.dp, vertical = 13.dp)) {
-                Text(if (inside[0].folder != null) "${f.name}, ${files(inside.size)}" else f.name, Modifier.weight(1f), color = tone.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { act.open(f) }.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (inside[0].folder != null) "${f.name}, ${files(inside.size)}" else f.name, Modifier.weight(1f).padding(vertical = 13.dp), color = tone.ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                // What it says may be all that matters.
+                if (inside[0].folder == null && f.extension.equals("txt", ignoreCase = true)) CopyText(Still, 15.sp) { act.copyText(f) }
                 Text("Open", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -432,7 +439,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> 
     var moving by remember(s.received.size) { mutableStateOf(false) }
     val home = scene == Scene.IDLE || scene == Scene.SEARCHING
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-        Newer(s.update.takeIf { home }, Still, act.update)
+        Newer(s.update.takeIf { home }, s.look.colors, Still, act.update)
         when (scene) {
             Scene.CODE -> {
                 val waiting = s.code?.waiting == true
@@ -486,6 +493,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> 
                 QueueRows(s.queue, s::there, moving = false, Still, act.queue)
                 Big("Choose files", Still, onClick = act.choose)
                 Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
+                Quiet("Paste", Still, act.paste)
             }
         }
     }

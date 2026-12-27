@@ -91,6 +91,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -243,5 +244,16 @@ fun Quiet(text: String, feel: Feel, onClick: () -> Unit) {
         Modifier.clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { feel.press(); onClick() }
             .padding(horizontal = 14.dp, vertical = 13.dp),
         color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+    )
+}
+
+/** Puts what a text file says on the clipboard. [copy] says whether that worked. */
+@Composable
+fun CopyText(feel: Feel, size: TextUnit, copy: () -> Boolean) {
+    var said by remember { mutableStateOf("Copy") }
+    Text(
+        said, Modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button) { feel.press(); said = if (copy()) "Copied" else "Too long" }
+            .padding(horizontal = 10.dp, vertical = 14.dp),
+        color = LocalTone.current.ink, fontSize = size, fontWeight = FontWeight.SemiBold,
     )
 }

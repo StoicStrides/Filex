@@ -31,6 +31,8 @@ import java.io.ByteArrayOutputStream
 import app.filex.core.Carrier
 import app.filex.core.Good
 import app.filex.core.Goods
+import app.filex.core.noteName
+import app.filex.core.pastedFile
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -109,6 +111,35 @@ class Storage(
         return Goods(false, all.mapIndexed { i, (_, f) -> File(to, "$i").also { c -> open(f.ref)!!.use { o -> c.outputStream().use { o.copyTo(it) } } }.let { c -> Good(f.name, "", c.length(), c::inputStream) } })
     }
 
+    /** What was copied, in files of its own, because Android only lets Filex read it until something else is copied. */
+    fun pasted(uris: List<Uri>): List<OutFile> = uris.mapNotNull { uri ->
+        val f = describe(uri) ?: return@mapNotNull null
+        if (f.ref is File) return@mapNotNull f
+        runCatching {
+            outbox.mkdirs()
+            check(outbox.usableSpace - f.size > 200_000_000)
+            val copy = File.createTempFile("paste", null, outbox)
+            resolver.openWhole(uri)!!.use { i ->
+                copy.outputStream().use { i.copyTo(it, 1 shl 18) }
+                look(uri, i)?.let { copy.setLastModified(it.changed) }
+            }
+            f.copy(ref = copy, size = copy.length())
+        }.getOrNull()
+    }
+
+    /** A small file that says [text], or null when that's nothing. */
+    fun note(text: String): OutFile? {
+        if (text.isBlank()) return null
+        val file = pastedFile(outbox, noteName(text), text.toByteArray())
+        return OutFile(file, file.name, "text/plain", file.length())
+    }
+
+    /** What a text file says, or null when it's too long to copy. */
+    fun text(uri: Uri): String? = runCatching {
+        val bytes = resolver.openInputStream(uri)!!.use { it.readNBytes(MOST_TEXT + 1) }
+        if (bytes.size > MOST_TEXT) null else String(bytes).removePrefix("\uFEFF")
+    }.getOrNull()
+
     fun describe(uri: Uri): OutFile? = runCatching {
         // Sharing apps can hand over file:// links to anything; only accept proper shared content.
         if (uri.scheme != "content") return null
@@ -164,6 +195,12 @@ class Storage(
 
     fun clearOutbox() {
         outbox.deleteRecursively()
+    }
+
+    /** What's left from the last time goes, without getting in the way of what's chosen now. Call the result off the main thread. */
+    fun freshOutbox(): () -> Unit {
+        outbox.renameTo(File(context.cacheDir, "outbox-${System.nanoTime()}"))
+        return { context.cacheDir.listFiles { f -> f.name.startsWith("outbox-") }?.forEach { it.deleteRecursively() } }
     }
 
     // --- Folders to send -------------------------------------------------------------------
@@ -325,6 +362,8 @@ class Storage(
 
         /** How many files can go at once from a folder. */
         const val MOST = 5_000
+        /** Android's clipboard doesn't take much more. */
+        private const val MOST_TEXT = 300_000
         private const val SIDE = 640
         private const val VOLUME = MediaStore.VOLUME_EXTERNAL_PRIMARY
     }

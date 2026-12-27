@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import app.filex.core.Ask
 import app.filex.core.FOLDER
 import app.filex.core.Kept
@@ -182,6 +183,90 @@ class ScreenTest {
         swipe()
         rule.waitForIdle()
         assertEquals(1, sent)
+    }
+
+    /** Shots that are 100 minutes apart, the latest first. Every fifth one is a video. */
+    private fun shots(count: Int) = List(count) { i ->
+        Shot(i + 1L, Uri.parse("content://media/external/images/media/${i + 1}"), "${i % 3}", listOf("Camera", "Screenshots", "WhatsApp Images")[i % 3], 1_798_000_000_000 - i * 6_000_000L, if (i % 5 == 4) 83_000L else null)
+    }
+
+    @Test fun `photos are picked with a tap, or by holding and dragging over them`() {
+        val all = shots(300)
+        val done = ArrayList<String>()
+        var state by mutableStateOf(states.getValue("04-idle").copy(gallery = Gallery(null)))
+        rule.setContent {
+            FilexScreen(state, Actions(addShots = { done += it.joinToString { u -> u.lastPathSegment!! } }, closeGallery = { done += "closed" }, morePhotos = { done += "more" }))
+        }
+        fun tile(id: Int) = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("Photo", substring = true) or androidx.compose.ui.test.hasContentDescription("Video", substring = true))[id - 1]
+        fun add(vararg ids: Int) { rule.onNodeWithText("Add ${ids.size}").performClick(); assertEquals(ids.joinToString(), done.removeAt(done.lastIndex)) }
+        rule.onNodeWithText("There are no photos here yet").assertDoesNotExist()
+        state = state.copy(gallery = Gallery(all))
+        rule.waitForIdle()
+        rule.onNodeWithText("Show more").assertDoesNotExist()
+        tile(2).performClick()
+        tile(5).performClick()
+        tile(1).performClick()
+        tile(1).performClick()
+        add(2, 5)
+        // Over one that's picked already, and back a bit.
+        val at = listOf(4, 9, 8).map { tile(it).fetchSemanticsNode().boundsInRoot.center }
+        fun sweep() = rule.onRoot().performTouchInput {
+            down(at[0]); advanceEventTime(700); move()
+            for (to in at.drop(1)) for (n in 1..8) { moveTo(androidx.compose.ui.geometry.lerp(currentPosition()!!, to, n / 8f), 16) }
+            up()
+        }
+        sweep()
+        rule.waitForIdle()
+        add(2, 4, 5, 6, 7, 8)
+        // The same again from one that's picked takes them back.
+        sweep()
+        rule.waitForIdle()
+        add(2)
+        // They stay picked in another album, which shows only its own.
+        rule.onNodeWithText("Screenshots").performClick()
+        rule.waitForIdle()
+        tile(2).performClick()
+        add(2, 5)
+        // Holding still picks only that one, and letting go doesn't undo it.
+        rule.onNodeWithText("All").performClick()
+        rule.waitForIdle()
+        rule.onRoot().performTouchInput { down(at[1]); advanceEventTime(700); move(); advanceEventTime(200); up() }
+        rule.waitForIdle()
+        add(2, 5, 9)
+        // Scrolling doesn't pick anything.
+        rule.onRoot().performTouchInput { swipeUp(at[1].y, at[0].y - 300) }
+        rule.waitForIdle()
+        add(2, 5, 9)
+        // One of them is gone, and now only some may be seen.
+        state = state.copy(gallery = Gallery(all.filter { it.id != 5L }, some = true))
+        rule.waitForIdle()
+        add(2, 9)
+        rule.onNodeWithText("Show more").performClick()
+        rule.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("more", "closed"), done)
+        state = state.copy(gallery = Gallery(emptyList()))
+        rule.onNodeWithText("There are no photos here yet").assertExists()
+        // Someone has a question.
+        state = states.getValue("25-far-asked").copy(gallery = Gallery(all))
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithText("Photos").assertDoesNotExist()
+    }
+
+    @Test fun `there's something to paste, and text that arrived can be copied`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(states.getValue("04-idle"))
+        rule.setContent { FilexScreen(state, Actions(paste = { done += "paste" }, copyText = { done += "copy ${it.name}"; it.name != "long.txt" }, open = { done += "open ${it.name}" })) }
+        rule.onNodeWithText("Paste").assertDoesNotExist()
+        state = state.copy(pastes = true)
+        rule.onNodeWithText("Paste").performClick()
+        state = states.getValue("11-got").copy(received = listOf(Received(Uri.EMPTY, "bbc.co.uk.txt", "text/plain")))
+        rule.onNodeWithText("Copy").performClick()
+        rule.onNodeWithText("Copied").assertExists()
+        rule.onNodeWithText("Open").performClick()
+        assertEquals(listOf("paste", "copy bbc.co.uk.txt", "open bbc.co.uk.txt"), done)
+        state = state.copy(received = listOf(Received(Uri.EMPTY, "a.pdf", "application/pdf")))
+        rule.onNodeWithText("Copy").assertDoesNotExist()
     }
 
     @Test fun `an app that arrived can be installed`() {

@@ -12,6 +12,7 @@ import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Stage
 import app.filex.core.Streams
+import app.filex.core.There
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -57,6 +58,8 @@ class HubTest {
         /** How long it takes to read a piece, in milliseconds. */
         @Volatile var pause = 0L
         @Volatile var progress: Progress? = null
+        /** What's there already is left out, and it takes a while to find that out. */
+        @Volatile var skips = false
         val hub: Hub = Hub(
             this, this, { exec.execute(it) }, { System.nanoTime() / 1_000_000 },
             disk = {
@@ -66,6 +69,8 @@ class HubTest {
                     override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as ByteArray) {
                         override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { Thread.sleep(pause) }
                     }
+                    override val skips get() = this@Pc.skips
+                    override fun there(files: List<Msg.Meta>, first: Boolean) = files.map { f -> saved[f.name]?.let { listOf(There(1) { open(it) }) }.orEmpty() }
                     override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
                 }
             },
@@ -120,6 +125,31 @@ class HubTest {
             assertEquals(what, listOf(Outcome.DONE, Outcome.DONE), listOf(from.progress?.outcome, to.progress?.outcome))
             assertArrayEquals(what, film, to.saved["film.mkv"])
             assertEquals("one is left, $what", listOf(1, 1), listOf(a.ready, b.ready))
+        }
+    }
+
+    @Test fun `finding out what's there already isn't cut off by that either`() {
+        for (old in listOf(true, false)) for (new in listOf(true, false)) for (sends in listOf(true, false)) for (stops in listOf(false, true)) {
+            val what = "first made by a: $old, then by a: $new, a sends: $sends, stops: $stops"
+            val a = Pc('a', 5_000)
+            val b = Pc('b', 5_000)
+            val film = Random.nextBytes(3_000_000)
+            for (p in listOf(a, b)) { p.skips = true; p.pause = 20; p.saved["film.mkv"] = film }
+            Way().connect(if (old) a else b, if (old) b else a)
+            until("connected, $what") { a.ready == 1 && b.ready == 1 }
+            Thread.sleep(200)
+            val (from, to) = if (sends) a to b else b to a
+            from.on { assertTrue(hub.ready.single().link.session!!.send(listOf(OutFile(film, "film.mkv", "video/x-matroska", film.size.toLong())))) }
+            until("checking, $what") { from.progress?.checking == true }
+            Thread.sleep(200)
+            if (stops) from.on { hub.ready.single().link.session!!.cancel() }
+            Thread.sleep(100)
+            Way().connect(if (new) a else b, if (new) b else a)
+            if (stops) Thread.sleep(300) else {
+                until("over, $what") { from.progress?.finished == true }
+                assertEquals(what, listOf(Outcome.DONE, 0, 1), from.progress!!.run { listOf(outcome, count, already) })
+            }
+            until("one is left, $what") { a.ready == 1 && b.ready == 1 }
         }
     }
 
