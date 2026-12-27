@@ -925,8 +925,16 @@ class PhoneAndPcTest {
         assertEquals(listOf("Pictures/a.jpg", "Pictures/b.heic", "Songs/Holocene/Disc 1/1.flac", "Songs/Holocene/cover.jpg", "drive"), at.all())
         assertEquals(listOf("Trip/d.jpg", "c.txt", "film.mkv"), pc.store.folder.all())
         assertEquals("Saved in Pictures, Filex and Songs.", pc.state.words().second)
-        // As it was.
-        pc.on { finish(); setFolderFor(Sort.PHOTOS, null) }
+        // A folder that the sender picks counts more than the type.
+        val pictures = pc.state.places.first { it.folder.name == "Pictures" }
+        assertEquals("they're all folders to pick, too", listOf("Pictures", "Songs", "Films"), pc.state.places.map { it.spot.name })
+        pc.on { finish(); setMayPick(phone.myId, true) }
+        phone.on { assertTrue(link.session!!.send(listOf(f("tune.flac", "audio/flac").copy(place = pictures.spot.id)))) }
+        until("where it was sent") { File(at, "Pictures/tune.flac").exists() }
+        // Without its folder, a type goes with everything else again.
+        until("done") { pc.state.progress?.finished == true }
+        pc.on { finish(); removePlace(pictures.spot.id) }
+        assertEquals(setOf(Sort.VIDEOS, Sort.MUSIC), pc.state.sorts.keys)
         phone.on { assertTrue(link.session!!.send(listOf(f("e.jpg", "image/jpeg")))) }
         until("with the rest") { pc.got("e.jpg") != null }
     }
@@ -997,6 +1005,11 @@ class PhoneAndPcTest {
         assertEquals("Trip/Day 2 2.jpg", File(to, "Trip/Day 2/2.jpg").readText())
         assertEquals("nothing left behind", emptyList<String>(), pc.store.folder.walkTopDown().drop(1).map { it.name }.toList())
         assertEquals("Saved in the Memories folder in ${to.parentFile.name}.", pc.state.words().second)
+        // The list of recent ones knows where they went, also after a restart.
+        val recent = pc.state.recent.single()
+        assertEquals(listOf("Find X9 Ultra", 3, to.path), listOf(recent.from, recent.count, File(recent.files[0].ref).parent))
+        assertTrue(recent.files.all { File(it.ref).isFile })
+        until("written") { app.filex.core.Recents(File(pc.store.folder.parentFile.parentFile, "recent.json")).all == listOf(recent) }
         // To a drive that isn't there: they stay.
         val blocked = File(to, "a.jpg/no")
         pc.on { move("no", blocked) }
@@ -1016,12 +1029,14 @@ class PhoneAndPcTest {
             setSpotsOf(a, listOf(app.filex.core.Spot("9", "There")))
         }
         val s = Store(home)
-        assertEquals(listOf("Mémoires, 2026 = \u2728" to File("/x/y=z, w"), "Uni" to File("/u")), s.places.map { it.spot.name to it.folder })
+        // The folder for music was set before those were places as well.
+        assertEquals(listOf("Mémoires, 2026 = \u2728" to File("/x/y=z, w"), "Uni" to File("/u"), "m" to File("/m")), s.places.map { it.spot.name to it.folder })
+        assertEquals("only once", s.places, Store(home).places)
         assertEquals(File("/m"), s.folderFor(Sort.MUSIC))
-        assertEquals(listOf("01", "02"), s.spots(a).map { it.id })
+        assertEquals(listOf("Mémoires, 2026 = \u2728", "Uni", "m"), s.spots(a).map { it.name })
         assertEquals("nobody else", emptyList<Any>(), s.spots("b".repeat(16)))
         assertEquals("There", s.spotsOf(a).single().name)
         s.forgetAll()
-        assertEquals("the places stay, and who could pick them doesn't", listOf(2, 0, 0), listOf(s.places.size, s.spots(a).size, s.spotsOf(a).size))
+        assertEquals("the places stay, and who could pick them doesn't", listOf(3, 0, 0), listOf(s.places.size, s.spots(a).size, s.spotsOf(a).size))
     }
 }

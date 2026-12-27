@@ -4,14 +4,17 @@ import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import app.filex.core.Ask
 import app.filex.core.BumpDetector
+import app.filex.core.Kept
 import app.filex.core.Link
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
+import app.filex.core.Recent
 import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.bundles
+import app.filex.core.top
 
 /** One of the computers, with its connection's number. */
 data class Computer(val id: Int, val link: LinkState, val peer: String? = null) {
@@ -22,8 +25,11 @@ data class Computer(val id: Int, val link: LinkState, val peer: String? = null) 
 data class Received(
     val uri: Uri, val name: String, val mime: String,
     val dir: String = "", val where: String = "", val kind: Kind = Kind.FILES,
+    /** The connection that it came over. */
+    val over: String = "",
 ) {
     val isApp get() = name.endsWith(".apk", ignoreCase = true)
+    fun kept() = Kept(uri.toString(), name, mime, top(dir), where)
 }
 
 /** Where the things that just arrived were moved to. [kind] is what they are, if they're all the same. */
@@ -102,9 +108,13 @@ data class UiState(
     val progress: Progress? = null,
     /** Bytes per second, or 0 while that isn't known. */
     val speed: Long = 0,
+    /** Why it's slower than before, if that's clear. */
+    val slow: String? = null,
     val peer: Stage? = null,
     val peerImages: Map<Int, ImageBitmap> = emptyMap(),
     val received: List<Received> = emptyList(),
+    /** What arrived lately, also after it has left the screen. */
+    val recent: List<Recent> = emptyList(),
     /** How many of them have been moved to another folder so far, while that goes on. */
     val moving: Int? = null,
     val moved: Moved? = null,
@@ -190,6 +200,8 @@ data class UiState(
     val share get() = if (!gathering) progress?.share ?: 0f else sharing.sumOf { it.totalBytes }.let { all -> if (all > 0) (sharing.sumOf { it.doneBytes }.toFloat() / all).coerceIn(0f, 1f) else 0f }
 
     /** Whether this phone is connected and has nothing to do, so that it can join someone who asks several to come. */
+    /** Whether the chosen files are still needed. */
+    val holds get() = files.isNotEmpty() || adding || progress?.let { it.sending && !it.finished } == true || people.any { it.waiting > 0 }
     val idle get() = link is LinkState.Ready && !gathering && files.isEmpty() && !armed && peer == null && progress?.finished != false && moving == null
     private val connectingWifi get() = via == Engine.PHONE && (link as? LinkState.Ready)?.joining == true
     val phoneName get() = (link as? LinkState.Ready)?.name
@@ -301,7 +313,7 @@ data class UiState(
                 val left = p!!.totalBytes - p.doneBytes
                 val pace = if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else if (connectingWifi && p.doneBytes == 0L) "Connecting Wi-Fi first" else "Starting"
                 val which = if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file"
-                (if (p.sending) "Sending" else "Getting") to pace + which
+                (if (p.sending) "Sending" else "Getting") to pace + which + (slow?.let { "\n$it" } ?: "")
             }
             Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}."
             Scene.GOT -> when {

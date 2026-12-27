@@ -37,6 +37,22 @@ class BackgroundTest {
         assertTrue(shadowOf(service).isStoppedBySelf)
     }
 
+    @Test fun `it says why a transfer got slow, but only when it did and the phone knows`() {
+        assertEquals("Your phone is hot, which slows it down", Slow.reason(2, 2_437, 50))
+        assertEquals("Your phone is on 2.4 GHz Wi-Fi, which is slow", Slow.reason(0, 2_437, 50))
+        assertEquals("Your phone's Wi-Fi signal is weak here", Slow.reason(1, 5_180, 87))
+        assertEquals(null, Slow.reason(1, 5_180, 1_200))
+        assertEquals(null, Slow.reason(0, 0, 0))
+        shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setCurrentThermalStatus(3)
+        val slow = Slow(app)
+        fun say(mb: Double, second: Int) = slow.why((mb * 1e6).toLong(), second * 1_000L, home = true)
+        assertEquals(List(4) { null }, listOf(say(0.0, 0), say(40.0, 1), say(5.0, 2), say(5.0, 6)))
+        assertEquals("Your phone is hot, which slows it down", say(5.0, 8))
+        assertEquals("also when nothing moves", "Your phone is hot, which slows it down", say(0.0, 9))
+        assertEquals("fast again", null, say(30.0, 10))
+        assertEquals("a dip isn't worth a word", null, say(5.0, 11))
+    }
+
     @Test fun `a phone stays awake for as long as files are moving, however long that takes`() {
         LinkService.note.value = LinkService.Note("Getting 1 file from Oppo", "", 10)
         val service = Robolectric.buildService(LinkService::class.java, Intent()).create().startCommand(0, 1)

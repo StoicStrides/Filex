@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.filex.core.Kept
 import app.filex.core.LinkState
 import app.filex.core.top
 import kotlinx.coroutines.delay
@@ -142,6 +143,10 @@ class Actions(
     val setLook: (Look) -> Unit = {},
     val addTile: () -> Unit = {},
     val open: (Received) -> Unit = {},
+    /** These two give what to say when that isn't possible. */
+    val openRecent: (Kept) -> String? = { null },
+    val showRecent: (Kept) -> String? = { null },
+    val clearRecent: () -> Unit = {},
     val feel: Feel = object : Feel {},
 )
 
@@ -168,6 +173,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     val scope = rememberCoroutineScope()
     val scene = s.scene
     var settings by rememberSaveable { mutableStateOf(false) }
+    var recent by rememberSaveable { mutableStateOf(false) }
     val theirs = scene == Scene.PEER_ARMED || scene == Scene.ASKED || scene == Scene.GETTING || scene == Scene.GOT
     // The sender's colours flow into the phone that receives.
     val colors = if (theirs && s.peerGlow.size == 4) s.peerGlow.map { Color(it) } else s.look.colors
@@ -314,6 +320,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                         linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp, fontWeight = FontWeight.Medium,
                     )
+                    if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Quiet("Recent", act.feel) { recent = true }
                     if (s.allowed) Quiet("Settings", act.feel) { settings = true }
                 }
                 Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
@@ -353,6 +360,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     BackHandler(scene == Scene.MEET, act.stopMeeting)
     BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
     if (settings) Settings(s, act) { settings = false }
+    if (recent) Recents(s, act) { recent = false }
 }
 
 /** Who is connected. While choosing, the names above the files say so already. */

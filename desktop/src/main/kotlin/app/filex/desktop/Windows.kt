@@ -264,6 +264,28 @@ internal class Folders {
     }
 }
 
+/**
+ * Opens a file the way a double click does. Java's own way refuses programs and installers. Windows can take its time
+ * over it, or ask something first, so [failed] is told later.
+ */
+fun openLike(f: File, failed: () -> Unit) {
+    thread(name = "filex-open", isDaemon = true) {
+        val opened = runCatching {
+            if (!onWindows) java.awt.Desktop.getDesktop().open(f) else {
+                val shell = Native("shell32")
+                // Some programs only open from a thread that has been set up for it.
+                val said = Native("ole32").numbers("CoInitializeEx", 'I', "LI").invokeWithArguments(0L, 6) as Int
+                val how = shell.numbers("ShellExecuteW", 'L', "LLLLLI")
+                    .invokeWithArguments(0L, 0L, shell.address(shell.text(f.absolutePath)), 0L, shell.address(shell.text(f.absoluteFile.parent)), 1) as Long
+                if (said >= 0) Native("ole32").numbers("CoUninitialize", 'I', "").invokeWithArguments()
+                // Up to 32 are problems. 5 is also what it says when the person changes their mind.
+                check(how > 32 || how == 5L) { "Windows says $how" }
+            }
+        }
+        if (opened.isFailure) failed()
+    }
+}
+
 /** Starting along with Windows, for this person only. */
 class Startup(private val program: String? = System.getProperty("jpackage.app-path"), private val name: String = "Filex") {
     val possible get() = onWindows && program != null

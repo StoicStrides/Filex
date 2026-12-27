@@ -94,11 +94,14 @@ import app.filex.PlacePeople
 import app.filex.Spots
 import app.filex.Mode
 import app.filex.Quiet
+import app.filex.RecentList
 import app.filex.Scene
 import app.filex.Stack
 import app.filex.Stream
+import app.filex.Tag
 import app.filex.Targets
 import app.filex.Tick
+import app.filex.core.Kept
 import app.filex.core.LinkState
 import app.filex.core.Spot
 import app.filex.files
@@ -140,9 +143,8 @@ class DeskActions(
     val forgetAll: () -> Unit = {},
     val setLook: (Look) -> Unit = {},
     val pickFolder: () -> Unit = {},
-    /** Asks for a folder for one type of file, or puts that type with everything else again. */
-    val pickFolderFor: (Sort) -> Unit = {},
-    val resetFolderFor: (Sort) -> Unit = {},
+    /** Has one type of file go to one of the folders by itself, or with everything else again. */
+    val sortInto: (Sort, Place?) -> Unit = { _, _ -> },
     val addPlace: () -> Unit = {},
     val renamePlace: (id: String, name: String) -> Unit = { _, _ -> },
     val removePlace: (id: String) -> Unit = {},
@@ -156,6 +158,10 @@ class DeskActions(
     val setStartsWithWindows: (Boolean) -> Unit = {},
     val open: (File) -> Unit = {},
     val showFolder: () -> Unit = {},
+    /** These two give what to say when that isn't possible. */
+    val openRecent: (Kept) -> String? = { null },
+    val showRecent: (Kept) -> String? = { null },
+    val clearRecent: () -> Unit = {},
 )
 
 /** Computers have nothing to shake. */
@@ -175,9 +181,13 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     val tone = if (dark) Dark else Light
     val scheme = if (dark) darkColorScheme(primary = tone.ink, surface = tone.back) else lightColorScheme(primary = tone.ink, surface = tone.back)
     var settings by remember { mutableStateOf(false) }
+    var recent by remember { mutableStateOf(false) }
     MaterialTheme(scheme) {
         CompositionLocalProvider(LocalTone provides tone) {
-            Place(s, act, over, peerDrag) { settings = true }
+            Place(s, act, over, peerDrag, { recent = true }) { settings = true }
+            AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+                DeskRecent(s, act) { recent = false }
+            }
             AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskSettings(s, act, version) { settings = false }
             }
@@ -189,7 +199,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
 }
 
 @Composable
-private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, settings: () -> Unit) {
+private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, recent: () -> Unit, settings: () -> Unit) {
     val tone = LocalTone.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -277,6 +287,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text(if (scene == Scene.CHOSEN || s.names.isEmpty()) "Filex" else s.names.list(), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Quiet("Recent", Still, recent)
                 Quiet("Settings", Still, settings)
             }
             Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
@@ -286,15 +297,15 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             Controls(s, scene, act) { launchFiles(500f) }
             Spacer(Modifier.height(28.dp))
         }
-        Box(
-            // Starts below the top line: anything here gets the clicks instead of what's underneath.
+        // Only while there's something to pull: anything here gets the clicks instead of what's underneath.
+        if (scene == Scene.ARMED) Box(
             Modifier.padding(top = 72.dp).fillMaxWidth().height(tall * 0.62f - 72.dp).draggable(
                 rememberDraggableState { dy ->
                     val pull = if (dy < 0 && y.value <= rest) dy * 0.25f else dy
                     val to = y.value + pull
                     scope.launch { y.snapTo(to) }
                 },
-                Orientation.Vertical, enabled = scene == Scene.ARMED,
+                Orientation.Vertical,
                 onDragStopped = { speed ->
                     if (y.value - rest > high * 0.17f || speed > high * 1.1f) launchFiles(speed) else y.animateTo(rest, spring(0.5f, 300f), speed)
                 },
@@ -491,23 +502,23 @@ private fun Address(act: DeskActions) {
 }
 
 @Composable
-private fun FolderRow(title: String, path: String, reset: (() -> Unit)?, change: () -> Unit) {
+private fun FolderRow(title: String, path: String, change: () -> Unit) {
     val tone = LocalTone.current
     Row(
-        Modifier.fillMaxWidth().clickable(onClickLabel = "Pick a folder", role = Role.Button, onClick = change).padding(start = 18.dp, end = if (reset == null) 18.dp else 4.dp, top = 10.dp, bottom = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Pick a folder", role = Role.Button, onClick = change).padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text(path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         }
-        if (reset != null) Quiet("Reset", Still, reset) else Text("Change", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text("Change", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
-/** One of the person's own places. Its name can be typed over. */
+/** One of the person's own folders, with what goes there by itself. Its name can be typed over. */
 @Composable
-private fun PlaceRow(p: Place, act: DeskActions) {
+private fun PlaceRow(p: Place, sorts: Map<Sort, File>, act: DeskActions) {
     val tone = LocalTone.current
     var name by remember { mutableStateOf(p.spot.name) }
     val now by rememberUpdatedState(name)
@@ -520,12 +531,35 @@ private fun PlaceRow(p: Place, act: DeskActions) {
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             BasicTextField(
-                name, { name = it.take(40) }, Modifier.fillMaxWidth().semantics { contentDescription = "Name of this place" }, singleLine = true,
+                name, { name = it.take(40) }, Modifier.fillMaxWidth().semantics { contentDescription = "Name of this folder" }, singleLine = true,
                 textStyle = TextStyle(color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium), cursorBrush = SolidColor(tone.ink),
             )
             Text(p.folder.path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         }
         Quiet("Remove", Still) { act.removePlace(p.spot.id) }
+    }
+    Row(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
+        for (sort in Sort.entries) (sorts[sort] == p.folder).let { on -> Tag(sort.title, on) { act.sortInto(sort, p.takeIf { !on }) } }
+    }
+}
+
+/** What arrived lately. */
+@Composable
+fun DeskRecent(s: DeskState, act: DeskActions, close: () -> Unit) {
+    val tone = LocalTone.current
+    Column(
+        // Takes the clicks, so that nothing underneath gets them.
+        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Recent", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Quiet("Done", Still, close)
+            }
+            RecentList(s.recent, Still, act.openRecent, act.showRecent)
+            Box(Modifier.fillMaxWidth().padding(bottom = 24.dp), Alignment.Center) { Quiet("Clear this list", Still) { act.clearRecent(); close() } }
+        }
     }
 }
 
@@ -545,17 +579,13 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             LookSettings(s.look, Still, haptics = false, act.setLook)
             Heading("Where files go")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
-                for (sort in Sort.entries) FolderRow(sort.title, s.sorts[sort]?.path ?: "With everything else", if (sort in s.sorts) ({ act.resetFolderFor(sort) }) else null) { act.pickFolderFor(sort) }
-                FolderRow("Everything else", s.folder.path, null, act.pickFolder)
+                for (p in s.places) key(p.spot.id) { PlaceRow(p, s.sorts, act) }
+                FolderRow(if (s.sorts.isEmpty()) "Everything" else "Everything else", s.folder.path, act.pickFolder)
             }
-            Heading("Your places")
-            Text("Pick one of these when you send something here from another device. It only gets to see the name.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-            if (s.places.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
-                for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
-            }
-            Big("Add a place", Still, main = false, onClick = act.addPlace)
+            Big("Add a folder", Still, main = false, onClick = act.addPlace)
+            if (s.places.isNotEmpty()) Text("Turn on what goes to a folder by itself. When you send from another device, you can also pick a folder there.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
-                Heading("Who can pick a place")
+                Heading("Who can pick a folder")
                 PlacePeople(s.people, Still, act.setMayPick)
             }
             Heading("When you copy something here")

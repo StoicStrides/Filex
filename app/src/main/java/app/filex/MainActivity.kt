@@ -16,6 +16,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.service.quicksettings.TileService
@@ -32,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.core.os.BundleCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.filex.core.Kept
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -59,10 +61,12 @@ class MainActivity : ComponentActivity() {
 
     /** Android takes the place out of photos that are shared, unless it may be read. What was shared waits for the answer. */
     private var shared = emptyList<Uri>()
+    /** Who was picked in the share menu, if anyone. */
+    private var sharedTo: String? = null
     private val askForPlaces = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
         // Android says no by itself when it's asking something else already. That can be asked again another time.
         if (yes || shouldShowRequestPermissionRationale(PLACES)) vm.askedForPlaces = true
-        add(shared)
+        vm.add(shared, sharedTo)
         shared = emptyList()
     }
 
@@ -142,6 +146,9 @@ class MainActivity : ComponentActivity() {
                     addTile = { addTile(FilexTile::class.java, "Filex", R.drawable.ic_filex) },
                     addClipTile = { addTile(ClipTile::class.java, "Send clipboard", R.drawable.ic_clip) },
                     open = ::open,
+                    openRecent = ::openRecent,
+                    showRecent = ::showRecent,
+                    clearRecent = vm::clearRecent,
                     feel = vm.haptics,
                 ),
             ) { vm.peerDrag.floatValue }
@@ -193,13 +200,15 @@ class MainActivity : ComponentActivity() {
         }
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         when {
-            uris.isNotEmpty() ->
+            uris.isNotEmpty() -> {
+                sharedTo = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)
                 if (uris.any { it.authority == MediaStore.AUTHORITY } && checkSelfPermission(PLACES) != PackageManager.PERMISSION_GRANTED && !vm.askedForPlaces) {
                     shared += uris
                     askForPlaces.launch(PLACES)
                 } else {
-                    vm.add(uris)
+                    vm.add(uris, sharedTo)
                 }
+            }
             !text.isNullOrBlank() && vm.state.value.hasPc -> vm.sendClip(text)
             else -> vm.notice("Text and links can only go to a computer. You can pair one in Settings.")
         }
@@ -225,6 +234,21 @@ class MainActivity : ComponentActivity() {
         ) { result ->
             if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) vm.notice("$name is already in Quick Settings")
         }
+    }
+
+    /** Something that arrived earlier. Gives what to say when that isn't possible. */
+    private fun openRecent(k: Kept): String? {
+        val uri = Uri.parse(k.ref)
+        if (!vm.has(uri)) return GONE
+        open(Received(uri, k.name, k.mime, k.dir, k.where))
+        return null
+    }
+
+    private fun showRecent(k: Kept): String? {
+        val uri = Uri.parse(k.ref)
+        if (!vm.has(uri)) return GONE
+        val shows = vm.folderOf(uri)?.let { runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(it, DocumentsContract.Document.MIME_TYPE_DIR)) }.isSuccess } == true
+        return if (shows) null else "It's in ${k.where.ifEmpty { "the Filex folder" }}"
     }
 
     private fun open(file: Received) {

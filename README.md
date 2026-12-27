@@ -27,6 +27,10 @@ arrives it can be moved to another folder, and **Settings** has a place to save 
 Photos keep their location too. When you share them from another app, Android takes it out unless you allow Filex to have
 it, so say yes when it asks the first time. In a folder that you picked yourself, Android gives files today's date.
 
+**Recent**, at the top, has what arrived lately, to open it or find its folder. The list stays on that device.
+
+Your paired devices also show up by name in Android's share menu. Once files are on their way, Filex can be swiped away.
+
 Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
 ## With a Windows PC
@@ -37,8 +41,8 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colou
 3. Check that both show the same code.
 
 Drop files on the window to send them to the phone, or choose files on the phone and swipe up.
-They arrive in `Downloads\Filex`, or wherever you say under **Where files go** in Settings, with a folder for each type
-if you like. After something arrives it can be moved. Closing the window keeps Filex by the clock, so the phone can reach it.
+They arrive in `Downloads\Filex`. After something arrives it can be moved. Closing the window keeps Filex by the clock, so
+the phone can reach it.
 
 A phone can be connected to several computers at once, and picks which one to send to.
 
@@ -48,9 +52,10 @@ PC, Filex can start along with Windows.
 **From one PC to another:** in Settings, click **Pair another PC** on both, and check that both show the same code.
 If Windows asks, allow Filex. When there's more than one device around, pick who gets the files.
 
-**Your places:** in Settings on the PC, add folders like "Memories" or "Uni work", and turn on who may pick them. When one
-of those devices sends something to that PC, nearby or far away, it can pick a place for it, even while the PC is off. It
-only sees the names. If a place is on a drive that isn't there, the files go where everything else goes.
+**Where files go:** in Settings on the PC, add folders like "Memories" or "Uni work", and turn on whether photos, videos or
+music go there by themselves. Under **Who can pick a folder**, turn on the devices that may choose one of them when they send
+something, nearby or far away, even while the PC is off. That counts more than the type, and they only see the names. If a
+folder is on a drive that isn't there, the files go where everything else goes.
 
 **Copied text:** in Settings on the PC, choose **Send it to my devices**. Another PC needs that on too. Below it, turn off
 any device that shouldn't get it. From the phone it takes one tap,
