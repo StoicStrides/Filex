@@ -11,7 +11,7 @@ import java.io.File
 
 /**
  * The Filex on this phone. Android asks the person before it replaces it, and checks for itself who the new one is from.
- * [screen] is Filex on the screen, if it's there. When the installer comes from there, Android lets Filex open again.
+ * [screen] is Filex on the screen, if it's there, so that the installer opens on top of that.
  */
 fun itself(app: Context, screen: () -> Context? = { null }): Itself {
     val packages = app.packageManager
@@ -30,8 +30,6 @@ fun itself(app: Context, screen: () -> Context? = { null }): Itself {
             val from = screen()
             (from ?: app).startActivity(
                 Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(app, "${app.packageName}.files", file), "application/vnd.android.package-archive")
-                    // Android's installer makes way for Filex when it's done, instead of saying so.
-                    .putExtra(Intent.EXTRA_RETURN_RESULT, true)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or if (from == null) Intent.FLAG_ACTIVITY_NEW_TASK else 0),
             )
         },

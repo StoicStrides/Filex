@@ -3,7 +3,7 @@
 [57]
 Filex can skip files that are already there, instead of saving them twice. Turn it on in Settings on the device that gets them.
 Copy connections: connect one of your devices with the others, without pairing them one by one. It’s near the bottom of Settings, and everyone is asked first.
-Filex opens again after an update.
+PC: Filex opens again after an update.
 [56]
 Your devices can update each other. When one has a newer Filex, the rest get an Update button, nearby or far away.
 PC: Drop the Filex-all download on Filex to update this PC and pass the right version on to your other devices.

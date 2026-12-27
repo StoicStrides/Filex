@@ -419,8 +419,8 @@ class Engine(
         if (System.currentTimeMillis() - prefs.updatingAt !in 0..600_000) return
         prefs.updatingAt = 0
         runCatching { app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        // Not every phone allows that, and those that don't say nothing.
-        handler.postDelayed({ if (!visible) LinkService.tell(app, "Filex is up to date", "Tap to open it.", asks = true) }, 3_000)
+        // Most phones don't allow that, and say nothing. Their installer has a button for it, and this is for when that was missed.
+        handler.postDelayed({ if (!visible) LinkService.tell(app, "Filex is up to date", "Tap to open it.", asks = true) }, 15_000)
     }
 
     /** Gets the newer version that another device has, or installs it. */
