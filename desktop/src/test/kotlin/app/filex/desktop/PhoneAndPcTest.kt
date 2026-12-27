@@ -662,6 +662,112 @@ class PhoneAndPcTest {
         }
     }
 
+    // --- The queue -------------------------------------------------------------------------
+
+    /** A computer with another computer and a phone around, that's sending something big to the other computer. */
+    private fun busyDesk(size: Int = 400): Triple<Pc, Pc, Phone> {
+        val (desktop, laptop) = twoPcs().pair()
+        val phone = Phone(callPortHere = desktop.calls)
+        phone.on { link.pairNew() }
+        desktop.on { pairNew() }
+        until("the phone's code") { phone.state is LinkState.Code && desktop.state.scene == Scene.CODE }
+        phone.on { link.answerCode(true) }
+        desktop.on { answerCode(true) }
+        until("both are there") { desktop.state.connected.size == 2 }
+        val big = tmp.newFile("big.bin").apply { outputStream().use { o -> repeat(size) { o.write(ByteArray(1_000_000)) } } }
+        desktop.on { add(listOf(big)) }
+        until("chosen") { desktop.state.files.size == 1 && !desktop.state.adding }
+        desktop.on { aim(state.connected.first { it.computer }.id); settle(true); send() }
+        until("moving") { (desktop.state.progress?.doneBytes ?: 0) > 0 }
+        return Triple(desktop, laptop, phone)
+    }
+    private fun Pc.then(name: String, size: Int, computer: Boolean): ByteArray {
+        val data = Random.nextBytes(size)
+        val f = File(tmp.newFolder(), name).apply { writeBytes(data) }
+        on { add(listOf(f)) }
+        until("$name is picked") { state.next?.files?.singleOrNull()?.name == name }
+        on { queue.pick(state.targets.first { it.screen == computer }) }
+        assertNull(state.next)
+        return data
+    }
+
+    @Test fun `what's picked during a transfer goes after it, to the right one and in the right order`() {
+        val (desktop, laptop, phone) = busyDesk()
+        val names = listOf("1.jpg" to false, "2.jpg" to true, "3.jpg" to false, "4.jpg" to true)
+        val data = names.map { (name, computer) -> desktop.then(name, 700_000, computer) }
+        assertEquals("they wait", names.map { it.first }, desktop.state.queue.map { it.files[0].name })
+        assertEquals("nothing is mixed up with what's on its way", listOf("big.bin"), desktop.state.files.map { it.name })
+        until("all of them", 60) { phone.saved.size == 2 && laptop.got("4.jpg")?.size == 700_000 }
+        for ((i, n) in names.withIndex()) {
+            assertArrayEquals(data[i], if (n.second) laptop.got(n.first) else phone.saved[n.first])
+            assertNull(if (n.second) phone.saved[n.first] else laptop.got(n.first))
+        }
+        assertEquals(400_000_000L, File(laptop.store.folder, "big.bin").length())
+        assertTrue(File(laptop.store.folder, "2.jpg").lastModified() <= File(laptop.store.folder, "4.jpg").lastModified())
+        until("all done") { desktop.state.run { queue.isEmpty() && files.isEmpty() } }
+    }
+
+    @Test fun `something can be taken out of the queue, and stopping one starts the next`() {
+        val (desktop, laptop, phone) = busyDesk(1_000)
+        desktop.then("no.jpg", 50_000, computer = true)
+        val yes = desktop.then("yes.jpg", 50_000, computer = false)
+        desktop.on { queue.take(state.queue[0].id) }
+        // Picked, but nobody after all.
+        desktop.on { add(listOf(tmp.newFile("never.txt").apply { writeText("x") })) }
+        until("picked") { desktop.state.next != null }
+        desktop.on { queue.clear() }
+        desktop.on { cancel() }
+        until("the next one") { phone.saved.containsKey("yes.jpg") }
+        assertArrayEquals(yes, phone.saved["yes.jpg"])
+        until("all done") { desktop.state.run { queue.isEmpty() && files.isEmpty() } }
+        Thread.sleep(1_000)
+        assertNull(laptop.got("no.jpg"))
+        assertNull(laptop.got("big.bin"))
+        assertEquals(1, phone.saved.size)
+    }
+
+    @Test fun `the queue goes on without a device that isn't there, and comes back to it`() {
+        val (desktop, laptop, phone) = busyDesk()
+        val one = desktop.then("phone.jpg", 300_000, computer = false)
+        val two = desktop.then("laptop.jpg", 300_000, computer = true)
+        phone.on { link.stop() }
+        until("the other one, past the first") { laptop.got("laptop.jpg")?.size == 300_000 }
+        assertArrayEquals(two, laptop.got("laptop.jpg"))
+        until("it still waits") { desktop.state.run { queue.singleOrNull()?.files?.single()?.name == "phone.jpg" && progress?.finished != false } }
+        assertFalse("quitting asks first", desktop.on { mayQuit() })
+        desktop.on { keepGoing() }
+        phone.on { link.start() }
+        until("back, and it has it", 30) { phone.saved.containsKey("phone.jpg") }
+        assertArrayEquals(one, phone.saved["phone.jpg"])
+        until("all done") { desktop.state.queue.isEmpty() }
+    }
+
+    @Test fun `one that goes wrong says why, doesn't hold up the others, and goes again`() {
+        val (desktop, laptop, phone) = busyDesk(1_200)
+        desktop.then("gone.jpg", 300_000, computer = true)
+        val file = desktop.state.queue[0].files[0].ref as File
+        val data = file.readBytes()
+        file.delete()
+        assertEquals("the big one is still going", "big.bin", desktop.state.files.singleOrNull()?.name)
+        phone.free = false
+        val busy = desktop.then("busy.jpg", 300_000, computer = false)
+        val fine = desktop.then("fine.jpg", 300_000, computer = true)
+        until("the last one", 40) { laptop.got("fine.jpg")?.size == 300_000 }
+        assertArrayEquals(fine, laptop.got("fine.jpg"))
+        Thread.sleep(500)
+        assertEquals("what's wrong: ${desktop.state.run { "$queue $files $progress" }}", "Couldn't be read", desktop.state.queue.firstOrNull { it.files[0].name == "gone.jpg" }?.why)
+        assertTrue("the busy one just waits: ${desktop.state.queue}", desktop.state.queue.any { it.files[0].name == "busy.jpg" && it.why == null } || desktop.state.files.isNotEmpty())
+        phone.free = true
+        until("not busy any more", 30) { phone.saved.containsKey("busy.jpg") }
+        assertArrayEquals(busy, phone.saved["busy.jpg"])
+        file.writeBytes(data)
+        until("only that one") { desktop.state.queue.size == 1 }
+        desktop.on { queue.again(state.queue[0].id) }
+        until("once more") { laptop.got("gone.jpg")?.size == 300_000 }
+        assertArrayEquals(data, laptop.got("gone.jpg"))
+        until("all done") { desktop.state.queue.isEmpty() }
+    }
+
     @Test fun `far away, the other one is asked first, and files wait until it's there`() {
         val net = Internet()
         // They were paired once, but aren't on the same network now.

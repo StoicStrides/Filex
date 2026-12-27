@@ -32,6 +32,10 @@ import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanCaller
 import app.filex.core.Link
+import app.filex.Next
+import app.filex.QueueActions
+import app.filex.Queued
+import app.filex.putBack
 import app.filex.Router
 import app.filex.core.Itself
 import app.filex.core.LinkState
@@ -123,6 +127,9 @@ data class DeskState(
     val quitting: Boolean = false,
     /** Null where that isn't possible. */
     val startsWithWindows: Boolean? = null,
+    /** What goes next, in this order, and what the person is adding to that right now. */
+    val queue: List<Queued> = emptyList(),
+    val next: Next? = null,
     /** A newer version of Filex, and what changed in this one if the person hasn't seen that yet. */
     val update: Update? = null,
     val news: List<News> = emptyList(),
@@ -149,6 +156,11 @@ data class DeskState(
     private fun going(peer: String?) = Going(peer?.let { spots[it] }.orEmpty(), put, peer?.let { went[it] }.orEmpty())
     /** Where the chosen files go over there. */
     val going by lazy { going(aim?.peer) }
+    /** The same as if [n] was all that's chosen. */
+    fun of(n: Next) = copy(files = n.files, put = n.put, to = n.to?.id, toPeer = n.to?.peer, progress = null, settled = false)
+    val nextGoing get() = next?.takeIf { it.to != null }?.let { of(it).going }
+    fun there(peer: String) = connected.any { it.peer == peer }
+
     /** Whether there are folders to choose from. The usual one alone isn't a choice. */
     val picks get() = going.offered.any { it.id.isNotEmpty() }
     val asksFolder get() = scene == Scene.ARMED && picks && !settled
@@ -481,7 +493,8 @@ class Desk(
     }
 
     fun add(dropped: List<File>, asks: Boolean = true) {
-        if (dropped.isEmpty() || busy) return
+        if (dropped.isEmpty()) return
+        if (busy) return later(dropped)
         if (asks && updates != null) dropped.singleOrNull()?.takeIf { Updates.looksLike(it.name) && it.isFile }?.let {
             state = state.copy(forAll = it)
             return
@@ -518,6 +531,92 @@ class Desk(
             val inside = it.parentFile.relativeTo(root).invariantSeparatorsPath
             OutFile(it, it.name, Pictures.mime(it), it.length(), if (inside.isEmpty()) name else "$name/$inside")
         }.sortedWith(compareBy({ it.dir.lowercase() }, { it.name.lowercase() })).toList()
+    }
+
+    /** Something else is on its way, so these go after it. */
+    private fun later(dropped: List<File>) = work.execute {
+        val read = dropped.map(::read).fold(emptyList<OutFile>()) { all, part -> all + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(all) }.distinctBy(OutFile::ref)
+        main {
+            if (read.isEmpty()) return@main say("Nothing in there could be opened")
+            state = state.copy(next = Next((state.next?.files.orEmpty() + read).distinctBy(OutFile::ref).take(MOST)))
+            if (read.size > MOST) say("That's a lot, so only the first $MOST files are here")
+        }
+    }
+
+    private var lastQueued = 0
+    private var looking = false
+    /** Whether the person here has stopped what's on its way. */
+    private var stopped = false
+    private var fromQueue = false
+
+    val queue = QueueActions(
+        pick = { to ->
+            state.next?.let { n -> state = state.copy(next = n.copy(to = to, put = emptyMap())) }
+            if (state.nextGoing?.offered.orEmpty().none { it.id.isNotEmpty() }) enqueue()
+        },
+        putIn = { files, spot -> state.next?.let { n -> state = state.copy(next = n.copy(put = n.put + files.map { it.ref to spot })) } },
+        settle = {
+            state.next?.let { n -> n.to?.peer?.let { remember(it, state.of(n)) } }
+            enqueue()
+        },
+        clear = { state = state.copy(next = null) },
+        take = { id -> state = state.copy(queue = state.queue.filter { it.id != id }) },
+        again = { id ->
+            state = state.copy(queue = state.queue.map { if (it.id == id) it.copy(why = null) else it })
+            goOn()
+        },
+    )
+
+    private fun enqueue() {
+        val n = state.next ?: return
+        val to = n.to ?: return
+        state = state.copy(next = null)
+        // Whoever is far away has a queue of their own, which also waits for them.
+        if (to.id < 0) return state.of(n).let { s -> far?.get(to.id)?.send(Parcel(s.placed(), s.stage())) ?: Unit }
+        val peer = to.peer ?: hub[to.id]?.peerId ?: return
+        state = state.copy(queue = state.queue + Queued(++lastQueued, peer, to.name, n.files, n.put))
+        goOn()
+    }
+
+    /** Starts with what's next, as soon as nothing else is going on. */
+    private fun goOn() {
+        val s = state
+        // Whatever is in the way is over at some point, and doesn't always say so.
+        if (s.queue.any { it.why == null } && !looking) {
+            looking = true
+            timer.schedule({ main { looking = false; goOn() } }, 3, TimeUnit.SECONDS)
+        }
+        if (busy || s.files.isNotEmpty() || s.adding || s.peer != null || s.movingTo != null || s.progress?.finished == false) return
+        val q = s.queue.firstOrNull { it.why == null && s.there(it.peer) && now() >= it.after } ?: return
+        val to = s.connected.first { it.peer == q.peer }
+        state = s.tidied().copy(queue = s.queue - q, files = q.files, images = emptyMap(), to = to.id, toPeer = q.peer, put = q.put, settled = true)
+        loadImages()
+        show()
+        send()
+        fromQueue = true
+        if (busy) return
+        // Its connection has only just gone. It's its turn again when that's back.
+        state = state.copy(queue = listOf(q) + state.queue, files = emptyList(), to = null, toPeer = null, put = emptyMap(), notice = null)
+    }
+
+    /** One is over. Whatever didn't get there makes room for the next one, instead of holding it up. */
+    private fun afterThat(p: Progress) {
+        val s = state
+        val waits = fromQueue && (p.outcome == Outcome.LOST || p.outcome == Outcome.BUSY)
+        fromQueue = false
+        if (p.sending && s.via >= 0 && (s.queue.isNotEmpty() || waits)) {
+            val good = p.outcome == Outcome.DONE && p.failedFiles == 0
+            val peer = s.toPeer
+            if (!good && s.files.isNotEmpty() && peer != null) {
+                val rest = Queued(++lastQueued, peer, store.name(peer) ?: nameOf(s.via), s.files, s.put)
+                previews.clear()
+                state = s.copy(
+                    progress = null, files = emptyList(), images = emptyMap(), to = null, toPeer = null, put = emptyMap(), settled = false,
+                    queue = if (stopped) s.queue else s.queue.putBack(rest, p, now()),
+                )
+            }
+        }
+        goOn()
     }
 
     private fun loadImages() {
@@ -573,6 +672,7 @@ class Desk(
         hide()
         previews.clear()
         state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null, put = emptyMap(), settled = false)
+        goOn()
     }
 
     /** [position] is how far the middle of the pile is above the bottom of the window, in dp. */
@@ -599,7 +699,7 @@ class Desk(
 
     /** False when files are on their way. Then the person is asked first. */
     fun mayQuit(): Boolean {
-        if (!busy) return true
+        if (!busy && !queued) return true
         state = state.copy(quitting = true)
         onWanted()
         return false
@@ -610,12 +710,14 @@ class Desk(
     }
 
     fun cancel() {
+        stopped = true
         hub.cancel()
         far?.everyone?.forEach { if (it.link.busy) it.link.session?.cancel() }
     }
 
     fun finish() {
         state = state.tidied()
+        goOn()
     }
 
     private fun DeskState.tidied() = if (progress?.finished != true) this else {
@@ -707,12 +809,15 @@ class Desk(
     /** The person is done choosing folders, or wants to choose again. */
     fun settle(done: Boolean) {
         val peer = state.aim?.peer
-        if (done && peer != null) {
-            val went = state.going.remember(state.files)
-            store.setWentOf(peer, went)
-            state = state.copy(went = state.went + (peer to went))
-        }
+        if (done && peer != null) remember(peer, state)
         state = state.copy(settled = done)
+    }
+
+    /** What went where, for the next time. */
+    private fun remember(peer: String, s: DeskState) {
+        val went = s.going.remember(s.files)
+        store.setWentOf(peer, went)
+        state = state.copy(went = state.went + (peer to went))
     }
 
     /** Gives a device another name here, or this computer everywhere, which [peer] is null for. Nothing at all brings back its own. */
@@ -840,7 +945,8 @@ class Desk(
     }
 
     /** Whether something is waiting for someone, so that Filex shouldn't be quit just by closing the window. */
-    val waits get() = far?.waits == true
+    val waits get() = far?.waits == true || queued
+    private val queued get() = state.queue.any { it.why == null }
 
     private fun sendFar(id: Int) {
         val s = state
@@ -985,7 +1091,10 @@ class Desk(
             hub.at(id)?.let { a -> store.addresses = (listOf(a) + store.addresses).distinct().take(4).also { caller.known = it } }
             reach()
             // Its connection is still settling in, so let that finish first.
-            main { if (this@Desk.state.aim?.id == id && shown != id) show() }
+            main {
+                if (this@Desk.state.aim?.id == id && shown != id) show()
+                goOn()
+            }
         }
 
         override fun onBump() = Unit
@@ -1089,6 +1198,7 @@ class Desk(
             pace.clear()
             shownAt = 0
             tidyRound++
+            stopped = false
         }
         pace.addLast(now to progress.doneBytes)
         while (pace.size > 2 && now - pace.first().first > 3_000) pace.removeFirst()
@@ -1104,7 +1214,10 @@ class Desk(
         )
         if (progress.finished) {
             // Someone far away may have been waiting for this one to finish.
-            main { far?.go() }
+            main {
+                afterThat(progress)
+                far?.go()
+            }
             val bad = state.scene == Scene.TROUBLE
             if (bad) state.words().let { (title, detail) -> onTell(title, detail) }
             if (!bad || aside?.finished == false) main(::showAside)

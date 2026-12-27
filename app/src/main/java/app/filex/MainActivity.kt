@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
                     update = vm::update,
                     readNews = vm::readNews,
                     passOn = vm::passOn,
+                    queue = vm.queue,
                     settle = vm::settle,
                     call = vm::call,
                     drag = vm::drag,

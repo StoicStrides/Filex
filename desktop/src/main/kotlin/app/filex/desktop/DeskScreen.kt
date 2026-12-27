@@ -100,6 +100,10 @@ import app.filex.NewsSheet
 import app.filex.Names
 import app.filex.USUAL
 import app.filex.Mode
+import app.filex.QueueActions
+import app.filex.QueueButton
+import app.filex.QueueRows
+import app.filex.QueueSheet
 import app.filex.Quiet
 import app.filex.RecentList
 import app.filex.Scene
@@ -177,6 +181,7 @@ class DeskActions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
+    val queue: QueueActions = QueueActions(),
 )
 
 /** Computers have nothing to shake. */
@@ -197,9 +202,12 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     val scheme = if (dark) darkColorScheme(primary = tone.ink, surface = tone.back) else lightColorScheme(primary = tone.ink, surface = tone.back)
     var settings by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf(false) }
+    var queue by remember { mutableStateOf(false) }
+    val moving = s.scene == Scene.SENDING || s.scene == Scene.GETTING
+    LaunchedEffect(moving) { if (!moving) queue = false }
     MaterialTheme(scheme) {
         CompositionLocalProvider(LocalTone provides tone) {
-            Place(s, act, over, peerDrag, { recent = true }) { settings = true }
+            Place(s, act, over, peerDrag, { recent = true }, { queue = true }) { settings = true }
             AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskRecent(s, act) { recent = false }
             }
@@ -207,6 +215,12 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
                 DeskSettings(s, act, version) { settings = false }
             }
             AnimatedVisibility(s.asksFolder, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { Where(s, act) }
+            AnimatedVisibility(queue && moving || s.next != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+                QueueSheet(s.queue, s.next, s.nextGoing, s.targets, s::there, Still, act.queue, close = { queue = false }) {
+                    Big("Choose files", Still, onClick = act.choose)
+                    Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
+                }
+            }
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 Quitting(s, act)
             }
@@ -218,7 +232,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
 }
 
 @Composable
-private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, recent: () -> Unit, settings: () -> Unit) {
+private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, recent: () -> Unit, queue: () -> Unit, settings: () -> Unit) {
     val tone = LocalTone.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -320,7 +334,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             Words(s, scene)
             if (scene == Scene.GOT) Arrived(s, act)
             Spacer(Modifier.height(22.dp))
-            Controls(s, scene, act) { launchFiles(500f) }
+            Controls(s, scene, act, queue) { launchFiles(500f) }
             Spacer(Modifier.height(28.dp))
         }
         // Only while there's something to pull: anything here gets the clicks instead of what's underneath.
@@ -404,7 +418,7 @@ private fun Arrived(s: DeskState, act: DeskActions) {
 }
 
 @Composable
-private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: () -> Unit) {
+private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> Unit, launchFiles: () -> Unit) {
     var moving by remember(s.received.size) { mutableStateOf(false) }
     val home = scene == Scene.IDLE || scene == Scene.SEARCHING
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
@@ -432,7 +446,10 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
             Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, s.trouble, Still, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Not now", Still, main = false, onClick = act.stopPairing)
             Scene.PEER_ARMED, Scene.PROBLEM -> Spacer(Modifier.height(48.dp))
-            Scene.SENDING, Scene.GETTING -> Big("Cancel", Still, main = false, onClick = act.cancel)
+            Scene.SENDING, Scene.GETTING -> {
+                QueueButton(s.queue, Still, queue)
+                Big("Cancel", Still, main = false, onClick = act.cancel)
+            }
             Scene.SENT -> Big("Done", Still, onClick = act.finish)
             Scene.GOT -> if (s.movingTo != null) Spacer(Modifier.height(58.dp)) else if (moving) {
                 Pills<Place?>(s.places.map { it.spot.name to it } + ("Another folder" to null), Place(Spot("", ""), s.folder), Still, wraps = true) { moving = false; act.move(it) }
@@ -456,6 +473,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
             Scene.SEARCHING -> Address(act)
             else -> {
                 Waiting(s, act)
+                QueueRows(s.queue, s::there, moving = false, Still, act.queue)
                 Big("Choose files", Still, onClick = act.choose)
                 Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
             }

@@ -265,7 +265,7 @@ class Engine(
         // Choosing photos hides the app for a moment, so keep the connection for a while. A transfer
         // carries on for as long as it takes, with LinkService keeping the phone awake.
         stopping = scope.launch {
-            do delay(60_000) while (busy || _state.value.meet?.over == false)
+            do delay(60_000) while (busy || _state.value.queued || _state.value.meet?.over == false)
             disperse()
             link.stop()
             stopPairingPc()
@@ -301,7 +301,7 @@ class Engine(
         val hoped = (if (home) listOf("your computer") else emptyList()) + away.map { it.name }
         val queue = s.people.filter { it.waiting > 0 && it.stuck == null }
         val before = LinkService.standby.value
-        LinkService.standby.value = if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty() && !far.waits) null else {
+        LinkService.standby.value = if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty() && !far.waits && !s.queued) null else {
             LinkService.Standby(if (queue.isNotEmpty()) "${files(queue.sumOf { it.waiting })} waiting for ${queue.map { it.name }.list()}" else if (hoped.isEmpty()) "Files are waiting" else if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
         }
         if ((again || before == null) && LinkService.standby.value != null) LinkService.start(app)
@@ -396,6 +396,8 @@ class Engine(
 
     /** [read] finds the files, and has something to say if that didn't go well. */
     private fun add(to: String? = null, read: () -> Pair<List<OutFile>, String?>) {
+        // Something else is on its way, so these go after it.
+        if (busy && !_state.value.gathering) return later(to, read)
         scope.launch {
             _state.update { it.tidied().copy(adding = true) }
             val (found, problem) = withContext(Dispatchers.IO) { read() }
@@ -417,6 +419,107 @@ class Engine(
             if (now.waitingForFiles) arm() else if (now.phoneName == null) now.computers.singleOrNull()?.takeIf { now.away.isEmpty() }?.let { arm(it.id) }
         }
     }
+
+    private fun later(to: String?, read: () -> Pair<List<OutFile>, String?>) {
+        scope.launch {
+            val (found, problem) = withContext(Dispatchers.IO) { read() }
+            if (problem != null) say(problem)
+            if (found.isEmpty()) return@launch
+            _state.update { s ->
+                val all = s.next?.files.orEmpty()
+                s.copy(next = Next((all + if (found[0].dir.isEmpty()) found else found.asFolder(all)).distinctBy(OutFile::ref)))
+            }
+            // Picked in the share menu already.
+            if (to != null) _state.value.run { targets.firstOrNull { if (it.id == PHONE) nearby == to else (computers.firstOrNull { c -> c.id == it.id }?.peer ?: people.firstOrNull { p -> p.id == it.id && it.id != 0 }?.peer) == to } }?.let(queue.pick)
+        }
+    }
+
+    private var lastQueued = 0
+    private var looking = false
+    /** Whether the person here has stopped what's on its way. */
+    private var stopped = false
+    private var fromQueue = false
+
+    val queue = QueueActions(
+        pick = { to ->
+            _state.update { s -> s.copy(next = s.next?.copy(to = to, put = emptyMap())) }
+            if (_state.value.nextGoing?.offered.orEmpty().none { it.id.isNotEmpty() }) enqueue()
+        },
+        putIn = { files, spot -> _state.update { s -> s.copy(next = s.next?.let { n -> n.copy(put = n.put + files.map { it.ref to spot }) }) } },
+        settle = {
+            val s = _state.value
+            s.next?.let { n -> s.of(n).let { of -> of.toPeer?.let { remember(it, of) } } }
+            enqueue()
+        },
+        clear = { _state.update { it.copy(next = null) } },
+        take = { id ->
+            _state.update { s -> s.copy(queue = s.queue.filter { it.id != id }) }
+            keepConnected()
+        },
+        again = { id ->
+            _state.update { s -> s.copy(queue = s.queue.map { if (it.id == id) it.copy(why = null) else it }) }
+            goOn()
+        },
+    )
+
+    private fun enqueue() {
+        val s = _state.value
+        val n = s.next ?: return
+        val to = n.to ?: return
+        _state.update { it.copy(next = null) }
+        val of = s.of(n)
+        // Whoever is far away has a queue of their own, which also waits for them.
+        if (to.id < 0) return far[to.id]?.send(Parcel(of.placed(), of.stage())) ?: Unit
+        val peer = of.toPeer ?: return
+        _state.update { it.copy(queue = it.queue + Queued(++lastQueued, peer, to.name, n.files, n.put)) }
+        keepConnected()
+        goOn()
+    }
+
+    /** Starts with what's next, as soon as nothing else is going on. */
+    private fun goOn() {
+        val s = _state.value
+        // Whatever is in the way is over at some point, and doesn't always say so.
+        if (s.queued && !looking) {
+            looking = true
+            handler.postDelayed({ looking = false; goOn() }, 3_000)
+        }
+        if (busy || s.gathering || s.files.isNotEmpty() || s.adding || s.peer != null || s.moving != null || s.progress?.finished == false) return
+        val q = s.queue.firstOrNull { it.why == null && s.near(it.peer) != null && SystemClock.elapsedRealtime() >= it.after } ?: return
+        tidy?.cancel()
+        _state.update { it.tidied().copy(queue = it.queue - q, files = q.files, images = emptyMap(), via = s.near(q.peer)!!, put = q.put, settled = true) }
+        show()
+        send()
+        fromQueue = true
+        scope.launch { loadImages() }
+        if (busy) return
+        // Its connection has only just gone. It's its turn again when that's back.
+        _state.update { it.copy(queue = listOf(q) + it.queue, files = emptyList(), images = emptyMap(), put = emptyMap(), settled = false, notice = null) }
+    }
+
+    /** One is over. Whatever didn't get there makes room for the next one, instead of holding it up. */
+    private fun afterThat(p: Progress) {
+        val s = _state.value
+        val waits = fromQueue && (p.outcome == Outcome.LOST || p.outcome == Outcome.BUSY)
+        fromQueue = false
+        if (p.sending && s.via >= 0 && !s.gathering && (s.queue.isNotEmpty() || waits)) {
+            val peer = s.toPeer ?: batchFor
+            if (!(p.outcome == Outcome.DONE && p.failedFiles == 0) && s.files.isNotEmpty() && peer != null) {
+                val rest = Queued(++lastQueued, peer, both.name(peer) ?: s.other, s.files, s.put)
+                val mine = stopped
+                previews.clear()
+                _state.update {
+                    it.copy(
+                        progress = null, files = emptyList(), images = emptyMap(), put = emptyMap(), settled = false,
+                        queue = if (mine) it.queue else it.queue.putBack(rest, p, SystemClock.elapsedRealtime()),
+                    )
+                }
+            }
+        }
+        goOn()
+    }
+    /** Who the last files were for, in case they've gone. */
+    private var batchFor: String? = null
 
     /** Goes on as soon as whoever was picked in the share menu is there. Android may have started Filex only just now. */
     private suspend fun aimFor(peer: String) {
@@ -488,7 +591,7 @@ class Engine(
         previews.clear()
         _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null, put = emptyMap(), settled = false) }
         // Something that's waiting for someone may still need it.
-        if (_state.value.people.none { it.waiting > 0 }) scope.launch(Dispatchers.IO) { storage.clearOutbox() }
+        if (_state.value.run { people.none { it.waiting > 0 } && queue.isEmpty() && next == null }) scope.launch(Dispatchers.IO) { storage.clearOutbox() }
     }
 
     // --- Several phones at once ------------------------------------------------------------
@@ -679,6 +782,7 @@ class Engine(
         s.toPeer?.let(names::used)
         if (s.via < 0) return sendFar()
         batch = files
+        batchFor = s.toPeer
         val going = active?.session?.send(s.placed()) == true
         if (!going) active?.stage(null)
         _state.update { it.copy(armed = false, notice = if (going) null else "The connection dropped. Try again in a moment.") }
@@ -703,13 +807,16 @@ class Engine(
     /** The person is done choosing folders, or wants to choose again. */
     fun settle(done: Boolean) {
         val s = _state.value
-        if (done) s.toPeer?.let { peer ->
-            val went = s.going.remember(s.files)
-            prefs.setWentOf(peer, went)
-            _state.update { it.copy(went = it.went + (peer to went)) }
-        }
+        if (done) s.toPeer?.let { remember(it, s) }
         _state.update { it.copy(settled = done) }
         if (s.armed) waitForSwipe()
+    }
+
+    /** What went where, for the next time. */
+    private fun remember(peer: String, s: UiState) {
+        val went = s.going.remember(s.files)
+        prefs.setWentOf(peer, went)
+        _state.update { it.copy(went = it.went + (peer to went)) }
     }
 
     /** Gives a device another name here, or this phone everywhere, which [peer] is null for. Nothing at all brings back its own. */
@@ -756,6 +863,7 @@ class Engine(
     }
 
     fun cancel() {
+        stopped = true
         link.session?.cancel()
         crowd.cancel()
         hub.cancel()
@@ -884,6 +992,7 @@ class Engine(
     fun finish() {
         tidy?.cancel()
         _state.update { it.tidied() }
+        goOn()
     }
 
     private fun UiState.tidied() = if (progress?.finished != true) this else {
@@ -1063,6 +1172,7 @@ class Engine(
             }
             // Somebody new, or with a new name.
             if (state is LinkState.Ready) reach()
+            if (state is LinkState.Ready) handler.post(::goOn)
             if (!pc) return
             keepConnected()
             // Its connection is still settling in, so let that finish first.
@@ -1269,6 +1379,7 @@ class Engine(
             pace.clear()
             slow.start()
             shownAt = 0
+            stopped = false
             tidy?.cancel()
             // In a pocket, one buzz at the end is enough.
             if (visible && !progress.sending && !progress.finished) haptics.land()
@@ -1303,7 +1414,10 @@ class Engine(
         val good = p.outcome == Outcome.DONE && p.failedFiles == 0
         if (good) haptics.done() else haptics.trouble()
         // Someone far away may have said yes in the meantime.
-        handler.post { far.go() }
+        handler.post {
+            afterThat(p)
+            far.go()
+        }
         if (!visible) _state.value.words().let { (title, detail) -> LinkService.tell(app, title, detail) }
         if (_state.value.scene != Scene.TROUBLE || aside?.finished == false) handler.post(::showAside)
         // "Sent" has nothing left to do, so it goes by itself.

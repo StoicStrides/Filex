@@ -245,7 +245,7 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
                 open = ::openFile,
                 openRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { openFile(File(k.ref)) } },
                 showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showLike(File(k.ref)) } },
-                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn,
+                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn, queue = desk.queue,
                 showFolder = { showLike(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }

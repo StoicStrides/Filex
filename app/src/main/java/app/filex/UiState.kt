@@ -136,6 +136,9 @@ data class UiState(
     val bumps: Int = 0,
     val threshold: Float = BumpDetector.NORMAL,
     val look: Look = Look(),
+    /** What goes next, in this order, and what the person is adding to that right now. */
+    val queue: List<Queued> = emptyList(),
+    val next: Next? = null,
     /** A newer version of Filex, and what changed in this one if the person hasn't seen that yet. */
     val update: Update? = null,
     val news: List<News> = emptyList(),
@@ -206,6 +209,13 @@ data class UiState(
     val toPeer get() = if (via == Engine.PHONE) nearby else if (via > 0) pcs.firstOrNull { it.id == via }?.peer else people.firstOrNull { it.id == via }?.peer
     private fun sentTo(p: Progress) = if (going.offered.isEmpty() || p.parts.isEmpty()) "" else ", in ${p.stops { going.name(it.place) ?: going.name("") ?: USUAL }.map { it.name.replaceFirstChar { c -> if (it.name == USUAL) c.lowercaseChar() else c } }.list()}"
     val going by lazy { Going(toPeer?.let { spots[it] }.orEmpty(), put, toPeer?.let { went[it] }.orEmpty()) }
+    /** The same as if [n] was all that's chosen. */
+    fun of(n: Next) = copy(files = n.files, put = n.put, via = n.to?.id ?: Engine.PHONE, progress = null, settled = false)
+    val nextGoing get() = next?.takeIf { it.to != null }?.let { of(it).going }
+    /** The number of a device that's nearby and connected. */
+    fun near(peer: String) = if (nearby == peer && link is LinkState.Ready) Engine.PHONE else computers.firstOrNull { it.peer == peer }?.id
+    val queued get() = queue.any { it.why == null }
+
     /** Whether there are folders to choose from. The usual one alone isn't a choice. */
     val picks get() = going.offered.any { it.id.isNotEmpty() }
     val asksFolder get() = scene == Scene.ARMED && picks && !settled
@@ -239,7 +249,7 @@ data class UiState(
 
     /** Whether this phone is connected and has nothing to do, so that it can join someone who asks several to come. */
     /** Whether the chosen files are still needed. */
-    val holds get() = files.isNotEmpty() || adding || progress?.let { it.sending && !it.finished } == true || people.any { it.waiting > 0 }
+    val holds get() = files.isNotEmpty() || next != null || queue.isNotEmpty() || adding || progress?.let { it.sending && !it.finished } == true || people.any { it.waiting > 0 }
     val idle get() = link is LinkState.Ready && !gathering && files.isEmpty() && !armed && peer == null && progress?.finished != false && moving == null
     private val connectingWifi get() = via == Engine.PHONE && (link as? LinkState.Ready)?.joining == true
     val phoneName get() = (link as? LinkState.Ready)?.name
