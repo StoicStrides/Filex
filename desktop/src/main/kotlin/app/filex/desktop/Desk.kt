@@ -36,9 +36,14 @@ import app.filex.core.Link
 import app.filex.Next
 import app.filex.QueueActions
 import app.filex.Queued
+import app.filex.others
 import app.filex.putBack
 import app.filex.Router
+import app.filex.core.About
 import app.filex.core.Carrier
+import app.filex.core.Copying
+import app.filex.core.Hello
+import app.filex.core.Introducer
 import app.filex.core.Itself
 import app.filex.core.LinkState
 import app.filex.core.News
@@ -113,6 +118,8 @@ data class DeskState(
     val folder: File = File("."),
     val staysOpen: Boolean = true,
     val sharesClips: Boolean = false, val sharesAll: Boolean = false,
+    /** Whether files that are there already are left out. */
+    val skips: Boolean = false,
     /** The person's own places here, for the others to pick. */
     val places: List<Place> = emptyList(),
     /** The places on other computers, by who they belong to, and which ones were picked there the last time. */
@@ -129,6 +136,8 @@ data class DeskState(
     val quitting: Boolean = false,
     /** Null where that isn't possible. */
     val startsWithWindows: Boolean? = null,
+    /** Another device would like this one to be paired with someone, and what's being copied from here. */
+    val hello: Hello? = null, val copying: List<Copying> = emptyList(),
     /** What goes next, in this order, and what the person is adding to that right now. */
     val queue: List<Queued> = emptyList(),
     val next: Next? = null,
@@ -204,7 +213,7 @@ data class DeskState(
             progress != null -> when {
                 !progress.finished -> if (progress.sending) Scene.SENDING else Scene.GETTING
                 progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0 -> Scene.SENT
-                !progress.sending && progress.doneFiles > 0 -> Scene.GOT
+                !progress.sending && progress.doneFiles + progress.already > 0 -> Scene.GOT
                 else -> Scene.TROUBLE
             }
             guest != null -> Scene.ASKED
@@ -264,19 +273,20 @@ data class DeskState(
             Scene.CHOSEN -> if (targets.isNotEmpty()) "Who's it for?" to "Click a name." else "Waiting for your phone" to "Open Filex on it and these are ready to go."
             Scene.ASKED -> guest!!.let { (who, g) -> "From ${who.name}" to (g.stage?.items?.singleOrNull()?.name ?: "${files(g.ask!!.count)}, ${size(g.ask.bytes)}") }
             Scene.PEER_ARMED -> "Something's coming" to "Swipe up on $other to send ${if (peer?.count == 1) "it" else "them"} here."
-            Scene.SENDING, Scene.GETTING -> {
+            Scene.SENDING, Scene.GETTING -> if (p!!.checking) "Checking" to "Which of ${files(p.count)} $other already has" else {
                 val left = p!!.totalBytes - p.doneBytes
                 val pace = if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else "Starting"
                 val which = (if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file") + if (people.any { it.id == via && it.straight }) ", direct" else ""
                 (if (p.sending) "Sending" else "Getting") to pace + which
             }
-            Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + (stops(p).map { it.name }.ifEmpty { null }?.let { ", in ${it.list()}" } ?: "") + "."
+            Scene.SENT -> if (p!!.count == 0) "Already there" to "$other has ${if (p.already == 1) "it" else "all ${files(p.already)}"}." else "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + (stops(p).map { it.name }.ifEmpty { null }?.let { ", in ${it.list()}" } ?: "") + "." + p.others()
             Scene.GOT -> when {
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it, but can be sent again."
                 movingTo != null -> "Moving" to "They're on their way to $movingTo."
-                else -> "All yours" to landed()
+                p.count == 0 -> "Already here" to if (p.already == 1) "This file was here before." else "All ${files(p.already)} were here before."
+                else -> "All yours" to landed() + p.others()
             }
             Scene.TROUBLE -> when (p!!.outcome) {
                 Outcome.NO_ROOM -> if (p.sending) {
@@ -328,7 +338,7 @@ class Desk(
 
     var state by mutableStateOf(
         DeskState(
-            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll,
+            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll, skips = store.skips,
             startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, myName = store.myName, places = store.places, recent = recents.all, news = news,
         ),
     )
@@ -397,6 +407,32 @@ class Desk(
         onTell("Paired with $name", "You can send each other files now.")
     })
     private val busy get() = hub.busy || far?.busy == true
+    private val introducer: Introducer by lazy {
+        Introducer(object : Introducer.Host {
+            override val myId get() = store.myId
+            override fun about(id: String) = store.secret(id)?.let { About(id, store.name(id) ?: "Another device", store.isComputer(id), store.isFar(id)) }
+            override fun connect(who: About, secret: ByteArray) {
+                store.remember(who.id, secret)
+                store.rename(who.id, who.name)
+                store.setComputer(who.id, who.computer)
+                if (who.far && far != null) store.setFar(who.id, true)
+                caller.opens = opens
+                state = state.copy(hasPc = caller.opens, flashes = state.flashes + 1)
+                reach()
+                caller.again(connected = state.connected.isNotEmpty())
+                say("Connected with ${who.name}")
+            }
+            override var notes by store::introductions
+            override fun onAsked(hello: Hello?) {
+                if (hello != null && state.hello == null) onTell("Connect with ${hello.who.list()}?", "${hello.by} asks. Open Filex to answer.")
+                state = state.copy(hello = hello)
+            }
+            override fun onCopying(all: List<Copying>) { state = state.copy(copying = all) }
+            override fun say(text: String) = this@Desk.say(text)
+            override val now get() = this@Desk.now()
+        })
+    }
+    val connections get() = introducer
     private val updates: Updates? = me?.let {
         Updates(it, object : Updates.Host {
             override val folder = File(home, "updates")
@@ -427,6 +463,7 @@ class Desk(
         work.execute { disk("").tidy() }
         updates?.start()
         carrier.start()
+        introducer.start()
         if (clips != null) thread(name = "filex-clips", isDaemon = true) { watch(clips) }
         if (far != null) thread(name = "filex-network", isDaemon = true) { watchNetwork() }
     }
@@ -787,6 +824,7 @@ class Desk(
 
     fun forgetAll() {
         if (far != null) meeting.stop()
+        store.everyone.forEach(introducer::forget)
         store.forgetAll()
         reach()
         hub.stop()
@@ -891,6 +929,13 @@ class Desk(
         if (peer == null) return
         store.setSpotsOf(peer, spots)
         state = state.copy(spots = state.spots + (peer to spots))
+    }
+
+    fun setSkips(skips: Boolean) {
+        store.skips = skips
+        state = state.copy(skips = skips)
+        hub.tellSpots()
+        far?.tellSpots()
     }
 
     fun setStaysOpen(stays: Boolean) {
@@ -1032,6 +1077,7 @@ class Desk(
     /** What each person far away has to say. */
     private inner class Away(private val id: Int) : FarEvents {
         override fun onPeerUpdate(data: ByteArray) { far?.get(id)?.link?.let { updates?.onMessage(it, data) } }
+        override fun onPeerHello(data: ByteArray) { far?.get(id)?.link?.let { introducer.onMessage(it, data) } }
 
         override fun onPeerSpots(spots: List<Spot>) = onSpots(far?.get(id)?.peer, spots)
 
@@ -1045,6 +1091,7 @@ class Desk(
         override fun onLink(state: LinkState) {
             person { it.copy(link = state, name = store.name(it.peer) ?: it.name) }
             updates?.onLink(id, far?.get(id)?.link, state)
+            introducer.onLink(id, far?.get(id)?.link, state)
         }
 
         override fun onStraight(on: Boolean) = person { it.copy(straight = on) }
@@ -1107,9 +1154,11 @@ class Desk(
 
         override fun onPeerUpdate(data: ByteArray) { hub[id]?.let { updates?.onMessage(it, data) } }
         override fun onPeerGoods(data: ByteArray) { hub[id]?.let { carrier.onMessage(it, data) } }
+        override fun onPeerHello(data: ByteArray) { hub[id]?.let { introducer.onMessage(it, data) } }
 
         override fun onLink(state: LinkState) {
             updates?.onLink(id, hub[id], state)
+            introducer.onLink(id, hub[id], state)
             if (state !is LinkState.Ready) hub[id]?.let(carrier::gone)
             val before = this@Desk.state
             val there = state is LinkState.Ready || state is LinkState.Code || state is LinkState.Outdated

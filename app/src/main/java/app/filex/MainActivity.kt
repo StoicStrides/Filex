@@ -128,6 +128,10 @@ class MainActivity : ComponentActivity() {
                     update = vm::update,
                     readNews = vm::readNews,
                     passOn = vm::passOn,
+                    setSkips = vm::setSkips,
+                    copyTo = vm.connections::copy,
+                    stopCopying = vm.connections::cancel,
+                    answerHello = vm.connections::answer,
                     queue = vm.queue,
                     settle = vm::settle,
                     call = vm::call,
@@ -183,6 +187,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        Engine.screen = java.lang.ref.WeakReference(this)
         val allowed = NEEDED.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
         vm.onVisible(allowed)
         if (allowed && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && vm.shouldAskToNotify()) {

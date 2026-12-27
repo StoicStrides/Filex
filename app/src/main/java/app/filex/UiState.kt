@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import app.filex.core.Ask
 import app.filex.core.BumpDetector
+import app.filex.core.Copying
 import app.filex.core.Going
+import app.filex.core.Hello
 import app.filex.core.Kept
 import app.filex.core.Link
 import app.filex.core.LinkState
@@ -100,6 +102,8 @@ data class UiState(
     val takesClips: Boolean = true,
     /** Whether what's copied here goes to computers when Filex opens. */
     val sendsClips: Boolean = false,
+    /** Whether files that are there already are left out. */
+    val skips: Boolean = false,
     /** Where this phone is on the home network, for typing in on a computer that can't find it. */
     val address: String? = null,
     val pairing: Boolean = false,
@@ -138,6 +142,8 @@ data class UiState(
     val bumps: Int = 0,
     val threshold: Float = BumpDetector.NORMAL,
     val look: Look = Look(),
+    /** Another device would like this one to be paired with someone, and what's being copied from here. */
+    val hello: Hello? = null, val copying: List<Copying> = emptyList(),
     /** What goes next, in this order, and what the person is adding to that right now. */
     val queue: List<Queued> = emptyList(),
     val next: Next? = null,
@@ -160,7 +166,7 @@ data class UiState(
             progress != null -> when {
                 !progress.finished -> if (progress.sending) Scene.SENDING else Scene.GETTING
                 progress.sending && progress.outcome == Outcome.DONE && progress.failedFiles == 0 -> Scene.SENT
-                !progress.sending && progress.doneFiles > 0 -> Scene.GOT
+                !progress.sending && progress.doneFiles + progress.already > 0 -> Scene.GOT
                 else -> Scene.TROUBLE
             }
             meet != null && peer == null && !armed -> Scene.MEET
@@ -359,22 +365,23 @@ data class UiState(
             }
             Scene.ASKED -> "From $other" to guest!!.second.ask!!.let { "${files(it.count)}, ${size(it.bytes)}, from far away." }
             Scene.PEER_ARMED -> "Something's coming" to "$other has ${files(peer?.count ?: 0)} for you."
-            Scene.SENDING, Scene.GETTING -> {
+            Scene.SENDING, Scene.GETTING -> if (p!!.checking) "Checking" to "Which of ${files(p.count)} $other already has" else {
                 val left = p!!.totalBytes - p.doneBytes
                 val pace = if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else if (connectingWifi && p.doneBytes == 0L) "Connecting Wi-Fi first" else "Starting"
                 val which = (if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file") + if (people.any { it.id == via && it.straight }) ", direct" else ""
                 (if (p.sending) "Sending" else "Getting") to pace + which + (slow?.let { "\n$it" } ?: "")
             }
-            Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + sentTo(p) + "."
+            Scene.SENT -> if (p!!.count == 0) "Already there" to "$other has ${if (p.already == 1) "it" else "all ${files(p.already)}"}." else "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + sentTo(p) + "." + p.others()
             Scene.GOT -> when {
                 moving != null -> "Moving" to "${files(moving)} of ${received.size}"
                 moved != null -> "Moved" to "Now in ${moved.name}." + if (moved.always && moved.kind != null) " From now on, ${moved.kind.noun} will go straight there." else ""
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first." + if (via < 0) " The rest will follow." else ""
                 p.failedFiles > 0 -> "Got ${files(p.doneFiles)}" to "${files(p.failedFiles)} didn't make it, but can be sent again."
+                p.count == 0 -> "Already here" to if (p.already == 1) "This file was here before." else "All ${files(p.already)} were here before."
                 else -> "All yours" to received.map { it.where }.distinct().filter(String::isNotEmpty).let {
                     if (it.isEmpty()) "Saved on this phone, in the Filex folder." else "Saved in ${it.list()}."
-                }
+                } + p.others()
             }
             Scene.TROUBLE -> when (p!!.outcome) {
                 Outcome.NO_ROOM -> if (p.sending) {

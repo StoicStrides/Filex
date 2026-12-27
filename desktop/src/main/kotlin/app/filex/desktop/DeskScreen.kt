@@ -93,7 +93,9 @@ import app.filex.Pills
 import app.filex.PlacePeople
 import app.filex.FolderChoice
 import app.filex.IntoFolders
+import app.filex.CopyConnections
 import app.filex.ForAll
+import app.filex.HelloSheet
 import app.filex.NameField
 import app.filex.Newer
 import app.filex.NewsSheet
@@ -181,6 +183,11 @@ class DeskActions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
+    val setSkips: (Boolean) -> Unit = {},
+    /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
+    val copyTo: (String, List<String>) -> Unit = { _, _ -> },
+    val stopCopying: () -> Unit = {},
+    val answerHello: (Boolean) -> Unit = {},
     val queue: QueueActions = QueueActions(),
 )
 
@@ -224,6 +231,8 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 Quitting(s, act)
             }
+            val hello = remember(s.hello != null) { s.hello }
+            AnimatedVisibility(s.hello != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { (s.hello ?: hello)?.let { HelloSheet(it, Still, onAnswer = act.answerHello) } }
             AnimatedVisibility(s.forAll != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { ForAll(Still, onAnswer = act.passOn) }
             val news = remember { s.news }
             AnimatedVisibility(s.news.isNotEmpty() && (s.scene == Scene.IDLE || s.scene == Scene.SEARCHING), enter = fadeIn(), exit = fadeOut()) { NewsSheet(news, "0.5", Still, onDone = act.readNews) }
@@ -626,6 +635,9 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             }
             Big("Add a folder", Still, main = false, onClick = act.addPlace)
             Text("When you send something here from another device, it asks which of these it goes to.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            Heading("When a file is already there")
+            Choice(listOf("Keep both" to false, "Skip it" to true), s.skips, Still, act.setSkips)
+            Text("It only skips a file that's exactly the same.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
                 Heading("Who can pick a folder")
                 PlacePeople(s.people, Still, act.setMayPick)
@@ -658,6 +670,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 Box(Modifier.weight(1f)) { Big("Pair a phone", Still, main = false) { act.pairNew(); close() } }
                 Box(Modifier.weight(1f)) { Big("Pair another PC", Still, main = false) { act.pairPc(); close() } }
             }
+            if (s.people.size > 1) CopyConnections(s.people, s.copying, Still, act.copyTo, act.stopCopying)
             Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired devices", Still) { act.forgetAll(); close() } }
             LookSettings(s.look, Still, haptics = false, act.setLook)
             Text(

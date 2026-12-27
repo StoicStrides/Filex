@@ -11,6 +11,7 @@ import app.filex.core.Msg
 import app.filex.core.Peers
 import app.filex.core.Protocol
 import app.filex.core.Spot
+import app.filex.core.There
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -92,6 +93,16 @@ class Store(private val home: File) : Peers {
     fun setName(id: String, name: String) = save { Place.name(name).let { if (it.isEmpty()) remove("nick:$id") else setProperty("nick:$id", it) } }
     override fun remember(id: String, secret: ByteArray) = save { setProperty("peer:$id", Protocol.hex(secret)) }
     override fun rename(id: String, name: String) = save { setProperty("name:$id", name) }
+    /** For [app.filex.core.Introducer]. */
+    var introductions: String
+        get() = text("introductions").orEmpty()
+        set(v) = save { setProperty("introductions", v) }
+
+    /** Whether files that are there already are left out, instead of being saved under another name. */
+    var skips: Boolean
+        get() = text("skips") == "true"
+        set(v) = save { setProperty("skips", v.toString()) }
+
     /** Whether pictures and files go across as well, and not only text. */
     var sharesAll: Boolean
         get() = text("sharesAll") == "true"
@@ -258,6 +269,15 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
     /** Goes around files that have the folder's name. */
     private fun inside(at: File, step: String) = (0..9_999).asSequence().map { File(at, if (it == 0) step else "$step ($it)") }.first { !it.exists() || it.isDirectory }
 
+    override val skips get() = store.skips
+
+    /** Goes the same way that saving does, but makes nothing. The same file may be there under a number, if another one has its name. */
+    override fun there(files: List<Msg.Meta>, first: Boolean) = files.map { meta ->
+        val folder = meta.dir.split('/').filter(String::isNotEmpty).map(::windowsName).fold(root(meta)) { at, step -> inside(at, step) }
+        if (meta.size < 0 || !folder.isDirectory) emptyList()
+        else names(windowsName(meta.name)).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.map { f -> There(f.lastModified(), f::inputStream) }.toList()
+    }
+
     override fun save(file: File, meta: Msg.Meta): Boolean {
         if (meta.size >= 0 && file.length() != meta.size) return false
         val root = root(meta)
@@ -326,12 +346,17 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         }
     }
 
-    /** Gives a file that's all there its own name, never that of one that's there already. Null when that isn't possible. */
-    private fun name(half: File, folder: File, name: String): File? {
+    /** What it can be called, in the order that's tried when others have that name already. */
+    private fun names(name: String): Sequence<String> {
         val end = name.substringAfterLast('.', "").let { if (it.isEmpty() || it.length == name.length) "" else ".$it" }
         val start = name.removeSuffix(end)
-        for (n in 0..9_999) {
-            val target = File(folder, if (n == 0) name else "$start ($n)$end")
+        return (0..9_999).asSequence().map { if (it == 0) name else "$start ($it)$end" }
+    }
+
+    /** Gives a file that's all there its own name, never that of one that's there already. Null when that isn't possible. */
+    private fun name(half: File, folder: File, name: String): File? {
+        for (one in names(name)) {
+            val target = File(folder, one)
             try {
                 // Never writes over something that's already there.
                 Files.move(half.toPath(), target.toPath())

@@ -80,7 +80,18 @@ interface Disk {
     fun look(ref: Any, open: InputStream): Facts? = null
     /** Moves an arrived file to where the person will find it. */
     fun save(file: File, meta: Msg.Meta): Boolean
+
+    /** Whether the person wants what's there already to be left out, and not saved a second time under another name. */
+    val skips: Boolean get() = false
+    /**
+     * The files with the same name and size where these would be saved. There can be more than one, because those that share
+     * a name get a number. [first] is when to have a fresh look.
+     */
+    fun there(files: List<Msg.Meta>, first: Boolean): List<List<There>> = files.map { emptyList() }
 }
+
+/** A file that's there already, and when it was last changed, in milliseconds since 1970. */
+class There(val time: Long, val open: () -> InputStream?)
 
 interface Peers {
     val myId: String
@@ -151,6 +162,8 @@ class Link(
         fun onPeerUpdate(data: ByteArray) = Unit
         /** For [Carrier]. */
         fun onPeerGoods(data: ByteArray) = Unit
+        /** For [Introducer]. */
+        fun onPeerHello(data: ByteArray) = Unit
         /** From far away: whether files go straight to the other device, instead of through Tor. */
         fun onStraight(on: Boolean) = Unit
         /** From far away: files that the other person would like to send, or null when they don't any more. */
@@ -259,6 +272,9 @@ class Link(
         c.pass(UPDATE, data, sent)
         return true
     }
+
+    /** Something about pairing with others, for [Introducer] on the other device. */
+    fun passHello(data: ByteArray) { conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.pass(HELLO, data) {} }
 
     /** A picture or files from the clipboard, for [Carrier] on the other device. False when that isn't connected. */
     fun passGoods(data: ByteArray, sent: () -> Unit = {}): Boolean {
@@ -759,6 +775,8 @@ class Link(
                     UPDATE -> events.onPeerUpdate(data)
                     STRAIGHT -> onStraight(data)
                     GOODS -> events.onPeerGoods(data)
+                    HELLO -> events.onPeerHello(data)
+                    THERE -> if (data.size > 1) onThere(data)
                     STAGE -> events.onPeerStage(decodeStage(data))
                     PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
                     DRAG -> if (data.size == 4) {
@@ -778,6 +796,7 @@ class Link(
                         canSpread = !gathers && (data.firstOrNull() ?: 0).toInt() and (if (far) 2 else 4) != 0
                         if (canSpread) (if (far || direct) bluetooth else fast.takeIf { fastUp })?.let { lanes.add(it, main = true) }
                         spread()
+                        introduced()
                     }
                     LANE -> if (canSpread) onLaneNews(data)
                     WIFI_INVITE -> if (!direct) onInvite(data)
@@ -837,6 +856,7 @@ class Link(
         }
 
         fun tellSpots() {
+            control.post(THERE, byteArrayOf(SKIPS, if (disk.skips) 1 else 0))
             val all = peerId?.let(peers::spots) ?: return
             control.post(SPOTS, JSONArray(all.take(MOST_SPOTS).map { JSONObject().put("i", it.id).put("n", it.name) }).toString().toByteArray())
         }
@@ -1400,11 +1420,159 @@ class Link(
             compare()
         }
 
+        // --- What's there already ----------------------------------------------------------
+
+        private var theySkip = false
+        /** Whether it's known by now what the other device can do, and what the person there wants. */
+        private var introduced = false
+        private var onIntroduced: (() -> Unit)? = null
+        override val checks get() = theySkip || !introduced
+
+        private fun introduced() {
+            introduced = true
+            onIntroduced?.let { f -> onIntroduced = null; f() }
+        }
+
+        /** One time that this device asks. The other one says when its files were last changed, and only looks inside them if that's different. */
+        private inner class Look(val number: Int, val files: List<OutFile>, val done: (Set<Int>?) -> Unit) {
+            /** By the number of the file, and which of those with its name it is. */
+            val times = ConcurrentHashMap<Int, Map<Int, Long>>()
+            val sums = ConcurrentHashMap<Pair<Int, Int>, CompletableFuture<String>>()
+            /** How many of them the other device still has to look for. */
+            var left = files.size
+            var heardAt = now()
+            fun over() = look !== this || conn !== this@Conn
+            fun end(there: Set<Int>?) = main {
+                if (over()) return@main
+                look = null
+                done(there)
+            }
+        }
+        @Volatile private var look: Look? = null
+        private var looks = 0
+
+        override fun check(files: List<OutFile>, parcel: String, done: (Set<Int>?) -> Unit) {
+            val l = Look(++looks, files, done).also { look = it }
+            if (introduced) return check(l, parcel)
+            onIntroduced = { if (!l.over()) check(l, parcel) }
+            // Very old versions say nothing about it.
+            later(3_000) { if (conn === this && !introduced) introduced() }
+        }
+
+        private fun check(l: Look, parcel: String) {
+            if (!theySkip) return l.end(emptySet())
+            val files = l.files
+            for ((n, some) in files.chunked(BATCH).withIndex()) {
+                val list = JSONArray(some.map { f ->
+                    val m = f.meta(0)
+                    JSONObject().put("n", m.name).put("m", m.mime).put("s", m.size).apply { if (m.dir.isNotEmpty()) put("d", m.dir).put("a", m.album); if (m.place.isNotEmpty()) put("p", m.place) }
+                })
+                control.post(THERE, byteArrayOf(ASK) + JSONObject().put("r", l.number).put("i", n * BATCH).put("p", parcel).put("f", list).toString().toByteArray())
+            }
+            patience(l)
+        }
+
+        /** Without an answer, everything goes, like it always did. Reading what's inside can take as long as it needs. */
+        private fun patience(l: Look): Unit = later(5_000) {
+            if (l.over() || l.left <= 0) return@later
+            if (now() - l.heardAt > 60_000) l.end(emptySet()) else patience(l)
+        }
+
+        override fun stopChecking() { look = null }
+
+        /** The files that the other device asked about, for when it wants to know what's in them. */
+        private var answered = 0 to HashMap<Int, List<There>>()
+
+        private fun onThere(data: ByteArray) {
+            if (data[0] == SKIPS) {
+                theySkip = data[1].toInt() == 1
+                return
+            }
+            val j = runCatching { JSONObject(String(data, 1, data.size - 1)) }.getOrNull() ?: return
+            val round = j.optInt("r")
+            when (data[0]) {
+                ASK -> {
+                    // Whoever has to be let in first doesn't get to know what's here before that.
+                    if (far && asks() && j.optString("p") !in agreed || !disk.skips) return control.post(THERE, byteArrayOf(ANSWER) + JSONObject().put("r", round).put("w", true).toString().toByteArray())
+                    val from = j.optInt("i")
+                    val all = j.optJSONArray("f") ?: return
+                    val metas = List(minOf(all.length(), BATCH)) { n ->
+                        val f = all.getJSONObject(n)
+                        allowed(Msg.Meta(0, Protocol.safeName(f.optString("n")), f.optString("m"), f.optLong("s", -1), Protocol.safePath(f.optString("d")), f.optBoolean("a"), place = f.optString("p")))
+                    }
+                    if (answered.first != round) answered = round to HashMap()
+                    val keep = answered.second
+                    saver.execute {
+                        val found = runCatching { disk.there(metas, first = from == 0) }.getOrDefault(emptyList())
+                        val times = JSONArray()
+                        found.forEachIndexed { n, all -> all.take(MOST_ALIKE).forEachIndexed { k, t -> times.put(JSONArray(listOf(from + n, k, t.time))) } }
+                        main {
+                            if (conn !== this) return@main
+                            found.forEachIndexed { n, all -> if (all.isNotEmpty()) keep[from + n] = all }
+                            control.post(THERE, byteArrayOf(ANSWER) + JSONObject().put("r", round).put("c", metas.size).put("t", times).toString().toByteArray())
+                        }
+                    }
+                }
+                ANSWER -> look?.takeIf { it.number == round }?.let { l ->
+                    if (j.optBoolean("w")) return l.end(null)
+                    l.heardAt = now()
+                    val times = j.optJSONArray("t") ?: JSONArray()
+                    for (n in 0 until times.length()) times.optJSONArray(n)?.let { l.times.merge(it.optInt(0), mapOf(it.optInt(1) to it.optLong(2)), Map<Int, Long>::plus) }
+                    l.left -= j.optInt("c").coerceAtLeast(1)
+                    if (l.left <= 0) sender.execute { compare(l) }
+                }
+                INSIDE -> {
+                    val which = j.optJSONArray("x") ?: return
+                    val here = answered.takeIf { it.first == round }?.second ?: return
+                    val some = List(which.length()) { which.optInt(it) }.mapNotNull { n -> here[n]?.let { n to it } }
+                    saver.execute {
+                        for ((n, all) in some) for ((k, t) in all.take(MOST_ALIKE).withIndex()) {
+                            if (conn !== this || answered.first != round) return@execute
+                            val sum = runCatching { t.open()!!.use { hash(it, Long.MAX_VALUE).second.hex } }.getOrDefault("")
+                            control.post(THERE, byteArrayOf(SUM) + JSONObject().put("r", round).put("i", n).put("k", k).put("h", sum).toString().toByteArray())
+                        }
+                    }
+                }
+                SUM -> look?.takeIf { it.number == round }?.let { l ->
+                    l.heardAt = now()
+                    l.sums.getOrPut(j.optInt("i") to j.optInt("k")) { CompletableFuture() }.complete(j.optString("h"))
+                }
+            }
+        }
+
+        /** Whether it's really the same file. The same date is enough. If that differs, it depends on what's inside. */
+        private fun compare(l: Look) {
+            val there = HashSet<Int>()
+            val unsure = ArrayList<Int>()
+            for ((n, times) in l.times.toSortedMap()) {
+                if (l.over()) return
+                val f = l.files.getOrNull(n) ?: continue
+                val facts = runCatching { disk.open(f.ref)?.use { disk.look(f.ref, it) } }.getOrNull()
+                if (facts != null && facts.size != f.size) continue
+                if (facts != null && facts.changed > 0 && times.values.any { it > 0 && kotlin.math.abs(it - facts.changed) <= 2_000 }) there += n else unsure += n
+            }
+            if (unsure.isNotEmpty()) control.post(THERE, byteArrayOf(INSIDE) + JSONObject().put("r", l.number).put("x", JSONArray(unsure)).toString().toByteArray())
+            for (n in unsure) {
+                val f = l.files[n]
+                val mine = runCatching { disk.open(f.ref)?.use { hash(it, Long.MAX_VALUE) } }.getOrNull()
+                for (k in l.times.getValue(n).keys) {
+                    val answer = l.sums.getOrPut(n to k) { CompletableFuture() }
+                    var theirs: String? = null
+                    while (theirs == null && !l.over()) theirs = runCatching { answer.get(500, TimeUnit.MILLISECONDS) }.getOrNull()
+                    if (l.over()) return
+                    if (mine != null && mine.first == f.size && mine.second.hex == theirs) there += n
+                }
+            }
+            l.end(there)
+        }
+
+        /** Only where this device lets that one put things. */
+        private fun allowed(meta: Msg.Meta) = if (meta.place.isEmpty() || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
+
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
             val file = arrived.remove(id) ?: return done(false)
             val tag = tags.remove(id) ?: meta.tag
-            // Only where this device lets that one put things.
-            val sure = if (meta.place.isEmpty() || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
+            val sure = allowed(meta)
             saver.execute {
                 val ok = runCatching { disk.save(file, sure) }.getOrDefault(false)
                 if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
@@ -1553,6 +1721,17 @@ class Link(
         private const val MOST_SPOTS = 30
         /** About new versions of Filex. See [Updates]. */
         private const val UPDATE = 23
+        /** About pairing with others. See [Introducer]. */
+        private const val HELLO = 27
+        /** Which files are there already. */
+        private const val THERE = 26
+        private const val SKIPS: Byte = 0
+        private const val ASK: Byte = 1
+        private const val ANSWER: Byte = 2
+        private const val INSIDE: Byte = 3
+        private const val SUM: Byte = 4
+        private const val BATCH = 200
+        private const val MOST_ALIKE = 5
         /** Pictures and files from the clipboard. See [Carrier]. */
         private const val GOODS = 25
         private const val KNOWN = -1L

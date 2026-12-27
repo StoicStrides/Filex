@@ -126,6 +126,9 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
             }
         }
         Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+        Heading("When a file is already there")
+        Choice(listOf("Keep both" to false, "Skip it" to true), s.skips, act.feel, act.setSkips)
+        Text("It only skips a file that's exactly the same.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Heading("Far away")
         if (s.people.isNotEmpty()) {
             FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk, act.setStraight)
@@ -170,6 +173,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Big(if (s.hasPc) "Pair another computer" else "Pair a computer", act.feel, main = false) { act.pairPc(); close() }
         Big("Add to Quick Settings", act.feel, main = false, onClick = act.addTile)
         Big("Pair another phone", act.feel, main = false) { act.pairNew(); close() }
+        if (s.people.size > 1) CopyConnections(s.people, s.copying, act.feel, act.copyTo, act.stopCopying)
         Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired phones", act.feel) { act.forgetAll(); close() } }
         if (s.hasPc) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all computers", act.feel) { act.forgetPcs(); close() } }
         LookSettings(look, act.feel, haptics = true, act.setLook)

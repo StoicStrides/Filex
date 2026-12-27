@@ -249,7 +249,7 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
                 open = ::openFile,
                 openRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { openFile(File(k.ref)) } },
                 showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showLike(File(k.ref)) } },
-                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn, queue = desk.queue,
+                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn, setSkips = desk::setSkips, copyTo = desk.connections::copy, stopCopying = desk.connections::cancel, answerHello = desk.connections::answer, queue = desk.queue,
                 showFolder = { showLike(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }

@@ -51,3 +51,6 @@ data class Guest(val ask: Ask? = null, val stage: Stage? = null, val images: Map
 
 /** "Desktop", "Desktop and Laptop", or "Desktop, Laptop and Work". */
 fun List<String>.list() = if (size < 2) firstOrNull().orEmpty() else dropLast(1).joinToString(", ") + " and " + last()
+
+/** What to add when some of it was there before. */
+fun Progress.others() = if (already == 0) "" else if (already == 1) " 1 more was already there." else " $already more were already there."
