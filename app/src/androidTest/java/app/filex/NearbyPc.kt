@@ -51,7 +51,10 @@ class NearbyPc(private val app: FilexApp) : Peers, Disk {
             override fun onChange(update: Update?) = Unit
             override fun say(text: String) = Unit
             override fun later(ms: Long, f: () -> Unit) = Unit
-        }, Executors.newSingleThreadExecutor()) { exec.execute(it) }.also { it.start() }
+        }, Executors.newSingleThreadExecutor()) { exec.execute(it) }.also { u ->
+            u.start()
+            hub.ready.forEach { u.onLink(it.id, it.link, it.state) }
+        }
     }
     override fun rename(id: String, name: String) { phone = name }
     override fun spots(id: String) = listOf(Spot("", "Filex"), Spot("m", "Memories"))

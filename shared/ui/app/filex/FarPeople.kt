@@ -29,7 +29,7 @@ fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, se
             AnimatedVisibility(p.on) {
                 Column {
                     Toggle("Don't ask", "Only for your own devices", p.noAsk, inside = true) { feel.press(); setNoAsk(p.peer, it) }
-                    Toggle("Direct", "Faster, but you can see each other's internet address", p.mayStraight, inside = true) { feel.press(); setStraight(p.peer, it) }
+                    Toggle("Direct", "Faster, but shows your internet address", p.mayStraight, inside = true) { feel.press(); setStraight(p.peer, it) }
                 }
             }
         }

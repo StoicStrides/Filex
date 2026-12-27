@@ -72,7 +72,11 @@ class Updates(private val me: Itself, private val host: Host, private val io: Ex
             val found = HashMap<String, Held>()
             var here: Update? = null
             for (f in host.folder.listFiles().orEmpty()) {
-                val (kind, build) = NAME.matchEntire(f.name)?.destructured?.let { (k, b) -> k to (b.toIntOrNull() ?: 0) } ?: continue
+                val (kind, build) = NAME.matchEntire(f.name)?.destructured?.let { (k, b) -> k to (b.toIntOrNull() ?: 0) } ?: run {
+                    // Left over from an earlier one.
+                    f.deleteRecursively()
+                    return@run null
+                } ?: continue
                 // What's installed by now isn't needed any more, and neither is an older one for something else.
                 if (kind == me.kind && build <= me.build) f.delete()
                 else if (f.extension != "part") {
