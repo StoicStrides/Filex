@@ -1,38 +1,22 @@
 package app.filex
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,32 +24,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,28 +44,26 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Everything about the look that can be changed. */
@@ -123,6 +92,8 @@ fun LookSettings(look: Look, feel: Feel, haptics: Boolean, onChange: (Look) -> U
             Heading("Haptics")
             Choice(listOf("Off" to 0, "Soft" to 1, "Strong" to 2), look.haptics, feel) { onChange(look.copy(haptics = it)) }
         }
+        Heading("Buttons and cards")
+        Choice(listOf("Glass" to true, "Solid" to false), look.glass, feel) { onChange(look.copy(glass = it)) }
         Heading("Theme")
         Choice(listOf("Auto" to Mode.AUTO, "Light" to Mode.LIGHT, "Dark" to Mode.DARK), look.mode, feel) {
             onChange(look.copy(mode = it))
@@ -204,10 +175,10 @@ fun Hue(hue: Float, feel: Feel, onChange: (Float) -> Unit) {
 @Composable
 fun <T> Choice(options: List<Pair<String, T>>, selected: T, feel: Feel, onPick: (T) -> Unit) {
     val tone = LocalTone.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(tone.card).padding(4.dp), Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.fillMaxWidth().surface(18.dp, tone.card).padding(4.dp), Arrangement.spacedBy(4.dp)) {
         options.forEach { (label, value) ->
             val on = value == selected
-            val back by animateColorAsState(if (on) tone.ink else tone.card, label = "choice")
+            val back by animateColorAsState(if (on) tone.ink else tone.ink.copy(alpha = 0f), label = "choice")
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(back)
                     .clickable(role = Role.RadioButton) { onPick(value); feel.press() }
@@ -218,22 +189,70 @@ fun <T> Choice(options: List<Pair<String, T>>, selected: T, feel: Feel, onPick: 
     }
 }
 
+/** Light gathers under the finger. */
+private fun Modifier.lightsUp(touch: InteractionSource) = this then Lit(touch)
+
+private data class Lit(val touch: InteractionSource) : ModifierNodeElement<LitNode>() {
+    override fun create() = LitNode(touch)
+    override fun update(node: LitNode) = Unit
+}
+
+private class LitNode(private val touch: InteractionSource) : Modifier.Node(), DrawModifierNode {
+    private var finger = Offset.Zero
+    private val strength = Animatable(0f)
+    // Always the same light, that's only moved.
+    private val light = Brush.radialGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.10f), Color.Transparent), Offset.Zero, 1f)
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            touch.interactions.collect { i ->
+                if (i is PressInteraction.Press) finger = i.pressPosition
+                launch { strength.animateTo(if (i is PressInteraction.Press) 1f else 0f, if (i is PressInteraction.Press) tween(90) else tween(420)) }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val s = strength.value
+        if (s > 0.004f) withTransform({ translate(finger.x, finger.y); scale(size.width * (0.35f + 0.2f * s), size.width * (0.35f + 0.2f * s), Offset.Zero) }) { drawCircle(light, 1f, Offset.Zero, s) }
+        drawContent()
+    }
+}
+
 /** Gives way a little under the finger. */
 @Composable
 fun Big(text: String, feel: Feel, main: Boolean = true, onClick: () -> Unit) {
     val tone = LocalTone.current
     val touch = remember { MutableInteractionSource() }
     val pressed by touch.collectIsPressedAsState()
-    val size by animateFloatAsState(if (pressed) 0.955f else 1f, spring(0.45f, 700f), label = "press")
+    val glassy = LocalBehind.current != null
+    // Glass swells a little under the finger, and anything else gives way.
+    val size by animateFloatAsState(if (!pressed) 1f else if (glassy) 1.025f else 0.955f, spring(0.45f, 700f), label = "press")
     LaunchedEffect(pressed) { if (pressed) feel.press() }
     Box(
-        Modifier.fillMaxWidth().graphicsLayer { scaleX = size; scaleY = size }.clip(RoundedCornerShape(22.dp))
-            .background(if (main) tone.ink else tone.card).clickable(touch, null, role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().graphicsLayer { scaleX = size; scaleY = size }
+            .then(if (main) Modifier.surface(22.dp, tone.ink, 0.86f) else Modifier.surface(22.dp, tone.card)).then(if (glassy) Modifier.lightsUp(touch) else Modifier).clickable(touch, null, role = Role.Button, onClick = onClick)
             .heightIn(min = 60.dp).padding(horizontal = 16.dp),
         Alignment.Center,
     ) {
         Text(text, color = if (main) tone.back else tone.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     }
+}
+
+/** For the corners of a screen, where glass floats over whatever is there. */
+@Composable
+fun Corner(text: String, feel: Feel, onClick: () -> Unit) {
+    if (LocalBehind.current == null) return Quiet(text, feel, onClick)
+    val touch = remember { MutableInteractionSource() }
+    val pressed by touch.collectIsPressedAsState()
+    val size by animateFloatAsState(if (pressed) 1.06f else 1f, spring(0.45f, 700f), label = "press")
+    LaunchedEffect(pressed) { if (pressed) feel.press() }
+    Text(
+        text,
+        Modifier.graphicsLayer { scaleX = size; scaleY = size }.surface(20.dp, LocalTone.current.card).lightsUp(touch).clickable(touch, null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        color = LocalTone.current.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable

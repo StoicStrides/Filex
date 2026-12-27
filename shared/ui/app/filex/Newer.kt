@@ -1,19 +1,15 @@
 package app.filex
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -77,11 +73,13 @@ fun Newer(update: Update?, glow: List<Color>, feel: Feel, onUpdate: () -> Unit) 
             val getting = u.file == null && u.share != null
             val share by animateFloatAsState(if (getting) u.share!! else 1f, label = "share")
             val fill by animateFloatAsState(if (getting) 0.45f else 1f, label = "fill")
-            val wander by rememberInfiniteTransition("update").animateFloat(0f, 1f, infiniteRepeatable(tween(7_000, easing = LinearEasing)), "wander")
+            val wander by rememberLoop(7_000)
             val touch = remember { MutableInteractionSource() }
             val pressed by touch.collectIsPressedAsState()
             val size by animateFloatAsState(if (pressed) 0.955f else 1f, spring(0.45f, 700f), label = "press")
             LaunchedEffect(pressed) { if (pressed) feel.press() }
+            val glassy = LocalGlassy.current
+            val rim = remember(tone) { rimLight(tone) }
             val ink = if (getting) tone.ink else remember(glow) { inkOn(glow) }
             Row(
                 Modifier.fillMaxWidth().graphicsLayer { scaleX = size; scaleY = size }.clip(RoundedCornerShape(22.dp)).background(tone.card)
@@ -90,6 +88,7 @@ fun Newer(update: Update?, glow: List<Color>, feel: Feel, onUpdate: () -> Unit) 
                         val colors = Brush.horizontalGradient(glow + glow.first(), -w * wander, w - w * wander, TileMode.Repeated)
                         drawRect(colors, size = Size(w * share, this.size.height), alpha = fill)
                     }
+                    .then(if (glassy) Modifier.border(1.2.dp, rim, RoundedCornerShape(22.dp)) else Modifier)
                     .clickable(touch, null, enabled = !getting, role = Role.Button, onClick = onUpdate).heightIn(min = 64.dp).padding(horizontal = 16.dp),
                 Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
             ) {
@@ -138,8 +137,8 @@ fun NewsSheet(news: List<News>, version: String, feel: Feel, modifier: Modifier 
 @Composable
 fun ForAll(feel: Feel, modifier: Modifier = Modifier, onAnswer: (Boolean) -> Unit) {
     val tone = LocalTone.current
-    Column(
-        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.then(modifier).padding(30.dp),
+    Cover { Column(
+        Modifier.fillMaxSize().then(modifier).padding(30.dp),
         Arrangement.spacedBy(10.dp, Alignment.Bottom), Alignment.CenterHorizontally,
     ) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -156,5 +155,5 @@ fun ForAll(feel: Feel, modifier: Modifier = Modifier, onAnswer: (Boolean) -> Uni
             Big("Update", feel) { onAnswer(true) }
             Big("Send it as a file", feel, main = false) { onAnswer(false) }
         }
-    }
+    } }
 }

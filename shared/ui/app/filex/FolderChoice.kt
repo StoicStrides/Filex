@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -59,7 +56,7 @@ fun FolderChoice(other: String, files: List<OutFile>, going: Going, feel: Feel, 
         Text("Where on $other?", Modifier.fillMaxWidth(), color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         AnimatedContent(apart, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "apart") { split ->
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-                val card = Modifier.fillMaxWidth().heightIn(max = most).clip(RoundedCornerShape(22.dp)).background(tone.card)
+                val card = Modifier.fillMaxWidth().heightIn(max = most).surface(22.dp, tone.card)
                 if (split) {
                     Batches(batches, going, feel, card, put)
                     Big("Done", feel, onClick = done)

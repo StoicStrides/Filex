@@ -4,14 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,13 +17,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +64,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -190,7 +184,13 @@ fun FilexScreen(s: UiState, act: Actions, peerDrag: () -> Float = { 1000f }) {
     } else {
         lightColorScheme(primary = tone.ink, onPrimary = tone.back, surface = tone.back, onSurface = tone.ink)
     }
-    MaterialTheme(scheme) { CompositionLocalProvider(LocalTone provides tone) { Stage(s, act, peerDrag) } }
+    val busy = s.scene == Scene.SENDING || s.scene == Scene.GETTING || s.scene == Scene.SHARING || s.scene == Scene.GATHERING || s.scene == Scene.PEER_ARMED
+    val clock = rememberClock(busy, s.scene, s.files.size, s.bumps, LocalWindowInfo.current.isWindowFocused)
+    MaterialTheme(scheme) {
+        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors) {
+            Box(Modifier.fillMaxSize().stirs(clock)) { Stage(s, act, peerDrag) }
+        }
+    }
 }
 
 @Composable
@@ -209,9 +209,10 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     val colors = if (theirs && s.peerGlow.size == 4) s.peerGlow.map { Color(it) } else s.look.colors
     val corner = LocalView.current.rootWindowInsets
         ?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 0f
-    val back by animateColorAsState(tone.back, label = "back")
+    // The light moves on a bit whenever something else is on the screen.
+    val drift = animateFloatAsState(scene.ordinal * 0.31f, spring(1f, 6f), label = "drift")
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(back)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.6f, 1.1f)
@@ -327,18 +328,8 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 if (past) act.feel.edge()
             }
         }
-        Glow(
-            scene, s.bumps, s.share, colors, s.look.thickness, corner, tone.dark,
-            Modifier.fillMaxSize(),
-            lift = {
-                when (scene) {
-                    Scene.ARMED, Scene.GATHERING -> ((rest - y.value) / (rest - off)).coerceIn(0f, 1f)
-                    else -> 0f
-                }
-            },
-        )
-        Box(
-            Modifier.fillMaxSize().draggable(
+        Room(
+            colors, Modifier.fillMaxSize().draggable(
                 drag, Orientation.Vertical, enabled = ready,
                 onDragStarted = { step = 0f; past = false },
                 onDragStopped = { speed ->
@@ -349,18 +340,57 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     }
                 },
             ),
+            thrifty = rememberThrifty(), drift = { drift.value }, under = {
+                Glow(
+                    scene, s.bumps, s.share, colors, s.look.thickness, corner, tone.dark,
+                    Modifier.fillMaxSize(),
+                    pulses = LocalGlassy.current,
+                    lift = {
+                        when (scene) {
+                            Scene.ARMED, Scene.GATHERING -> ((rest - y.value) / (rest - off)).coerceIn(0f, 1f)
+                            else -> 0f
+                        }
+                    },
+                )
+                if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
+                    Stream(scene == Scene.SENDING, colors, Modifier.fillMaxWidth().height(tall * if (stops.isEmpty()) 0.56f else 0.25f))
+                }
+                // Nobody nearby and no computer, so this phone keeps looking.
+                val alone = s.phoneName == null && s.computers.isEmpty()
+                // Smaller, and further up, when there's a lot to say below it.
+                val small by animateFloatAsState(if (scene == Scene.MEET) minOf(fit, (room - 40f) / 330f) else fit, spring(0.8f, 260f), label = "small")
+                val higher by animateFloatAsState(if (scene == Scene.MEET) minOf(0f, 90f + room / 2 - tall.value * 0.385f) else 0f, spring(0.8f, 260f), label = "higher")
+                val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
+                when {
+                    scene == Scene.SENT -> Tick(colors, art)
+                    scene == Scene.SHARED && s.friends.none { it.progress != null && !it.done } -> Tick(colors, art.offset(y = 44.dp))
+                    s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
+                        if (small > 0.25f) Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, if (scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone) Duo.COMPUTER else Duo.PHONES, colors, art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density })
+                }
+                if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
+                IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, into, if (scene == Scene.SENDING) 0.185f else 0.49f)
+                if (s.choosing) Targets(targets, colors, act.feel) { id ->
+                    when (id) {
+                        Engine.PHONE -> act.arm()
+                        Target.SEVERAL -> act.gather()
+                        else -> act.armPc(id)
+                    }
+                }
+                if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC && scene != Scene.MEET) key(s.cardsKey) {
+                    Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
+                }
+                // Over everything but the words and the buttons.
+                if (LocalGlassy.current) Cracks(scene, s.bumps, s.share, colors, act.feel, Modifier.fillMaxSize())
+            },
         ) {
-            if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
-                Stream(scene == Scene.SENDING, colors, Modifier.fillMaxWidth().height(tall * if (stops.isEmpty()) 0.56f else 0.25f))
-            }
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                     Text(
                         linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp, fontWeight = FontWeight.Medium,
                     )
-                    if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Quiet("Recent", act.feel) { recent = true }
-                    if (s.allowed) Quiet("Settings", act.feel) { settings = true }
+                    if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Corner("Recent", act.feel) { recent = true }
+                    if (s.allowed) Corner("Settings", act.feel) { settings = true }
                 }
                 Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
                 Words(s, scene)
@@ -369,30 +399,6 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 Spacer(Modifier.height(22.dp))
                 Controls(s, scene, act, { queue = true }) { launchFiles(-high) }
                 Spacer(Modifier.height(14.dp))
-            }
-            // Nobody nearby and no computer, so this phone keeps looking.
-            val alone = s.phoneName == null && s.computers.isEmpty()
-            // Smaller, and further up, when there's a lot to say below it.
-            val small by animateFloatAsState(if (scene == Scene.MEET) minOf(fit, (room - 40f) / 330f) else fit, spring(0.8f, 260f), label = "small")
-            val higher by animateFloatAsState(if (scene == Scene.MEET) minOf(0f, 90f + room / 2 - tall.value * 0.385f) else 0f, spring(0.8f, 260f), label = "higher")
-            val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.385f - 165.dp).size(300.dp, 330.dp)
-            when {
-                scene == Scene.SENT -> Tick(colors, art)
-                scene == Scene.SHARED && s.friends.none { it.progress != null && !it.done } -> Tick(colors, art.offset(y = 44.dp))
-                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PERMISSION, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
-                    if (small > 0.25f) Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, if (scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone) Duo.COMPUTER else Duo.PHONES, colors, art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density })
-            }
-            if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
-            IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, into, if (scene == Scene.SENDING) 0.185f else 0.49f)
-            if (s.choosing) Targets(targets, colors, act.feel) { id ->
-                when (id) {
-                    Engine.PHONE -> act.arm()
-                    Target.SEVERAL -> act.gather()
-                    else -> act.armPc(id)
-                }
-            }
-            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC && scene != Scene.MEET) key(s.cardsKey) {
-                Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
             }
         }
     }
@@ -493,8 +499,7 @@ private fun Arrived(s: UiState, act: Actions) {
         Text(action, Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
     Column(
-        Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 168.dp).clip(RoundedCornerShape(22.dp))
-            .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+        Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 168.dp).surface(22.dp, tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
         rows.entries.take(100).forEach { (key, inside) ->
             if (key is Received) {
@@ -517,8 +522,7 @@ private fun Waiting(s: UiState, act: Actions) {
     }
     if (rows.isEmpty()) return
     Column(
-        Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 150.dp).clip(RoundedCornerShape(22.dp))
-            .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+        Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 150.dp).surface(22.dp, tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
         for (p in rows) Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
@@ -609,7 +613,7 @@ private fun Kinds(s: UiState, act: Actions, main: Boolean) = Column(Modifier.fil
 @Composable
 private fun SwipeHint(feel: Feel, launchFiles: () -> Unit) {
     val tone = LocalTone.current
-    val t by rememberInfiniteTransition("hint").animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), "hint")
+    val t by rememberLoop(1_500)
     Column(
         Modifier.clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { feel.press(); launchFiles() }
             .padding(horizontal = 26.dp, vertical = 8.dp),

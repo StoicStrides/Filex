@@ -64,7 +64,7 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
             val d = Look()
             return Look(
                 p.getString("glow", d.glow)!!, p.getFloat("hue", d.hue), p.getFloat("thickness", d.thickness),
-                p.getInt("haptics", d.haptics), Mode.entries.getOrElse(p.getInt("mode", 0)) { Mode.AUTO },
+                p.getInt("haptics", d.haptics), Mode.entries.getOrElse(p.getInt("mode", 0)) { Mode.AUTO }, p.getBoolean("glass", d.glass),
             )
         }
         set(v) = p.edit {
@@ -73,6 +73,7 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
             putFloat("thickness", v.thickness)
             putInt("haptics", v.haptics)
             putInt("mode", v.mode.ordinal)
+            putBoolean("glass", v.glass)
         }
 
     override val hasPeers: Boolean get() = p.all.keys.any { it.startsWith(peer) }

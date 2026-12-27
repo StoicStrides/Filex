@@ -1,59 +1,30 @@
 package app.filex
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -61,12 +32,16 @@ import androidx.compose.ui.unit.sp
 import app.filex.core.BumpDetector
 import kotlinx.coroutines.launch
 
+/** A sheet is a window of its own, so its glass needs light of its own. */
+@Composable
+private fun SheetRoom(content: @Composable () -> Unit) = Room(LocalLight.current, Modifier.fillMaxWidth().stirs(LocalClock.current)) { content() }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Settings(s: UiState, act: Actions, close: () -> Unit) {
     val tone = LocalTone.current
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = tone.back) {
-        SettingsContent(s, act, close)
+        SheetRoom { SettingsContent(s, act, close) }
     }
 }
 
@@ -77,7 +52,7 @@ fun Where(s: UiState, act: Actions) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     ModalBottomSheet({ act.settle(true) }, sheetState = sheet, containerColor = LocalTone.current.back) {
-        WhereContent(s, act) { scope.launch { sheet.hide() }.invokeOnCompletion { act.settle(true) } }
+        SheetRoom { WhereContent(s, act) { scope.launch { sheet.hide() }.invokeOnCompletion { act.settle(true) } } }
     }
 }
 
@@ -90,7 +65,7 @@ fun WhereContent(s: UiState, act: Actions, done: () -> Unit = { act.settle(true)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Recents(s: UiState, act: Actions, close: () -> Unit) {
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = LocalTone.current.back) { RecentsContent(s, act, close) }
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = LocalTone.current.back) { SheetRoom { RecentsContent(s, act, close) } }
 }
 
 @Composable
@@ -111,7 +86,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Arrangement.spacedBy(12.dp),
     ) {
         Heading("Where to save")
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+        Column(Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(vertical = 4.dp)) {
             for (kind in Kind.entries) Row(
                 Modifier.fillMaxWidth().clickable(onClickLabel = "Pick a folder", role = Role.Button) { act.feel.press(); act.pickPlace(kind) }
                     .padding(horizontal = 18.dp, vertical = 12.dp),

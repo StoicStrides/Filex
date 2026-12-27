@@ -3,10 +3,7 @@ package app.filex
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -41,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -54,7 +50,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.sin
-import kotlin.random.Random
 
 /** Someone, or a computer, that the chosen files can go to. [id] is their connection's number, or [SEVERAL]. */
 data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true, val screen: Boolean = false, val peer: String? = null) {
@@ -124,7 +119,7 @@ internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Fee
         size.animateTo(1.1f, tween(80))
         size.animateTo(1f, spring(0.4f, 500f))
     }
-    val float by rememberInfiniteTransition("float").animateFloat(0f, 1f, infiniteRepeatable(tween(3200 + 420 * index, easing = LinearEasing)), "float")
+    val float by rememberLoop(3_200 + 420 * index)
     val lit by animateFloatAsState(if (f.lit) 1f else 0.38f, tween(250), label = "lit")
     val full by animateFloatAsState(if (f.done) 1f else 0f, tween(320), label = "full")
     val share by animateFloatAsState(f.share ?: if (f.done) 1f else 0f, tween(350, easing = LinearEasing), label = "share")

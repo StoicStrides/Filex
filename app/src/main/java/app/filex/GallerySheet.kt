@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
@@ -62,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -74,6 +78,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
@@ -111,25 +117,19 @@ fun GallerySheet(g: Gallery, thumbs: Thumbs, feel: Feel, more: () -> Unit, close
         }
     }
     BackHandler(onBack = close)
-    Box(
+    val density = LocalDensity.current
+    var top by remember { mutableStateOf(0.dp) }
+    val glassy = LocalGlassy.current
+    Room(
+        LocalLight.current,
         // Takes the taps, so that nothing underneath gets them.
-        Modifier.fillMaxSize().background(tone.back).clickable(remember { MutableInteractionSource() }, null, enabled = false) {}
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)),
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Photos", Modifier.weight(1f), color = tone.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
-                if (g.some) Quiet("Show more", feel, more)
-                Quiet("Cancel", feel, close)
-            }
-            if (g.albums.size > 1) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(18.dp))) {
-                Pills<String?>(listOf("All" to null) + g.albums, album, feel, wraps = false) { album = it }
-            }
-            if (g.shots?.isEmpty() == true) {
-                Box(Modifier.fillMaxSize(), Alignment.Center) { Text("There are no photos here yet", color = tone.soft, fontSize = 16.sp) }
-            } else LazyVerticalGrid(
-                GridCells.Adaptive(104.dp), Modifier.fillMaxSize().padding(horizontal = 12.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).sweeps(sweep), grid,
-                PaddingValues(bottom = 130.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null, enabled = false) {}.stirs(LocalClock.current), thrifty = rememberThrifty(),
+        under = {
+            if (g.shots?.isEmpty() == true) Text("There are no photos here yet", Modifier.align(Alignment.Center), color = tone.soft, fontSize = 16.sp)
+            // Not before it's known how much is over it, or the first photos would be under that.
+            else if (top > 0.dp) LazyVerticalGrid(
+                GridCells.Adaptive(104.dp), Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(horizontal = 12.dp).sweeps(sweep, top), grid,
+                PaddingValues(top = top, bottom = 130.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(shots, Shot::id, contentType = { 0 }) { shot ->
                     val on by remember(shot.id) { derivedStateOf { shot.id in chosen } }
@@ -139,6 +139,22 @@ fun GallerySheet(g: Gallery, thumbs: Thumbs, feel: Feel, more: () -> Unit, close
                     }
                 }
             }
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().onSizeChanged { top = with(density) { it.height.toDp() } }
+                // The photos fade out under the title.
+                .background(if (glassy) Brush.verticalGradient(0f to tone.back, 0.45f to tone.back.copy(alpha = 0.82f), 1f to tone.back.copy(alpha = 0f)) else SolidColor(tone.back))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 10.dp, bottom = 4.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                Text("Photos", Modifier.weight(1f), color = tone.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
+                if (g.some) Corner("Show more", feel, more)
+                Corner("Cancel", feel, close)
+            }
+            if (g.albums.size > 1) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Pills<String?>(listOf("All" to null) + g.albums, album, feel, wraps = false) { album = it }
+            } else Spacer(Modifier.height(8.dp))
         }
         val many by remember { derivedStateOf { chosen.size } }
         // Doesn't count down to nothing while it leaves.
@@ -224,7 +240,7 @@ private class Sweep(private val grid: LazyGridState, private val chosen: Chosen,
 
     fun move(at: Offset, edge: Float) {
         finger = at
-        val high = grid.layoutInfo.viewportSize.height
+        val high = grid.layoutInfo.viewportSize.height - grid.layoutInfo.beforeContentPadding
         speed = when {
             at.y < edge -> (at.y - edge) * 0.25f
             at.y > high - edge -> (at.y - high + edge) * 0.25f
@@ -254,7 +270,9 @@ private class Sweep(private val grid: LazyGridState, private val chosen: Chosen,
     }
 }
 
-private fun Modifier.sweeps(sweep: Sweep) = pointerInput(sweep) {
+private fun Modifier.sweeps(sweep: Sweep, top: Dp) = pointerInput(sweep, top) {
+    // The first photo starts below what's floating over them.
+    fun Offset.inside() = this - Offset(0f, top.toPx())
     awaitEachGesture {
         // Looks before the photos and the scrolling do, and takes over once it's been held for long enough.
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -264,11 +282,11 @@ private fun Modifier.sweeps(sweep: Sweep) = pointerInput(sweep) {
                 if (e.changes.size > 1 || e.changes.any { it.changedToUpIgnoreConsumed() || (it.position - down.position).getDistance() > viewConfiguration.touchSlop }) break
             }
         }
-        if (other != null || !sweep.begin(down.position)) return@awaitEachGesture
+        if (other != null || !sweep.begin(down.position.inside())) return@awaitEachGesture
         try {
             while (true) {
                 val e = awaitPointerEvent(PointerEventPass.Initial)
-                e.changes.firstOrNull { it.id == down.id }?.let { sweep.move(it.position, 72.dp.toPx()) }
+                e.changes.firstOrNull { it.id == down.id }?.let { sweep.move(it.position.inside(), 72.dp.toPx()) }
                 e.changes.forEach { it.consume() }
                 if (e.changes.none { it.pressed }) break
             }

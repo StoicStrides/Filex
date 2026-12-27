@@ -1,10 +1,8 @@
 package app.filex
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -36,7 +33,7 @@ import kotlinx.coroutines.delay
 /** What this device is called on the others, and what they are called here. Nothing at all gives one its own name back. */
 @Composable
 fun Names(mine: String, people: List<Person>, computer: Boolean, call: (peer: String?, name: String) -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
         Named(mine, if (computer) "This PC, on your other devices" else "This phone, on your other devices", "Name of this device") { call(null, it) }
         for (p in people) key(p.peer) { Named(p.name, if (p.computer) "Computer" else "Phone", "Name of ${p.name}") { call(p.peer, it) } }
     }

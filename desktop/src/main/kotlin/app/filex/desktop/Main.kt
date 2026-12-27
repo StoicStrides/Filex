@@ -37,7 +37,6 @@ import app.filex.core.Handshake
 import app.filex.core.LinkState
 import app.filex.core.News
 import app.filex.list
-import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.FileDialog
 import java.awt.Frame

@@ -1,10 +1,6 @@
 package app.filex
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -37,9 +33,8 @@ enum class Duo { PHONES, COMPUTER, COMPUTERS }
 @Composable
 fun Hero(connected: Boolean, who: Duo, colors: List<Color>, modifier: Modifier) {
     val tone = LocalTone.current
-    val t by rememberInfiniteTransition("hero").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(if (connected) 2600 else 3400, easing = LinearEasing)), "hero",
-    )
+    val t by rememberLoop(if (connected) 2_600 else 3_400)
+    val clock = LocalClock.current
     val near = remember { Animatable(if (connected) 1f else 0f) }
     LaunchedEffect(connected) { near.animateTo(if (connected) 1f else 0f, spring(0.7f, 120f)) }
     Canvas(modifier) {
@@ -47,15 +42,18 @@ fun Hero(connected: Boolean, who: Duo, colors: List<Color>, modifier: Modifier) 
         val h = 150.dp.toPx()
         val mid = Offset(size.width / 2, size.height / 2)
         // Rushes in, touches at 0.4, springs back.
-        val knock = when {
+        val beat = when {
             t < 0.4f -> 1f - (t / 0.4f).pow(3)
             else -> 1f - 0.5f.pow((t - 0.4f) * 16f) * kotlin.math.cos((t - 0.4f) * 15f)
         }
-        val apart = (30.dp.toPx() + 7.dp.toPx() * sin(t * 2 * PI.toFloat())) * (1 - near.value) + 11.dp.toPx() * knock * near.value
+        // Comes to rest with the clock, wherever it was.
+        val alive = clock.pace
+        val knock = 1f + (beat - 1f) * alive
+        val apart = (30.dp.toPx() + 7.dp.toPx() * alive * sin(t * 2 * PI.toFloat())) * (1 - near.value) + 11.dp.toPx() * knock * near.value
         if (near.value < 0.9f) for (i in 0..2) {
             val r = (t + i / 3f) % 1f
             drawCircle(
-                colors[i % 4].copy(alpha = (1 - r) * 0.55f * (1 - near.value)),
+                colors[i % 4].copy(alpha = (1 - r) * 0.55f * (1 - near.value) * alive),
                 20.dp.toPx() + r * size.minDimension * 0.5f, mid, style = Stroke(3.dp.toPx() * (1.4f - r)),
             )
         }
@@ -64,7 +62,7 @@ fun Hero(connected: Boolean, who: Duo, colors: List<Color>, modifier: Modifier) 
             val r = since / 0.4f
             drawCircle(
                 Brush.radialGradient(
-                    listOf(colors[0].copy(alpha = (1 - r) * 0.75f * near.value), Color.Transparent),
+                    listOf(colors[0].copy(alpha = (1 - r) * 0.75f * near.value * alive), Color.Transparent),
                     mid, 26.dp.toPx() + r * 120.dp.toPx(),
                 ),
                 26.dp.toPx() + r * 120.dp.toPx(), mid,
@@ -73,7 +71,7 @@ fun Hero(connected: Boolean, who: Duo, colors: List<Color>, modifier: Modifier) 
                 val reach = 14.dp.toPx() + r * 54.dp.toPx()
                 val side = if (i == 0) -1 else 1
                 for (k in -1..1) drawLine(
-                    colors[(k + 5) % 4].copy(alpha = (1 - r) * near.value),
+                    colors[(k + 5) % 4].copy(alpha = (1 - r) * near.value * alive),
                     mid + Offset(side * (w / 2 + 4.dp.toPx()), k * 5.dp.toPx()),
                     mid + Offset(side * (w / 2 + reach), k * (6.dp.toPx() + r * 20.dp.toPx())),
                     4.dp.toPx() * (1 - r), StrokeCap.Round,
@@ -139,9 +137,7 @@ private fun DrawScope.phone(at: Offset, s: Size, tone: Tone, colors: List<Color>
 @Composable
 fun Stream(leaving: Boolean, colors: List<Color>, modifier: Modifier) {
     val sparks = remember { Random(7).let { r -> List(34) { floatArrayOf(r.nextFloat(), r.nextFloat(), r.nextFloat()) } } }
-    val t by rememberInfiniteTransition("stream").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(3000, easing = LinearEasing)), "stream",
-    )
+    val t by rememberLoop(3_000)
     Canvas(modifier) {
         sparks.forEachIndexed { i, (x, start, depth) ->
             // Whole laps only, so the loop has no seam.

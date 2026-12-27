@@ -154,7 +154,7 @@ class Store(private val home: File) : Peers {
         get() = Look(mode = Mode.AUTO).let { d ->
             Look(
                 text("glow") ?: d.glow, text("hue")?.toFloatOrNull() ?: d.hue, text("thickness")?.toFloatOrNull() ?: d.thickness,
-                0, Mode.entries.firstOrNull { it.name == text("mode") } ?: d.mode,
+                0, Mode.entries.firstOrNull { it.name == text("mode") } ?: d.mode, text("glass") != "false",
             )
         }
         set(v) = save {
@@ -162,6 +162,7 @@ class Store(private val home: File) : Peers {
             setProperty("hue", v.hue.toString())
             setProperty("thickness", v.thickness.toString())
             setProperty("mode", v.mode.name)
+            setProperty("glass", v.glass.toString())
         }
 
     /** Closing the window leaves Filex by the clock, ready for the phone. */

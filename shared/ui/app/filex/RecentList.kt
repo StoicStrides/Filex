@@ -1,12 +1,10 @@
 package app.filex
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +52,7 @@ fun RecentList(all: List<Recent>, feel: Feel, open: (Kept) -> String?, folder: (
         Text(action, Modifier.padding(start = 14.dp, end = if (inside) 14.dp else 0.dp), color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         if (!inside) Quiet("Folder", feel) { go(f, folder) }
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(vertical = 4.dp)) {
         for (r in all) {
             val first = r.files.firstOrNull() ?: continue
             val detail = "${r.from}, ${whenWas(r.at)}"

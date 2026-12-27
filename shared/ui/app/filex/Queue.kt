@@ -6,7 +6,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +83,7 @@ fun QueueButton(queue: List<Queued>, feel: Feel, open: () -> Unit) = Quiet(if (q
 fun QueueRows(queue: List<Queued>, there: (String) -> Boolean, moving: Boolean, feel: Feel, act: QueueActions) {
     val tone = LocalTone.current
     for (q in queue) Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(start = 18.dp, end = 6.dp),
+        Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(start = 18.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
@@ -108,7 +105,7 @@ fun QueueSheet(
     close: () -> Unit, add: @Composable () -> Unit,
 ) {
     val tone = LocalTone.current
-    BoxWithConstraints(Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.then(modifier).padding(horizontal = 26.dp), Alignment.TopCenter) {
+    Cover { BoxWithConstraints(Modifier.fillMaxSize().then(modifier).padding(horizontal = 26.dp), Alignment.TopCenter) {
         val most = (maxHeight - 190.dp).coerceIn(120.dp, 420.dp)
         val step = if (next == null) 0 else if (next.to == null) 1 else 2
         AnimatedContent(step, transitionSpec = { (fadeIn(tween(220)) + slideInVertically { it / 12 }) togetherWith fadeOut(tween(120)) }, label = "queue") { at ->
@@ -126,7 +123,7 @@ fun QueueSheet(
                     if (at == 1) {
                         Text("${files(maxOf(files, next?.files?.size ?: 0))} to send next.", color = tone.soft, fontSize = 16.sp)
                         for (t in targets) Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).clickable { feel.press(); act.pick(t) }.padding(18.dp, 14.dp),
+                            Modifier.fillMaxWidth().surface(22.dp, tone.card).clickable { feel.press(); act.pick(t) }.padding(18.dp, 14.dp),
                             Arrangement.SpaceBetween, Alignment.CenterVertically,
                         ) {
                             Text(t.name, Modifier.weight(1f), color = tone.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -141,5 +138,5 @@ fun QueueSheet(
                 }
             }
         }
-    }
+    } }
 }
