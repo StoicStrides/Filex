@@ -9,6 +9,7 @@ import app.filex.core.OutFile
 import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Stage
+import app.filex.core.Straight
 import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -17,7 +18,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** A phone with everything that long distance needs, except a screen and Tor. */
-class FarPhone(override val myId: String, override val myName: String, val dir: File, node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L, shelf: Shelf? = null) : Peers {
+class FarPhone(override val myId: String, override val myName: String, val dir: File, node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L, shelf: Shelf? = null, straight: Straight? = null) : Peers {
     private val exec = Executors.newSingleThreadExecutor()
     fun <R> on(f: FarPhone.() -> R): R = exec.submit(Callable { f() }).get()
 
@@ -44,6 +45,10 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
     val asks = AtomicInteger()
     /** Whose files come in without asking. */
     val noAsk: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Who files may go straight to, and whether they do. */
+    val goes: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile var goesNow = false
+    @Volatile var wentStraight = false
     val names = ConcurrentHashMap<String, String>()
     val computers = CopyOnWriteArrayList<String>()
     @Volatile var meet: Meet? = null
@@ -87,8 +92,9 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
             override fun onAsked(ask: Ask?) { this@FarPhone.ask = ask; if (ask != null) asks.incrementAndGet() }
             override fun onWaiting(parcels: List<Parcel>) { waiting = parcels }
             override fun onRefused(parcel: Parcel) { refused++ }
+            override fun onStraight(on: Boolean) { goesNow = on; if (on) wentStraight = true }
         }
-    }, quietMs = quietMs, waitMs = waitMs, computer = myName == "Desktop", remember = { id, secret, pc -> remember(id, secret); if (pc) computers += id }, asks = { it !in noAsk }, shelf = shelf)
+    }, quietMs = quietMs, waitMs = waitMs, computer = myName == "Desktop", remember = { id, secret, pc -> remember(id, secret); if (pc) computers += id }, asks = { it !in noAsk }, shelf = shelf, straight = straight, goesStraight = { it in goes })
 
     fun send(to: FarPhone, vararg files: OutFile) = send(to.myId, *files)
     fun send(to: String, vararg files: OutFile) = on {

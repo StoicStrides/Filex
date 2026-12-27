@@ -8,6 +8,7 @@ import app.filex.core.Going
 import app.filex.core.Kept
 import app.filex.core.Link
 import app.filex.core.LinkState
+import app.filex.core.News
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Part
@@ -15,6 +16,7 @@ import app.filex.core.Progress
 import app.filex.core.Recent
 import app.filex.core.Spot
 import app.filex.core.Stage
+import app.filex.core.Update
 import app.filex.core.bundles
 import app.filex.core.top
 
@@ -134,9 +136,17 @@ data class UiState(
     val bumps: Int = 0,
     val threshold: Float = BumpDetector.NORMAL,
     val look: Look = Look(),
+    /** A newer version of Filex, and what changed in this one if the person hasn't seen that yet. */
+    val update: Update? = null,
+    val news: List<News> = emptyList(),
+    /** A download with every version in it, until the person says what to do with it. */
+    val forAll: Uri? = null,
     val notice: String? = null,
     val version: String = "",
 ) {
+    /** Nothing is going on, and nothing is chosen. */
+    val home get() = files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)
+
     val scene: Scene
         get() = when {
             !allowed -> Scene.PERMISSION
@@ -340,7 +350,7 @@ data class UiState(
             Scene.SENDING, Scene.GETTING -> {
                 val left = p!!.totalBytes - p.doneBytes
                 val pace = if (speed > 0) "${size(speed)}/s, ${time(left / speed)} left" else if (connectingWifi && p.doneBytes == 0L) "Connecting Wi-Fi first" else "Starting"
-                val which = if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file"
+                val which = (if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file") + if (people.any { it.id == via && it.straight }) ", direct" else ""
                 (if (p.sending) "Sending" else "Getting") to pace + which + (slow?.let { "\n$it" } ?: "")
             }
             Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + sentTo(p) + "."

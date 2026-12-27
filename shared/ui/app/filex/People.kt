@@ -24,6 +24,8 @@ data class Person(
     val getsClips: Boolean = true,
     /** Whether they can pick one of the places on this computer for what they send. */
     val mayPick: Boolean = false,
+    /** Whether files may go straight there instead of through Tor, and whether they're doing that right now. */
+    val mayStraight: Boolean = false, val straight: Boolean = false,
 ) {
     val on get() = id != 0
 

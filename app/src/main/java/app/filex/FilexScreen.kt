@@ -2,6 +2,7 @@ package app.filex
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -124,6 +125,7 @@ class Actions(
     val setFarMobile: (Boolean) -> Unit = {},
     val setFarAlways: (Boolean) -> Unit = {},
     val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
+    val setStraight: (String, Boolean) -> Unit = { _, _ -> },
     val setTakesClips: (Boolean) -> Unit = {},
     val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},
@@ -151,6 +153,11 @@ class Actions(
     val openRecent: (Kept) -> String? = { null },
     val showRecent: (Kept) -> String? = { null },
     val clearRecent: () -> Unit = {},
+    /** Gets the newer version, or installs it. */
+    val update: () -> Unit = {},
+    val readNews: () -> Unit = {},
+    /** Whether a download for every device is for updating them, or just a file. */
+    val passOn: (Boolean) -> Unit = {},
     val feel: Feel = object : Feel {},
 )
 
@@ -375,6 +382,14 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
     if (settings) Settings(s, act) { settings = false }
     if (s.asksFolder) Where(s, act)
+    if (s.forAll != null) {
+        BackHandler { act.passOn(false) }
+        ForAll(act.feel, Modifier.safeDrawingPadding(), act.passOn)
+    }
+    val news = remember { s.news }
+    val shown = s.news.isNotEmpty() && s.home
+    BackHandler(shown, act.readNews)
+    AnimatedVisibility(shown, enter = fadeIn(), exit = fadeOut()) { NewsSheet(news, "0.6", act.feel, Modifier.safeDrawingPadding(), act.readNews) }
     if (recent) Recents(s, act) { recent = false }
 }
 
@@ -481,6 +496,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
     var adding by rememberSaveable(s.files.size) { mutableStateOf(false) }
     BackHandler(adding && s.choosing) { adding = false }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+        Newer(s.update.takeIf { s.home }, feel, act.update)
         when (scene) {
             Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
             Scene.CODE -> {

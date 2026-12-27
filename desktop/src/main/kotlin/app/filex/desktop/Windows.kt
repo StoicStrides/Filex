@@ -198,13 +198,14 @@ class Ending(private val onEnd: () -> Unit) {
     }
 }
 
-/** Windows' own window for picking folders. The one that comes with Java looks like it's from 1995, and only picks one. */
+/** Windows' own window for picking files or folders. The ones that come with Java look like they're from 1995. */
 internal class Folders {
     private val ole = Native("ole32")
     private val shell = Native("shell32")
+    private val known = HashMap<Pair<Long, String>, MethodHandle>()
 
     /** Waits until the person has picked something. Nothing means that they changed their mind. Never call this on the thread that draws. */
-    fun pick(owner: Long, title: String, yes: String, start: File?, many: Boolean): List<File> {
+    fun pick(owner: Long, title: String, yes: String, start: File?, many: Boolean, folders: Boolean = true): List<File> {
         ok(ole.numbers("CoInitializeEx", 'I', "LI").invokeWithArguments(0L, 2) as Int)
         val out = ole.space(16)
         fun result() = ole.look(out, 8).getLong(0)
@@ -212,8 +213,8 @@ internal class Folders {
         try {
             ok(ole.numbers("CoCreateInstance", 'I', "LLILL").invokeWithArguments(id("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7"), 0L, 1, id("D57C7288-D4AD-4768-BE02-9D969532D960"), out) as Int)
             val window = result().also(made::add)
-            // Folders, and only real ones.
-            ok(call(window, 9, "I", 0x20 or 0x40 or 0x800 or if (many) 0x200 else 0))
+            // Only what's really there: folders, or files.
+            ok(call(window, 9, "I", (if (folders) 0x20 else 0x1000) or 0x40 or 0x800 or if (many) 0x200 else 0))
             ok(call(window, 17, "L", ole.address(ole.text(title))))
             ok(call(window, 18, "L", ole.address(ole.text(yes))))
             // It opens somewhere else if that folder is gone.
@@ -247,7 +248,9 @@ internal class Folders {
     /** Uses something that Windows made: its functions are in a list, and its first field says where that is. */
     private fun call(thing: Long, which: Int, takes: String, vararg what: Any): Int {
         val list = ole.look(thing, 8).getLong(0)
-        return ole.numbers(ole.look(list + which * 8L, 8).getLong(0), 'I', "L$takes").invokeWithArguments(listOf<Any>(thing) + what) as Int
+        // Thousands of files may have been picked, and they all go through the same few.
+        return known.getOrPut(ole.look(list + which * 8L, 8).getLong(0) to takes) { ole.numbers(ole.look(list + which * 8L, 8).getLong(0), 'I', "L$takes") }
+            .invokeWithArguments(listOf<Any>(thing) + what) as Int
     }
 
     /** One of the long names that Windows has for its parts. */

@@ -93,7 +93,10 @@ import app.filex.Pills
 import app.filex.PlacePeople
 import app.filex.FolderChoice
 import app.filex.IntoFolders
+import app.filex.ForAll
 import app.filex.NameField
+import app.filex.Newer
+import app.filex.NewsSheet
 import app.filex.Names
 import app.filex.USUAL
 import app.filex.Mode
@@ -131,6 +134,7 @@ class DeskActions(
     val stopPairing: () -> Unit = {},
     /** Whether files from a device are saved without asking. */
     val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
+    val setStraight: (String, Boolean) -> Unit = { _, _ -> },
     /** Pairs with someone far away. */
     val meet: () -> Unit = {},
     val enter: (String) -> Boolean = { true },
@@ -168,6 +172,11 @@ class DeskActions(
     val openRecent: (Kept) -> String? = { null },
     val showRecent: (Kept) -> String? = { null },
     val clearRecent: () -> Unit = {},
+    /** Gets the newer version, or installs it. */
+    val update: () -> Unit = {},
+    val readNews: () -> Unit = {},
+    /** Whether a download for every device is for updating them, or just a file. */
+    val passOn: (Boolean) -> Unit = {},
 )
 
 /** Computers have nothing to shake. */
@@ -201,6 +210,9 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 Quitting(s, act)
             }
+            AnimatedVisibility(s.forAll != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { ForAll(Still, onAnswer = act.passOn) }
+            val news = remember { s.news }
+            AnimatedVisibility(s.news.isNotEmpty() && (s.scene == Scene.IDLE || s.scene == Scene.SEARCHING), enter = fadeIn(), exit = fadeOut()) { NewsSheet(news, "0.5", Still, onDone = act.readNews) }
         }
     }
 }
@@ -394,7 +406,9 @@ private fun Arrived(s: DeskState, act: DeskActions) {
 @Composable
 private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: () -> Unit) {
     var moving by remember(s.received.size) { mutableStateOf(false) }
+    val home = scene == Scene.IDLE || scene == Scene.SEARCHING
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+        Newer(s.update.takeIf { home }, Still, act.update)
         when (scene) {
             Scene.CODE -> {
                 val waiting = s.code?.waiting == true
@@ -587,7 +601,6 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 Text("Settings", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Quiet("Done", Still, close)
             }
-            LookSettings(s.look, Still, haptics = false, act.setLook)
             Heading("Where files go")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
                 for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
@@ -611,7 +624,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             )
             if (s.farPossible) {
                 Heading("Far away")
-                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, act.setNoAsk)
+                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, act.setNoAsk, act.setStraight)
                 Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
                 Big("Pair far away", Still, main = false) { act.meet(); close() }
             }
@@ -628,6 +641,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 Box(Modifier.weight(1f)) { Big("Pair another PC", Still, main = false) { act.pairPc(); close() } }
             }
             Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired devices", Still) { act.forgetAll(); close() } }
+            LookSettings(s.look, Still, haptics = false, act.setLook)
             Text(
                 "Filex $version. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(bottom = 24.dp), color = tone.soft,
                 fontSize = 13.sp, textAlign = TextAlign.Center,

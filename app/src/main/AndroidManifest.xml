@@ -60,6 +60,17 @@
                 tools:node="remove" />
         </provider>
 
+        <!-- Hands a new version of Filex to Android's installer, and nothing else to anyone. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/updates" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

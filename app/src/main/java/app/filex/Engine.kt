@@ -30,7 +30,11 @@ import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
+import app.filex.core.Itself
 import app.filex.core.LinkState
+import app.filex.core.Straight
+import app.filex.core.Update
+import app.filex.core.Updates
 import app.filex.core.Net
 import app.filex.core.OutFile
 import app.filex.core.Outcome
@@ -43,6 +47,8 @@ import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Wifi
 import app.filex.core.asFolder
+import java.net.Inet4Address
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,7 +73,7 @@ class FilexApp : Application() {
 class Engine(
     private val app: Application, node: Node = Tor(app),
     nearby: (onStreams: (Streams, Boolean, Boolean) -> Unit, onProblem: (String?) -> Unit, onGathering: () -> Unit) -> Nearby = { a, b, c -> BleRadio(app, a, b, c) },
-    direct: WifiDirect = WifiDirect(app), wifi: Wifi = direct, net: Net = direct,
+    direct: WifiDirect = WifiDirect(app), wifi: Wifi = direct, net: Net = direct, me: Itself = itself(app), private val straight: Straight = router(app),
 ) : SensorEventListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
@@ -140,7 +146,7 @@ class Engine(
         events = { id, _ -> if (id == Far.MINE || id == Far.THEIRS) meeting.events(id) else Away(id) },
         onProgress = { percent -> _state.update { it.copy(tor = percent, trouble = node.trouble) } },
         remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
-        asks = { it !in prefs.noAsk },
+        asks = { it !in prefs.noAsk }, straight = straight, goesStraight = { it in prefs.straight },
         shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver) { Kind.entries.mapNotNull(prefs::place) }),
     )
     private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
@@ -161,6 +167,13 @@ class Engine(
 
     private val active get() = _state.value.via.let { if (it == PHONE) link else if (it > 0) hub[it] else null }
     private val busy get() = link.busy || crowd.busy || hub.busy || far.busy
+    private val updates: Updates = Updates(me, object : Updates.Host {
+        override val folder = File(app.filesDir, "updates")
+        override val free get() = !busy
+        override fun onChange(update: Update?) = _state.update { it.copy(update = update) }
+        override fun say(text: String) { if (visible) notice(text) }
+        override fun later(ms: Long, f: () -> Unit) { handler.postDelayed(f, ms) }
+    }, Executors.newSingleThreadExecutor()) { handler.post(it) }
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val detector = BumpDetector(prefs.threshold)
     private val slow = Slow(app)
@@ -170,7 +183,7 @@ class Engine(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
             background = prefs.background, takesClips = prefs.takesClips, places = places(),
-            farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
+            news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
     )
@@ -203,6 +216,7 @@ class Engine(
     init {
         LinkService.onCancel = ::cancel
         storage.clearInboxes(both.everyone)
+        updates.start()
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
         scope.launch { state.map { it.holds }.distinctUntilChanged().collect { if (!it) Grip.letGo(app) } }
         // Not before it's known who there is.
@@ -337,13 +351,36 @@ class Engine(
     // --- What the person does --------------------------------------------------------------
 
     /** [to] is who they're for, if that's clear already. */
-    fun add(uris: List<Uri>, to: String? = null) {
+    fun add(uris: List<Uri>, to: String? = null, asks: Boolean = true) {
         if (uris.isNotEmpty()) add(to) {
             Grip.hold(app, uris)
             val files = uris.distinct().map(storage::describe)
+            files.singleOrNull()?.takeIf { asks && Updates.looksLike(it.name) }?.let { all ->
+                _state.update { it.copy(forAll = all.ref as Uri) }
+                return@add emptyList<OutFile>() to null
+            }
             val missing = files.count { it == null }
             files.filterNotNull() to if (missing > 0) "${files(missing)} couldn't be opened" else null
         }
+    }
+
+    /** What to do with a download that has every version in it. */
+    fun passOn(yes: Boolean) {
+        val all = _state.value.forAll ?: return
+        _state.update { it.copy(forAll = null) }
+        if (!yes) return add(listOf(all), asks = false)
+        _state.update { it.copy(adding = true) }
+        updates.take({ app.contentResolver.openInputStream(all)!! }) { new ->
+            _state.update { it.copy(adding = false, notice = Updates.words(new)) }
+        }
+    }
+
+    /** Gets the newer version that another device has, or installs it. */
+    fun update() = updates.go()
+
+    fun readNews() {
+        prefs.newsRead = _state.value.news.maxOf { it.build }
+        _state.update { it.copy(news = emptyList()) }
     }
 
     /** A folder goes with everything in it, and arrives the same way. */
@@ -740,6 +777,13 @@ class Engine(
         reach()
     }
 
+    /** Whether files go straight to this device, where that's possible. It has to be turned on there too. */
+    fun setStraight(peer: String, on: Boolean) {
+        prefs.straight = if (on) prefs.straight + peer else prefs.straight - peer
+        reach()
+        far.person(peer)?.link?.tellStraight()
+    }
+
     fun setFarMobile(on: Boolean) {
         prefs.farMobile = on
         _state.update { it.copy(farMobile = on) }
@@ -781,12 +825,13 @@ class Engine(
         val on = prefs.far.filter { it in everyone }
         // Whoever is turned off or forgotten has to be asked about again.
         val noAsk = prefs.noAsk.let { all -> all.filterTo(HashSet()) { it in on }.also { if (it != all) prefs.noAsk = it } }
+        val goes = prefs.straight.let { all -> all.filterTo(HashSet()) { it in on }.also { if (it != all) prefs.straight = it } }
         far.set(on)
         _state.update { s ->
             s.copy(people = everyone.map { peer ->
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
-                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk)
+                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk, mayStraight = peer in goes)
             }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null }, spots = everyone.associateWith(prefs::spotsOf).filterValues { it.isNotEmpty() }, went = everyone.associateWith(prefs::wentOf))
         }
         // Whatever is waiting for someone goes, even if Filex is closed.
@@ -1000,6 +1045,7 @@ class Engine(
         private val mine get() = _state.value.via == id
 
         override fun onLink(state: LinkState) {
+            updates.onLink(id, if (pc) hub[id] else link, state)
             val gone = mine && _state.value.armed && state !is LinkState.Ready
             if (gone) tidy?.cancel()
             _state.update {
@@ -1026,6 +1072,8 @@ class Engine(
                 sendClip(text)
             }
         }
+
+        override fun onPeerUpdate(data: ByteArray) { (if (pc) hub[id] else link)?.let { updates.onMessage(it, data) } }
 
         override fun onPeerSpots(spots: List<Spot>) {
             if (pc) onSpots(hub[id]?.peerId, spots)
@@ -1081,6 +1129,7 @@ class Engine(
     /** The same from someone far away. */
     private inner class Away(private val id: Int) : FarEvents {
         override fun onPeerSpots(spots: List<Spot>) = onSpots(far[id]?.peer, spots)
+        override fun onPeerUpdate(data: ByteArray) { far[id]?.link?.let { updates.onMessage(it, data) } }
 
         private val mine get() = _state.value.via == id
         private val getting get() = mine && _state.value.progress?.let { !it.sending && !it.finished } == true
@@ -1090,8 +1139,11 @@ class Engine(
 
         override fun onLink(state: LinkState) {
             person { it.copy(link = state, name = both.name(it.peer) ?: it.name) }
+            updates.onLink(id, far[id]?.link, state)
             keepConnected()
         }
+
+        override fun onStraight(on: Boolean) = person { it.copy(straight = on) }
 
         override fun onWaiting(parcels: List<Parcel>) {
             person { p -> p.copy(waiting = parcels.sumOf { it.files.size }, asked = parcels.firstOrNull()?.arrived == true, stuck = parcels.firstOrNull()?.stuck) }
@@ -1277,3 +1329,9 @@ class Engine(
         private const val FAR = 1000f
     }
 }
+
+/** For the shorter way to devices that are far away. Android knows where the router is. */
+private fun router(app: Application) = Router(gateway = {
+    val network = app.getSystemService(ConnectivityManager::class.java)
+    network.getLinkProperties(network.activeNetwork)?.routes?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway
+})

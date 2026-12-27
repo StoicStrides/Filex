@@ -35,6 +35,7 @@ import app.filex.GONE
 import app.filex.Onion
 import app.filex.core.Handshake
 import app.filex.core.LinkState
+import app.filex.core.News
 import app.filex.list
 import java.awt.Desktop
 import java.awt.Dimension
@@ -63,6 +64,7 @@ import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image
 
 private val version = System.getProperty("filex.version") ?: "test"
+private val build = version.substringAfterLast('.').toIntOrNull()
 
 fun main(args: Array<String>) {
     if ("--check" in args) exitProcess(check())
@@ -89,7 +91,10 @@ fun main(args: Array<String>) {
         JOptionPane.showMessageDialog(null, "Another program is using Filex's settings. Try again in a moment.", "Filex", JOptionPane.ERROR_MESSAGE)
         exitProcess(1)
     }
-    val desk = Desk(store, home, { SwingUtilities.invokeLater(it) }, clips = clips, node = Tor.program()?.let { Tor(it, home) })
+    val desk = Desk(
+        store, home, { SwingUtilities.invokeLater(it) }, clips = clips, node = Tor.program()?.let { Tor(it, home) },
+        me = build?.let { itself(it, home) }, news = build?.let { unread(store, it) }.orEmpty(),
+    )
     SwingUtilities.invokeLater(desk::start)
     // Started along with Windows, it waits by the clock instead of opening a window.
     run(desk, show, quit, quiet = "--quiet" in args)
@@ -220,13 +225,16 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
             fun openFile(f: File) = openLike(f) { SwingUtilities.invokeLater { desk.cantOpen(f.name) } }
             DeskActions(
                 choose = {
-                    val pick = FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }
-                    desk.add(pick.files.toList())
+                    desk.add(
+                        // It opens where the person was the last time.
+                        windowsPick(window, "Choose files to send", "Choose", null, many = true, folders = false)
+                            ?: FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }.files.toList(),
+                    )
                 },
                 chooseFolder = { pickFolders(window, desk.state.folder, "Choose folders to send", "Choose").takeIf { it.isNotEmpty() }?.let(desk::add) },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
-                stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
+                stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, setStraight = desk::setStraight, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
                 copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, again = desk::again, keepGoing = desk::keepGoing, quit = ::quit, setGetsClips = desk::setGetsClips, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
@@ -237,7 +245,7 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
                 open = ::openFile,
                 openRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { openFile(File(k.ref)) } },
                 showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showLike(File(k.ref)) } },
-                clearRecent = desk::clearRecent,
+                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn,
                 showFolder = { showLike(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }
@@ -253,26 +261,37 @@ private fun filesIn(t: Transferable?): List<File> =
 
 private fun pickFolder(window: Frame, now: File, title: String, yes: String) = pickFolders(window, now, title, yes, many = false).firstOrNull()
 
+/** Null where that isn't possible. */
+private fun windowsPick(window: Frame, title: String, yes: String, start: File?, many: Boolean, folders: Boolean): List<File>? {
+    if (!onWindows) return null
+    // Everything else goes on in the meantime, or the connections would drop.
+    val loop = Toolkit.getDefaultToolkit().systemEventQueue.createSecondaryLoop()
+    var picked: Result<List<File>>? = null
+    SwingUtilities.invokeLater {
+        thread(name = "filex-folders", isDaemon = true) {
+            picked = runCatching { Folders().pick((window as? ComposeWindow)?.windowHandle ?: 0L, title, yes, start, many, folders) }
+            loop.exit()
+        }
+    }
+    return if (loop.enter()) picked?.getOrNull() else null
+}
+
 private fun pickFolders(window: Frame, now: File, title: String, yes: String, many: Boolean = true): List<File> {
     val start = generateSequence(now) { it.parentFile }.firstOrNull(File::isDirectory)
-    if (onWindows) {
-        // Everything else goes on in the meantime, or the connections would drop.
-        val loop = Toolkit.getDefaultToolkit().systemEventQueue.createSecondaryLoop()
-        var picked: Result<List<File>>? = null
-        SwingUtilities.invokeLater {
-            thread(name = "filex-folders", isDaemon = true) {
-                picked = runCatching { Folders().pick((window as? ComposeWindow)?.windowHandle ?: 0L, title, yes, start, many) }
-                loop.exit()
-            }
-        }
-        if (loop.enter()) picked?.onSuccess { return it }
-    }
+    windowsPick(window, title, yes, start, many, folders = true)?.let { return it }
     return JFileChooser(start).run {
         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
         dialogTitle = title
         isMultiSelectionEnabled = many
         if (showDialog(window, yes) != JFileChooser.APPROVE_OPTION) emptyList() else if (many) selectedFiles.toList() else listOf(selectedFile)
     }
+}
+
+/** What changed since the version that was here before. Someone who's new doesn't need to hear about that. */
+internal fun unread(store: Store, build: Int): List<News> {
+    val read = store.newsRead
+    val all = News.read(Desk::class.java.getResourceAsStream("/news.txt")!!.bufferedReader().readLines().asSequence(), computer = true)
+    return if (read == null) emptyList<News>().also { store.newsRead = build } else News.since(all, read, build)
 }
 
 private fun picture(name: String) = Image.makeFromEncoded(Desk::class.java.getResourceAsStream("/$name")!!.readBytes())

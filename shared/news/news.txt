@@ -1,0 +1,8 @@
+# What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
+# the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[56]
+Your devices can update each other. When one has a newer Filex, the rest get an Update button, nearby or far away.
+PC: Drop the Filex-all download on Filex to update this PC, and to pass the right version on to your other devices.
+Phone: Pick the Filex-all download under Files to update this phone, and to pass the right version on to your other devices.
+Patch notes like these show up once after each update.
+Colours, glow and theme are now at the bottom of Settings.

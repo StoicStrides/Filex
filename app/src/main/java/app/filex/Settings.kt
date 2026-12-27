@@ -110,7 +110,6 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().imePadding(),
         Arrangement.spacedBy(12.dp),
     ) {
-        LookSettings(look, act.feel, haptics = true, act.setLook)
         Heading("Where to save")
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
             for (kind in Kind.entries) Row(
@@ -129,7 +128,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Heading("Far away")
         if (s.people.isNotEmpty()) {
-            FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk)
+            FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk, act.setStraight)
             Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             if (s.people.any { it.on }) {
                 Choice(listOf("Wi-Fi only" to false, "Mobile data too" to true), s.farMobile, act.feel, act.setFarMobile)
@@ -167,6 +166,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Big("Pair another phone", act.feel, main = false) { act.pairNew(); close() }
         Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired phones", act.feel) { act.forgetAll(); close() } }
         if (s.hasPc) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all computers", act.feel) { act.forgetPcs(); close() } }
+        LookSettings(look, act.feel, haptics = true, act.setLook)
         Text(
             "Filex ${s.version}. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(bottom = 18.dp),
             color = tone.soft, fontSize = 13.sp, textAlign = TextAlign.Center,
