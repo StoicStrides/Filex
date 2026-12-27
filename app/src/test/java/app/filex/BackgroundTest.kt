@@ -39,7 +39,7 @@ class BackgroundTest {
 
     @Test fun `it says why a transfer got slow, but only when it did and the phone knows`() {
         assertEquals("Your phone is hot, which slows it down", Slow.reason(2, 2_437, 50))
-        assertEquals("Your phone is on 2.4 GHz Wi-Fi, which is slow", Slow.reason(0, 2_437, 50))
+        assertEquals("Your phone is on slow 2.4 GHz Wi-Fi", Slow.reason(0, 2_437, 50))
         assertEquals("Your phone's Wi-Fi signal is weak here", Slow.reason(1, 5_180, 87))
         assertEquals(null, Slow.reason(1, 5_180, 1_200))
         assertEquals(null, Slow.reason(0, 0, 0))
