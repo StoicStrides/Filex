@@ -129,7 +129,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Heading("Far away")
         if (s.people.isNotEmpty()) {
             FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk, act.setStraight)
-            Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices. The same goes for Direct.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             if (s.people.any { it.on }) {
                 Choice(listOf("Wi-Fi only" to false, "Mobile data too" to true), s.farMobile, act.feel, act.setFarMobile)
                 Choice(listOf("While Filex is open" to false, "Always" to true), s.farAlways, act.feel, act.setFarAlways)

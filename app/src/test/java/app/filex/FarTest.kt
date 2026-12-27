@@ -439,6 +439,18 @@ class FarTest {
             ends(a, b, movie)
             val tor = net.bytes.get() - before
             assertTrue("little of it went the long way: $tor", tor < 15_000_000)
+            // The way in doesn't stay open, also while they're still connected.
+            if (!swap && x && y) {
+                closed(h, i)
+                assertTrue(a.ready && b.ready)
+                until("no longer") { !a.goesNow && !b.goesNow }
+                // And there's a new one for the next file.
+                val next = file("b.mp4", 36_000_000)
+                a.gives(b, next)
+                until("straight again") { a.goesNow && b.goesNow }
+                until("sent", 60) { b.saved.size == 2 && a.waiting.isEmpty() }
+                b.got(next)
+            }
             over()
             closed(h, i)
             net.delay = { 0 }

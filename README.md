@@ -6,7 +6,13 @@ Windows PC. No ads, no account, no server, no telemetry. Needs Android 13 or new
 ## Install
 
 Open the latest run under **Actions**, download **Filex-apk** and install the `Filex.apk` inside it on
-both phones. Both need the same version.
+both phones.
+
+**Updates** go from one of your devices to the next. When a paired device has a newer Filex, nearby or far away, an
+**Update Filex** button shows up on the others. It takes one of the same kind: a phone gets it from a phone, and a PC from a
+PC with the same kind of processor. For everything at once, download **Filex-all** and give the zip to Filex on any device,
+like a file you want to send. That device updates itself and has the right version for all the others. Nothing is looked up
+online, and every version is checked before it's installed. **What's new** shows up once after each update.
 
 ## Use
 
@@ -28,6 +34,9 @@ Photos keep their location too. When you share them from another app, Android ta
 it, so say yes when it asks the first time. In a folder that you picked yourself, Android gives files today's date.
 
 **Recent**, at the top, has what arrived lately, to open it or find its folder. The list stays on that device.
+
+**Send something else** while files are on their way, to the same device or another one. It waits in a queue and goes by
+itself. If a device isn't there when it's its turn, the others go first.
 
 Your paired devices also show up by name in Android's share menu. Once files are on their way, Filex can be swiped away.
 
@@ -60,10 +69,12 @@ one of those devices picks this PC, nearby or far away and even while it's off, 
 them at once, or split up by type, by format or one by one. It starts with what was picked the last time, and only sees the
 names. If a folder is on a drive that isn't there, the files go to the usual one.
 
-**Copied text:** in Settings on the PC, choose **Send it to my devices**. Another PC needs that on too. Below it, turn off
-any device that shouldn't get it. From the phone it takes one tap,
+**Copy and paste:** in Settings on the PC, choose **Send text** or **Send everything**, which also takes pictures, and files
+up to 100 MB. Another PC needs the same setting. Below it, turn off any device that shouldn't get it. On the phone, text and
+pictures can be pasted, and files are saved. The other way takes one tap,
 because Android doesn't let apps read the clipboard in the background: use the **Send clipboard** tile, or
-select text and choose **Send to PC**. What password managers mark as private is never sent from the PC.
+select text and choose **Send to PC**. It can also go whenever you open Filex, if you turn that on in the phone's settings.
+What password managers mark as private is never sent from the PC.
 
 ## Far away
 
@@ -81,6 +92,12 @@ no server. Both phones work out a private address from the secret that they agre
 Tor's relays pass everything on, but they can't read it or tell who it's from and for. Files are split over
 seven routes at once, which reaches about 5 MB/s when both internet connections allow it.
 
+**Direct** is faster. Turn it on for each other, below the name in Settings. The two devices still find each other through
+Tor, but then one of them asks the router at home for a way in, and the files go straight there, encrypted as always. You can
+see each other's internet address then, which gives away the provider and roughly the area. It takes one router that has UPnP
+or NAT-PMP turned on, at either end. If Windows asks, allow Filex. Whenever it isn't possible, everything goes through Tor.
+The way in is only there during a transfer.
+
 Once you've sent something, you can close Filex. It stays around until everything has gone, picks up where it was after a
 restart, and tells you how it went. If you restart the device, Filex has to run again for that. Whatever couldn't be saved
 over there stays in the list with **Try again**.
@@ -94,6 +111,7 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 ## Privacy
 
 - Filex stays off the internet unless you turn someone on under **Far away**.
+- With **Direct** off, nobody learns your internet address. With it on, only that person does, and only if they turned it on too.
 
 - Files go straight from one phone to the other. There is no server, analytics or crash reporting.
 - Filex uses no Google Play services, and no libraries but Android's and Kotlin's own open-source
@@ -106,7 +124,8 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 
 - The phone app asks to see where photos were taken, only so that it can pass them on whole. It never reads that itself.
 - A phone only listens for a computer after you've paired one, and only on the home network. The same goes for a PC.
-- Copied text goes straight to the paired device, encrypted, and is never stored or logged.
+- Copied text goes straight to the paired device, encrypted, and is never stored or logged. Pictures and files are kept in
+  Filex's own folder for as long as they can be pasted.
 
 ## How it works
 
@@ -129,6 +148,12 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
 - `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.
   That way round, Windows Firewall doesn't have to let anything in. Two PCs both call and answer, so one that's let in is enough.
 - `Far` connects to devices far away, and keeps files until they've arrived. `TorNode` tells Tor what to do.
+- `Straight` is the shorter way for people who allow it. `Router` asks the router for a way in, and only ever talks to that.
+  Whoever knocks has to know a random word that was sent through Tor, and everything after that is encrypted with a key that
+  went the same way. It's one more set of routes for `Lanes`, so when it breaks, the others go on.
+- `Updates` passes new versions on. The phone's is an APK, which Android checks. A Windows installer has a signature at its
+  end (`Seal`), made with the same key by `.github/Seal.java`. Windows keeps the installer it was given, so every PC has one.
+- `Carrier` takes pictures and files from one clipboard to the other.
 - `Shelf` writes down what waits for whom, so that it survives a restart. Picked files are only pointed to. What another app
   shared can't be opened again later, so that's copied until it has arrived.
 - `Meeting` pairs two devices that have never met. Both work out a private address from the code, meet there, and agree on
@@ -144,4 +169,7 @@ choose **Build Filex** and press **Run workflow**.
 
 Builds are signed with a key kept in the repository secrets `FILEX_KEYSTORE_BASE64` and
 `FILEX_KEYSTORE_PASSWORD`, so each one installs over the last. The build checks that the right key was used.
-Never put the key itself in this repository.
+Never put the key itself in this repository. Windows installers are signed with it too, because Filex only passes on
+versions that are.
+
+What's new is in `shared/news/news.txt`. The number there is the build's, and the tests fail when it's higher than that.

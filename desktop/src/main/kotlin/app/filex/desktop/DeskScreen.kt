@@ -643,7 +643,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             if (s.farPossible) {
                 Heading("Far away")
                 if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, act.setNoAsk, act.setStraight)
-                Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+                Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices. The same goes for Direct. If Windows asks, allow Filex.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
                 Big("Pair far away", Still, main = false) { act.meet(); close() }
             }
             s.startsWithWindows?.let {
