@@ -35,6 +35,8 @@ data class Received(
     val over: String = "",
 ) {
     val isApp get() = name.endsWith(".apk", ignoreCase = true)
+    /** What it says may be all that matters. */
+    val isText get() = name.endsWith(".txt", ignoreCase = true)
     fun kept() = Kept(uri.toString(), name, mime, top(dir), where)
 }
 
@@ -152,6 +154,10 @@ data class UiState(
     val news: List<News> = emptyList(),
     /** A download with every version in it, until the person says what to do with it. */
     val forAll: Uri? = null,
+    /** The photos on this phone, while the person picks some. */
+    val gallery: Gallery? = null,
+    /** Whether there's something to paste. */
+    val pastes: Boolean = false,
     val notice: String? = null,
     val version: String = "",
 ) {

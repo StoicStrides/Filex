@@ -1,5 +1,10 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[58]
+Phone: Photos opens your photos again. Tap to pick, or hold and drag over several. They keep their names and location.
+Phone: Copy something and tap Paste to send it. Text and links work too.
+PC: Copy something and press Ctrl+V in Filex to send it. Text, links and pictures work too, not only files.
+Text that arrives has a Copy button.
 [57]
 Filex can skip files that are already there, instead of saving them twice. Turn it on in Settings on the device that gets them.
 Copy connections: connect one of your devices with the others, without pairing them one by one. It’s near the bottom of Settings, and everyone is asked first.

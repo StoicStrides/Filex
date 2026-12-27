@@ -17,7 +17,7 @@ online, and every version is checked before it's installed. **What's new** shows
 ## Use
 
 1. Open Filex on both phones. The first time, check that both show the same code and tap **Yes**.
-2. Choose files, or share them to Filex from any other app.
+2. Choose files, or share them to Filex from any other app. **Paste** takes what you copied.
 3. Bump the top edges together. The glow runs around both screens and your files fan out.
 4. Swipe up. The files leave through the top of your phone and arrive through the top of the other.
 
@@ -29,6 +29,10 @@ Files are copied byte for byte, and keep their date. Photos go to `Pictures/File
 `Music/Filex` and everything else to `Download/Filex`. Whole folders arrive with everything in its
 place. An album goes with the music, and any other folder to `Download/Filex`. After something
 arrives it can be moved to another folder, and **Settings** has a place to save for each kind.
+
+**Photos** shows what's on the phone, with the latest first. Tap to pick, or hold and drag over several. Android asks once
+whether Filex may see your photos. If you say no, the button opens the file chooser. If you only allow some, those are what
+Filex shows.
 
 Photos keep their location too. When you share them from another app, Android takes it out unless you allow Filex to have
 it, so say yes when it asks the first time. In a folder that you picked yourself, Android gives files today's date.
@@ -78,6 +82,10 @@ secret, but can't work it out.
 one of those devices picks this PC, nearby or far away and even while it's off, it asks which folder the files go to: all of
 them at once, or split up by type, by format or one by one. It starts with what was picked the last time, and only sees the
 names. If a folder is on a drive that isn't there, the files go to the usual one.
+
+**Paste something to send it:** copy files, a picture, text or a link, and press Ctrl+V in Filex on the PC, or tap **Paste**
+on either. Text goes as a small file, with **Copy** next to it where it arrives. Nothing that's marked as private, like a
+password from a password manager, can be pasted.
 
 **Copy and paste:** in Settings on the PC, choose **Send text** or **Send everything**, which also takes pictures, and files
 up to 100 MB. Another PC needs the same setting. Below it, turn off any device that shouldn't get it. On the phone, text and
@@ -132,10 +140,12 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 - Everything between the phones is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 
-- The phone app asks to see where photos were taken, only so that it can pass them on whole. It never reads that itself.
+- The phone app asks to see your photos and where they were taken, only to show them behind the **Photos** button and to pass
+  them on whole. It never reads the place itself, and nothing goes anywhere that you haven't sent.
 - A phone only listens for a computer after you've paired one, and only on the home network. The same goes for a PC.
 - Copied text goes straight to the paired device, encrypted, and is never stored or logged. Pictures and files are kept in
-  Filex's own folder for as long as they can be pasted.
+  Filex's own folder for as long as they can be pasted. Text that you paste into Filex to send it is a file in Filex's own
+  folder until it isn't needed any more.
 
 ## How it works
 

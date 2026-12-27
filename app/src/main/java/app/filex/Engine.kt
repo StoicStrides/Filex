@@ -158,7 +158,7 @@ class Engine(
         onProgress = { percent -> _state.update { it.copy(tor = percent, trouble = node.trouble) } },
         remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
         asks = { it !in prefs.noAsk }, straight = straight, goesStraight = { it in prefs.straight },
-        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver) { Kind.entries.mapNotNull(prefs::place) }),
+        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver, app::mayRead) { Kind.entries.mapNotNull(prefs::place) }),
     )
     private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
         // Pairing like this is only for reaching each other from far away, so that's on at once.
@@ -254,6 +254,7 @@ class Engine(
     init {
         LinkService.onCancel = ::cancel
         storage.clearInboxes(both.everyone)
+        storage.freshOutbox().let { tidy -> scope.launch(Dispatchers.IO) { tidy() } }
         updates.start()
         introducer.start()
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
@@ -392,7 +393,7 @@ class Engine(
     /** [to] is who they're for, if that's clear already. */
     fun add(uris: List<Uri>, to: String? = null, asks: Boolean = true) {
         if (uris.isNotEmpty()) add(to) {
-            Grip.hold(app, uris)
+            Grip.hold(app, uris.filterNot(app::mayRead))
             val files = uris.distinct().map(storage::describe)
             files.singleOrNull()?.takeIf { asks && Updates.looksLike(it.name) }?.let { all ->
                 _state.update { it.copy(forAll = all.ref as Uri) }
@@ -401,6 +402,46 @@ class Engine(
             val missing = files.count { it == null }
             files.filterNotNull() to if (missing > 0) "${files(missing)} couldn't be opened" else null
         }
+    }
+
+    val thumbs: Thumbs = PhoneThumbs(app.contentResolver)
+
+    /** Shows the photos on this phone, to pick some. */
+    fun openGallery() {
+        val some = app.sees() == Sees.SOME
+        _state.update { it.copy(gallery = Gallery(it.gallery?.shots, some)) }
+        scope.launch {
+            val shots = withContext(Dispatchers.IO) { runCatching { app.contentResolver.shots() }.getOrDefault(emptyList()) }
+            _state.update { if (it.gallery == null) it else it.copy(gallery = Gallery(shots, some)) }
+        }
+    }
+
+    fun closeGallery() = _state.update { it.copy(gallery = null) }
+
+    fun addShots(uris: List<Uri>) {
+        closeGallery()
+        add(uris)
+    }
+
+    /** Sends what was copied: pictures and files as they are, and text as a small file. */
+    fun paste() {
+        val clip = app.getSystemService(ClipboardManager::class.java).primaryClip
+        val items = List(clip?.itemCount ?: 0) { clip!!.getItemAt(it) }
+        add {
+            // Read right away, because the permission for it ends with the next thing that's copied.
+            val files = storage.pasted(items.mapNotNull { it.uri })
+            val text = if (files.isNotEmpty()) "" else items.mapNotNull { i -> (i.text ?: i.uri?.takeIf { it.scheme?.startsWith("http") == true })?.toString() }.joinToString("\n")
+            files.ifEmpty { listOfNotNull(storage.note(text)) }.let { it to if (it.isEmpty()) "There's nothing to paste" else null }
+        }
+    }
+
+    fun addText(text: String) = add { listOfNotNull(storage.note(text)) to null }
+
+    /** Puts what a small text file says on the clipboard here. False when it's too long for that. */
+    fun copyText(file: Received): Boolean {
+        val text = storage.text(file.uri) ?: return false
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(FROM_PC, text))
+        return true
     }
 
     /** What to do with a download that has every version in it. */
@@ -1179,9 +1220,11 @@ fun sendClip(text: String, quiet: Boolean = false) {
 
     /** Filex is on the screen. What was copied since the last time goes to the computers, if the person wants that. */
     fun onFocus() {
-        if (!prefs.sendsClips || !pcs.hasPeers) return
-        val about = app.getSystemService(ClipboardManager::class.java).primaryClipDescription ?: return
-        if (about.timestamp <= prefs.clipAt || about.label == FROM_PC || about.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return
+        val about = app.getSystemService(ClipboardManager::class.java).primaryClipDescription
+        // Nothing that's marked as private, like a password.
+        val open = about != null && about.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) != true
+        _state.update { it.copy(pastes = open) }
+        if (!open || !prefs.sendsClips || !pcs.hasPeers || about.timestamp <= prefs.clipAt || about.label == FROM_PC) return
         sendClipboard(quiet = true)
     }
 

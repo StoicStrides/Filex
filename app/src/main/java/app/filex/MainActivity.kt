@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.DocumentsContract
@@ -26,6 +27,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
@@ -49,7 +51,10 @@ class MainActivity : ComponentActivity() {
     }
     private val askToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     // Not Android's own photo picker: that one takes the place out of photos, and their names.
-    private val pickMedia = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
+    private val askForPhotos = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (sees() != Sees.NOTHING) vm.openGallery() else pickMedia.launch(arrayOf("image/*", "video/*"))
+    }
+    private val pickMedia: ActivityResultLauncher<Array<String>> = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::add)
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addFolder) }
@@ -99,7 +104,13 @@ class MainActivity : ComponentActivity() {
                 state,
                 Actions(
                     allow = { askPermissions.launch(NEEDED + Manifest.permission.POST_NOTIFICATIONS) },
-                    pickMedia = { pickMedia.launch(arrayOf("image/*", "video/*")) },
+                    pickMedia = { if (sees() == Sees.NOTHING) askForPhotos.launch(PHOTOS) else vm.openGallery() },
+                    morePhotos = { askForPhotos.launch(PHOTOS) },
+                    closeGallery = vm::closeGallery,
+                    addShots = vm::addShots,
+                    thumbs = vm.thumbs,
+                    paste = vm::paste,
+                    copyText = vm::copyText,
                     pickFiles = { pickFiles.launch(arrayOf("*/*")) },
                     pickFolder = { pickFolder.launch(null) },
                     move = { pickMove.launch(TreeDocs.start((vm.state.value.received.firstOrNull()?.kind ?: Kind.FILES).start)) },
@@ -194,6 +205,8 @@ class MainActivity : ComponentActivity() {
             askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         val wifi = getSystemService(WifiManager::class.java)?.isWifiEnabled == true
+        // The person may have changed what Filex sees, or taken more.
+        if (vm.state.value.gallery != null) vm.openGallery()
         vm.notice(if (wifi) null else "Turn on Wi-Fi for fast sending. You don't need to be connected to a network.")
     }
 
@@ -228,7 +241,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             !text.isNullOrBlank() && vm.state.value.hasPc -> vm.sendClip(text)
-            else -> vm.notice("Text and links can only go to a computer. You can pair one in Settings.")
+            !text.isNullOrBlank() -> vm.addText(text)
+            else -> vm.notice("There's nothing in there that can be sent")
         }
     }
 
@@ -289,6 +303,12 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val PLACES = Manifest.permission.ACCESS_MEDIA_LOCATION
+
+        /** Together with where they were taken, so that they can go as they are. */
+        val PHOTOS = listOfNotNull(
+            Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED.takeIf { Build.VERSION.SDK_INT >= 34 }, PLACES,
+        ).toTypedArray()
 
         /** Filex also asks for notifications, but works without them. */
         val NEEDED = arrayOf(

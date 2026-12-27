@@ -1,5 +1,6 @@
 package app.filex
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -91,6 +92,14 @@ import kotlinx.coroutines.launch
 class Actions(
     val allow: () -> Unit = {},
     val pickMedia: () -> Unit = {},
+    /** Lets the person change which photos Filex sees. */
+    val morePhotos: () -> Unit = {},
+    val closeGallery: () -> Unit = {},
+    val addShots: (List<Uri>) -> Unit = {},
+    val thumbs: Thumbs = object : Thumbs {},
+    val paste: () -> Unit = {},
+    /** Puts what a text file says on the clipboard, unless that's too much. */
+    val copyText: (Received) -> Boolean = { true },
     val pickFiles: () -> Unit = {},
     val pickFolder: () -> Unit = {},
     /** Moves what just arrived to a folder that the person picks next. */
@@ -396,13 +405,15 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     BackHandler(queues) { if (s.next != null) act.queue.clear() else queue = false }
     AnimatedVisibility(queues, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
         QueueSheet(s.queue, s.next, s.nextGoing, s.targets.filter { it.id != Target.SEVERAL }, { s.near(it) != null }, act.feel, act.queue, Modifier.safeDrawingPadding(), { queue = false }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { Big("Photos", act.feel, onClick = act.pickMedia) }
-                Box(Modifier.weight(1f)) { Big("Files", act.feel, main = false, onClick = act.pickFiles) }
-                Box(Modifier.weight(1f)) { Big("Folder", act.feel, main = false, onClick = act.pickFolder) }
-            }
+            Kinds(s, act, main = true)
         }
     }
+    val gallery = remember(s.gallery) { s.gallery ?: Gallery(null) }
+    // Someone may be waiting for an answer.
+    AnimatedVisibility(
+        s.gallery != null && scene != Scene.ASKED && scene != Scene.CODE,
+        enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut(),
+    ) { GallerySheet(gallery, act.thumbs, act.feel, act.morePhotos, act.closeGallery, act.addShots) }
     if (s.forAll != null) {
         BackHandler { act.passOn(false) }
         ForAll(act.feel, Modifier.safeDrawingPadding(), act.passOn)
@@ -472,11 +483,13 @@ private fun Arrived(s: UiState, act: Actions) {
     var shown by remember { mutableStateOf<Any?>(null) }
     val rows = remember(s.received) { s.received.groupBy { if (it.dir.isEmpty()) it else top(it.dir) } }
     @Composable
-    fun line(text: String, action: String, inside: Boolean = false, onClick: () -> Unit) = Row(
+    fun line(text: String, action: String, inside: Boolean = false, copies: Received? = null, onClick: () -> Unit) = Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = action) { act.feel.press(); onClick() }
-            .padding(start = if (inside) 34.dp else 18.dp, end = 18.dp, top = 14.dp, bottom = 14.dp),
+            .padding(start = if (inside) 34.dp else 18.dp, end = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        Text(text, Modifier.weight(1f).padding(vertical = 14.dp), color = tone.ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        if (copies != null) CopyText(act.feel, 16.sp) { act.copyText(copies) }
         Text(action, Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
     Column(
@@ -485,10 +498,10 @@ private fun Arrived(s: UiState, act: Actions) {
     ) {
         rows.entries.take(100).forEach { (key, inside) ->
             if (key is Received) {
-                line(key.name, if (key.isApp) "Install" else "Open") { act.open(key) }
+                line(key.name, if (key.isApp) "Install" else "Open", copies = key.takeIf { it.isText }) { act.open(key) }
             } else {
                 line("$key, ${files(inside.size)}", if (shown == key) "Hide" else "Show") { shown = if (shown == key) null else key }
-                if (shown == key) inside.take(100).forEach { f -> line(f.name, if (f.isApp) "Install" else "Open", inside = true) { act.open(f) } }
+                if (shown == key) inside.take(100).forEach { f -> line(f.name, if (f.isApp) "Install" else "Open", inside = true, copies = f.takeIf { it.isText }) { act.open(f) } }
             }
         }
     }
@@ -572,19 +585,25 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
                 Big("Not now", feel, main = false, onClick = act.finish)
             }
             else -> AnimatedContent(s.files.isEmpty() || adding, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "add") { kinds ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (kinds) {
-                        Box(Modifier.weight(1f)) { Big("Photos", feel, main = s.files.isEmpty(), onClick = act.pickMedia) }
-                        Box(Modifier.weight(1f)) { Big("Files", feel, main = false, onClick = act.pickFiles) }
-                        Box(Modifier.weight(1f)) { Big("Folder", feel, main = false, onClick = act.pickFolder) }
-                    } else {
-                        Box(Modifier.weight(1f)) { Big("Clear", feel, main = false, onClick = act.clearFiles) }
-                        Box(Modifier.weight(1f)) { Big("Add more", feel, main = false) { adding = true } }
-                    }
+                if (kinds) Kinds(s, act, main = s.files.isEmpty())
+                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f)) { Big("Clear", feel, main = false, onClick = act.clearFiles) }
+                    Box(Modifier.weight(1f)) { Big("Add more", feel, main = false) { adding = true } }
                 }
             }
         }
     }
+}
+
+/** What there is to choose from. */
+@Composable
+private fun Kinds(s: UiState, act: Actions, main: Boolean) = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { Big("Photos", act.feel, main = main, onClick = act.pickMedia) }
+        Box(Modifier.weight(1f)) { Big("Files", act.feel, main = false, onClick = act.pickFiles) }
+        Box(Modifier.weight(1f)) { Big("Folder", act.feel, main = false, onClick = act.pickFolder) }
+    }
+    if (s.pastes) Quiet("Paste", act.feel, act.paste)
 }
 
 @Composable

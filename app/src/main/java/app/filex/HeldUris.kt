@@ -14,6 +14,8 @@ import java.io.InputStream
  */
 class HeldUris(
     private val resolver: ContentResolver,
+    /** Whether Filex may read this anyway, so it doesn't matter who gave it. */
+    private val mayRead: (Uri) -> Boolean = { false },
     /** The folders that the person chose to save things in. They need their access for as long as they're chosen. */
     private val places: () -> Collection<Uri>,
 ) : Refs {
@@ -35,7 +37,7 @@ class HeldUris(
         val all = refs.groupBy { (it as? Uri)?.grant() }
         // Files of its own are only there for the moment too.
         return all.flatMap { (grant, some) ->
-            val held = grant != null && (grant in there || there.size < MOST && runCatching {
+            val held = grant != null && (mayRead(grant) || grant in there || there.size < MOST && runCatching {
                 resolver.takePersistableUriPermission(grant, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 there += grant
             }.isSuccess)

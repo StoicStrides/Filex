@@ -38,6 +38,7 @@ import app.filex.QueueActions
 import app.filex.Queued
 import app.filex.others
 import app.filex.putBack
+import app.filex.Refs
 import app.filex.Router
 import app.filex.core.About
 import app.filex.core.Carrier
@@ -63,6 +64,8 @@ import app.filex.list
 import app.filex.core.Stage
 import app.filex.core.asFolder
 import app.filex.core.bundles
+import app.filex.core.noteName
+import app.filex.core.pastedFile
 import app.filex.files
 import app.filex.size
 import app.filex.time
@@ -70,6 +73,8 @@ import app.filex.torWords
 import app.filex.words
 import java.io.File
 import java.net.InetAddress
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -392,7 +397,10 @@ class Desk(
                 store.remember(peer, secret)
                 store.setComputer(peer, computer)
             },
-            asks = { !store.isNoAsk(it) }, shelf = Shelf(File(home, "waiting"), FileRefs),
+            asks = { !store.isNoAsk(it) }, shelf = Shelf(File(home, "waiting"), object : Refs by FileRefs {
+                // What was pasted is only there for the moment.
+                override fun hold(refs: List<Any>) = refs.filter { it is File && it.startsWith(pasted) }
+            }),
             straight = straight, goesStraight = store::isStraight,
         )
     }
@@ -461,6 +469,7 @@ class Desk(
         if (running) return
         running = true
         work.execute { disk("").tidy() }
+        work.execute { pasted.deleteRecursively() }
         updates?.start()
         carrier.start()
         introducer.start()
@@ -496,6 +505,7 @@ class Desk(
         }
     }
 
+    private val pasted get() = File(home, "pasted")
     private val putting = Object()
     private var ours = -1
 
@@ -567,6 +577,32 @@ class Desk(
             state = state.copy(adding = false)
             say(Updates.words(new))
         }
+    }
+
+    /** Sends what was copied: files as they are, and a picture or text in a file. */
+    fun paste() {
+        val clips = clips ?: return
+        val used = (state.files + state.next?.files.orEmpty() + state.queue.flatMap { it.files }).mapTo(HashSet()) { it.ref }
+        work.execute {
+            val old = System.currentTimeMillis() - 24 * 3600_000
+            pasted.listFiles().orEmpty().filter { d -> d.lastModified() < old && d.listFiles().orEmpty().none { it in used } }.forEach { it.deleteRecursively() }
+            val files = clips.files().ifEmpty {
+                val text = clips.read()?.takeIf(String::isNotBlank)
+                val picture = if (text == null) clips.picture() else null
+                runCatching {
+                    if (text != null) pastedFile(pasted, FolderDisk.windowsName(noteName(text)), text.toByteArray())
+                    else picture?.let { pastedFile(pasted, "Picture ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm"))}.png", it) }
+                }.getOrNull().let(::listOfNotNull)
+            }
+            main { if (files.isEmpty()) say("There's nothing to paste") else add(files) }
+        }
+    }
+
+    /** Puts what a small text file says on the clipboard here. False when it's too long for that. */
+    fun copyText(f: File): Boolean {
+        val text = runCatching { if (f.length() > 2_000_000) null else f.readText().removePrefix("\uFEFF") }.getOrNull() ?: return false
+        put { it.put(text) }
+        return true
     }
 
     fun add(dropped: List<File>, asks: Boolean = true) {

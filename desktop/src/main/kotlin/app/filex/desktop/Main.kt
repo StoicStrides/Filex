@@ -204,6 +204,10 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
                 false
             }
         },
+        onKeyEvent = { e ->
+            // And so can everything else. A field that someone types in gets it first.
+            (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V).also { if (it) desk.paste() }
+        },
     ) {
         LaunchedEffect(Unit) { window.minimumSize = Dimension(400, 560) }
         LaunchedEffect(wanted) {
@@ -239,7 +243,7 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
                 stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, setStraight = desk::setStraight, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
-                copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, again = desk::again, keepGoing = desk::keepGoing, quit = ::quit, setGetsClips = desk::setGetsClips, setFar = desk::setFar,
+                copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, paste = desk::paste, copyText = desk::copyText, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, again = desk::again, keepGoing = desk::keepGoing, quit = ::quit, setGetsClips = desk::setGetsClips, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },

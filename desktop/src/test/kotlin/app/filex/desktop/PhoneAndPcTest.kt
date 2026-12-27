@@ -27,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1129,6 +1130,10 @@ class PhoneAndPcTest {
         }
         a.on { start() }
         val sent = a.choose("while you were out.bin", 3_000_000)
+        // What's pasted is only kept for as long as Filex runs, but this has to last.
+        a.clips.copy("Back at six")
+        a.on { paste() }
+        until("pasted") { a.state.files.size == 2 }
         // Quit right after that.
         a.on { aim(state.people.single().id); send(); stop() }
         // The same PC the next day.
@@ -1143,6 +1148,8 @@ class PhoneAndPcTest {
         b.on { answer(true) }
         until("arrived") { b.state.scene == Scene.GOT }
         assertArrayEquals(sent, b.got("while you were out.bin"))
+        assertEquals("Back at six", String(b.got("Back at six.txt")!!))
+        assertTrue(File(a.home, "pasted").listFiles().orEmpty().isEmpty())
         until("nothing left") { !on { waits } && File(a.home, "waiting").listFiles().orEmpty().isEmpty() }
         on { stop() }
     }
@@ -1174,6 +1181,57 @@ class PhoneAndPcTest {
     }
 
     private fun File.contents() = walkTopDown().filter { it.isFile }.associate { it.relativeTo(this).invariantSeparatorsPath to it.readBytes().toList() }
+
+    @Test fun `what's pasted goes like any other file, and the text can be copied where it arrives`() {
+        val (a, b) = twoPcs().pair()
+        fun paste(name: String): ByteArray {
+            a.on { finish(); clear(); paste() }
+            until("$name is chosen") { a.state.files.singleOrNull()?.name == name && a.state.aim != null && !a.state.adding }
+            a.on { send() }
+            until("sent") { a.state.progress?.outcome == Outcome.DONE }
+            until("$name is there") { b.state.received.singleOrNull()?.file?.name == name }
+            return b.got(name)!!.also { b.on { finish() } }
+        }
+        val link = "https://www.example.com/a/b?c=d&e=ü\r\nand a second line 🏖"
+        a.clips.copy(link)
+        assertEquals(link, String(paste("example.com a b c=d&e=ü.txt")))
+        assertTrue(b.desk.copyText(File(b.store.folder, "example.com a b c=d&e=ü.txt")))
+        until("copied") { b.clips.put == link }
+        val picture = Random.nextBytes(400_000)
+        a.clips.copy(picture = picture)
+        a.on { finish(); clear(); paste() }
+        until("a picture") { a.state.files.singleOrNull()?.name?.matches(Regex("Picture \\d{4}-\\d\\d-\\d\\d \\d\\d\\.\\d\\d\\.png")) == true }
+        assertArrayEquals(picture, (a.state.files[0].ref as File).readBytes())
+        // Pasting the same thing again doesn't send it twice.
+        a.on { paste() }
+        Thread.sleep(600)
+        assertEquals(1, a.state.files.size)
+        // Files stay where they are, and go together with what's there already.
+        val folder = File(tmp.newFolder(), "Trip").apply { mkdirs(); File(this, "a.jpg").writeBytes(picture) }
+        a.clips.copy(listOf(folder))
+        a.on { paste() }
+        until("both") { a.state.files.size == 2 }
+        assertEquals(File(folder, "a.jpg").absoluteFile, a.state.files.last().ref)
+        // Nothing, only spaces, or something private, like a password.
+        a.on { clear() }
+        for (f in listOf<FakeClips.() -> Unit>({ copy("  \n ") }, { copy("hunter2", private = true) }, { copy(emptyList()) })) {
+            a.clips.f()
+            a.on { paste() }
+            until("said so") { a.state.notice == "There's nothing to paste" }
+            assertTrue(a.state.files.isEmpty())
+            a.on { clear() }
+        }
+        assertFalse(b.desk.copyText(File(tmp.newFolder(), "long.txt").apply { writeText("a".repeat(2_000_001)) }))
+        assertFalse(b.desk.copyText(File("nowhere.txt")))
+    }
+
+    @Test fun `text is named after how it starts`() {
+        for ((text, name) in listOf(
+            "Milk, eggs\nbread" to "Milk, eggs.txt", "\n\n  hi  " to "hi.txt", "http://a.b/c" to "a.b c.txt", "..." to "Text.txt", "???" to "Text.txt",
+            "../../etc/passwd" to "etc passwd.txt", "a\u202Etxt.exe" to "a txt.exe.txt", "x".repeat(39) + "🏖🏖" to "x".repeat(39) + ".txt", "con" to "con.txt",
+        )) assertEquals(name, app.filex.core.noteName(text))
+        assertNotEquals("Windows keeps that one for itself", "con.txt", FolderDisk.windowsName("con.txt").lowercase())
+    }
 
     @Test fun `files and folders that are copied can be pasted on the other computer`() {
         val (a, b) = twoPcs().pair()
