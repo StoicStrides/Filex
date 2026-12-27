@@ -30,6 +30,8 @@ fun itself(app: Context, screen: () -> Context? = { null }): Itself {
             val from = screen()
             (from ?: app).startActivity(
                 Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(app, "${app.packageName}.files", file), "application/vnd.android.package-archive")
+                    // Android's installer makes way for Filex when it's done, instead of saying so.
+                    .putExtra(Intent.EXTRA_RETURN_RESULT, true)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or if (from == null) Intent.FLAG_ACTIVITY_NEW_TASK else 0),
             )
         },
