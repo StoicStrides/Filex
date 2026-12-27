@@ -26,6 +26,7 @@ import app.filex.core.Facts
 import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Protocol
+import app.filex.core.There
 import java.io.ByteArrayOutputStream
 import app.filex.core.Carrier
 import app.filex.core.Good
@@ -182,6 +183,30 @@ class Storage(
 
     /** Has a fresh look at the folders that were picked, as other apps can change them. */
     fun lookAgain() = known.clear()
+
+    override val skips get() = Prefs(context).skips
+
+    /** Goes the same way that saving does, but makes nothing. Android only lets Filex see what it has saved itself, or what's in a picked folder. */
+    override fun there(files: List<Msg.Meta>, first: Boolean): List<List<There>> {
+        if (first) lookAgain()
+        return files.map { meta ->
+            if (meta.size < 0) return@map emptyList()
+            val tree = chosen(Kind.of(meta))
+            if (tree != null) return@map place(tree).find(meta.name, meta.dir, meta.size).map { d -> There(d.time) { resolver.openInputStream(TreeDocs(resolver, tree).uri(d.id)) } }
+            val type = meta.mime.substringBefore('/')
+            val sorted = when {
+                type == "audio" && (meta.dir.isEmpty() || meta.album) -> Environment.DIRECTORY_MUSIC
+                meta.dir.isNotEmpty() -> null
+                type == "image" -> Environment.DIRECTORY_PICTURES
+                type == "video" -> Environment.DIRECTORY_MOVIES
+                else -> null
+            }
+            listOfNotNull(sorted, Environment.DIRECTORY_DOWNLOADS).flatMap { top ->
+                val folder = File(Environment.getExternalStorageDirectory(), listOf(top, "Filex", meta.dir).filter(String::isNotEmpty).joinToString("/"))
+                Place.numbered(meta.name).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.toList()
+            }.map { f -> There(f.lastModified(), f::inputStream) }
+        }
+    }
 
     /** Moves an arrived file to the folder chosen for its kind, or else to the usual one. */
     override fun save(file: File, meta: Msg.Meta) = save(file, meta, "")

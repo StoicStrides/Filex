@@ -47,7 +47,7 @@ class ClickTest {
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
-        setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" },
+        setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setSkips = { done += "skips $it" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
         queue = app.filex.QueueActions(pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" }, addPlace = { done += "add place" },
         renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" },
@@ -253,6 +253,41 @@ class ClickTest {
         state = state.copy(devices = emptyList())
         rule.waitForIdle()
         rule.onNodeWithText("When it's here").assertExists()
+    }
+
+    @Test fun `connections are copied to one device, and anyone can say no to that`() {
+        val people = listOf(Person("desk", "Desktop", computer = true), Person("liv", "Liv"), Person("nick", "Nick"))
+        state = DeskState(link = ready, people = people.take(1))
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        click("Settings")
+        rule.onNodeWithText("Skip it").performScrollTo()
+        expect("skips true", "Skip it")
+        rule.onNodeWithText("Copy connections").assertDoesNotExist()
+        state = state.copy(people = people)
+        rule.waitForIdle()
+        rule.onNodeWithText("Copy connections").performScrollTo()
+        click("Copy connections")
+        rule.onNodeWithText("Which device gets them?").assertExists()
+        node("Desktop").performScrollTo()
+        click("Desktop")
+        rule.onNodeWithText("Connect Desktop with").assertExists()
+        node("Nick").performScrollTo()
+        click("Nick")
+        rule.onNodeWithText("Copy").performScrollTo()
+        expect("copy desk [liv]", "Copy")
+        rule.onNodeWithText("Copy connections").assertExists()
+        state = state.copy(copying = listOf(app.filex.core.Copying("Desktop", "Liv"), app.filex.core.Copying("Desktop", "Nick")))
+        rule.waitForIdle()
+        rule.onNodeWithText("Desktop gets Liv and Nick, once they've all said yes.").assertExists()
+        rule.onNodeWithText("Stop").performScrollTo()
+        expect("stop copying", "Stop")
+        rule.onNodeWithText("Done").performScrollTo()
+        click("Done")
+        state = DeskState(link = ready, hello = app.filex.core.Hello("Oppo", listOf("Liv", "Nick"), far = false))
+        rule.waitForIdle()
+        rule.onNodeWithText("Connect with Liv and Nick?").assertExists()
+        expect("hello true", "Connect")
+        expect("hello false", "No thanks")
     }
 
     @Test fun `places are added, named, picked and used`() {

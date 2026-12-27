@@ -10,6 +10,7 @@ import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Stage
 import app.filex.core.Straight
+import app.filex.core.There
 import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -49,6 +50,9 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
     val goes: MutableSet<String> = ConcurrentHashMap.newKeySet()
     @Volatile var goesNow = false
     @Volatile var wentStraight = false
+    /** Whether it leaves out what it has already, and how many files it has looked for. */
+    @Volatile var skips = false
+    @Volatile var looked = 0
     val names = ConcurrentHashMap<String, String>()
     val computers = CopyOnWriteArrayList<String>()
     @Volatile var meet: Meet? = null
@@ -73,6 +77,9 @@ class FarPhone(override val myId: String, override val myName: String, val dir: 
                 }
             }
             override fun look(ref: Any, open: java.io.InputStream) = (ref as? File)?.takeIf(File::isFile)?.let { Facts(it.length(), it.lastModified()) }
+            override val skips get() = this@FarPhone.skips
+            override fun there(files: List<Msg.Meta>, first: Boolean) =
+                files.map { m -> saved.filter { it.first == m.name && it.second.size.toLong() == m.size }.map { (_, bytes) -> There(0, bytes::inputStream) } }.also { looked += files.size }
             override fun save(file: File, meta: Msg.Meta): Boolean {
                 if (file.length() != meta.size || !saves(meta)) return false
                 saved += meta.name to file.readBytes()

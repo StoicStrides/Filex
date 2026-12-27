@@ -2,6 +2,7 @@ package app.filex
 
 import app.filex.core.Carrier
 import app.filex.core.Disk
+import app.filex.core.Facts
 import app.filex.core.Hub
 import app.filex.core.Itself
 import app.filex.core.LanCaller
@@ -62,6 +63,10 @@ class NearbyPc(private val app: FilexApp) : Peers, Disk {
     override val inbox = File(app.cacheDir, "desk")
     override val room = 10_000_000_000L
     override fun open(ref: Any): InputStream = (ref as ByteArray).inputStream()
+    /** When its files were last changed. */
+    @Volatile var date = 0L
+    override fun look(ref: Any, open: InputStream) = date.takeIf { it > 0 }?.let { Facts((ref as ByteArray).size.toLong(), it) }
+    @Volatile var progress: Progress? = null
     val saved = ConcurrentHashMap<String, ByteArray>()
     override fun save(file: File, meta: Msg.Meta): Boolean {
         places[meta.name] = meta.place
@@ -91,7 +96,7 @@ class NearbyPc(private val app: FilexApp) : Peers, Disk {
             override fun onPeerGoods(data: ByteArray) = carrier.onMessage(hub[id]!!, data)
             override fun onPeerClip(text: String) { copied = text }
             override fun onBump() = Unit
-            override fun onProgress(progress: Progress) = Unit
+            override fun onProgress(progress: Progress) { this@NearbyPc.progress = progress }
             override fun onUnsent(unsent: List<OutFile>) = Unit
             override fun onPeerStage(stage: Stage?) = Unit
             override fun onPeerPreview(index: Int, image: ByteArray) = Unit

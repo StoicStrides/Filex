@@ -29,7 +29,7 @@ enum class Kind(val title: String, val noun: String, val usual: String, val star
 }
 
 /** A file or folder inside a folder that the person picked. [size] is negative when it isn't known. */
-data class Doc(val id: String, val name: String, val mime: String, val size: Long) {
+data class Doc(val id: String, val name: String, val mime: String, val size: Long, val time: Long = 0) {
     val isFolder get() = mime == FOLDER
 }
 
@@ -100,6 +100,18 @@ class Place(private val docs: Docs, private val root: String) {
     private var renames = true
     private var count = 0
 
+    /** The files that are there already with this name and size, also under a number because another one has the name. */
+    @Synchronized
+    fun find(name: String, dir: String, size: Long): List<Doc> = runCatching {
+        var at = root
+        for (step in dir.split('/').filter(String::isNotEmpty)) at = inside(at).values.firstOrNull { it.isFolder && it.name.equals(step, ignoreCase = true) }?.id ?: return emptyList()
+        val all = inside(at)
+        numbered(name).map { all[it.lowercase()] }.takeWhile { it != null }.filterNotNull().filter { !it.isFolder && it.size == size }.toList()
+    }.getOrDefault(emptyList())
+
+    private val looked = HashMap<String, Map<String, Doc>>()
+    private fun inside(folder: String) = looked.getOrPut(folder) { docs.list(folder).associateBy { it.name.lowercase() } }
+
     /** Finds the way to [dir], and makes the folders that aren't there yet. An album that is there gets the rest. */
     private fun folder(dir: String): String? {
         if (dir.isEmpty()) return root
@@ -120,19 +132,23 @@ class Place(private val docs: Docs, private val root: String) {
     }
 
     private fun free(name: String, taken: Set<String>): String {
-        if (name.lowercase() !in taken) return name
-        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-        return generateSequence(1) { it + 1 }.map { "${name.take(dot)} ($it)${name.drop(dot)}" }.first { it.lowercase() !in taken }
+        return numbered(name).first { it.lowercase() !in taken }
     }
 
-    private companion object {
+    companion object {
+        /** What it can be called, in the order that's tried when others have that name already. */
+        fun numbered(name: String): Sequence<String> {
+            val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+            return generateSequence(0) { it + 1 }.map { if (it == 0) name else "${name.take(dot)} ($it)${name.drop(dot)}" }
+        }
+
         /** Android puts an ending on names that don't match their type. With this one it leaves them alone. */
-        const val ANY = "application/octet-stream"
+        private const val ANY = "application/octet-stream"
 
         /** What a file is called while it's being saved, with a number that changes each time Filex starts. */
-        const val HALF = "filex-"
-        const val PART = ".part"
-        val RUN = Protocol.hex(Handshake.random(4))
+        private const val HALF = "filex-"
+        private const val PART = ".part"
+        private val RUN = Protocol.hex(Handshake.random(4))
     }
 }
 
@@ -147,11 +163,11 @@ class TreeDocs(private val resolver: ContentResolver, private val tree: Uri) : D
     override fun list(folder: String) = read(DocumentsContract.buildChildDocumentsUriUsingTree(tree, folder))
 
     private fun read(uri: Uri): List<Doc> {
-        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         val all = ArrayList<Doc>()
         (resolver.query(uri, columns, null, null) ?: throw java.io.IOException("can't look inside")).use { c ->
             while (c.moveToNext()) {
-                all += Doc(c.getString(0), c.getString(1) ?: continue, c.getString(2) ?: "application/octet-stream", if (c.isNull(3)) -1 else c.getLong(3))
+                all += Doc(c.getString(0), c.getString(1) ?: continue, c.getString(2) ?: "application/octet-stream", if (c.isNull(3)) -1 else c.getLong(3), if (c.isNull(4)) 0 else c.getLong(4))
             }
         }
         return all

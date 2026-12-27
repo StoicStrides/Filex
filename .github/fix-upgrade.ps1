@@ -13,7 +13,10 @@ foreach ($table in 'InstallExecuteSequence', 'InstallUISequence') {
 # which starts with removing the old one. 98 is a program in the installation folder that's waited for, whatever comes of
 # it. It goes before Windows looks for what's in use.
 foreach ($sql in "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('FilexQuit', 98, 'INSTALLDIR', '""[INSTALLDIR]Filex.exe"" --quit')",
-    "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexQuit', 'REMOVE=""ALL""', 1399)") {
+    "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexQuit', 'REMOVE=""ALL""', 1399)",
+    # It opens once everything is in place, unless nobody is meant to see any of this. 226 is the same kind, but not waited for.
+    "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('FilexOpen', 226, 'INSTALLDIR', '""[INSTALLDIR]Filex.exe""')",
+    "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexOpen', 'NOT REMOVE AND UILevel > 2', 6700)") {
   $view = $db.OpenView($sql)
   $view.Execute()
   $view.Close()

@@ -31,6 +31,22 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getInt("newsRead", 0)
         set(v) = p.edit { putInt("newsRead", v) }
 
+    /** When the person last had a new version installed from here, to open Filex again afterwards. */
+    var updatingAt: Long
+        get() = p.getLong("updatingAt", 0)
+        // Right away, because this one is about to be stopped.
+        set(v) = p.edit(commit = true) { putLong("updatingAt", v) }
+
+    /** For [app.filex.core.Introducer]. */
+    var introductions: String
+        get() = p.getString("introductions", null).orEmpty()
+        set(v) = p.edit { putString("introductions", v) }
+
+    /** Whether files that are there already are left out, instead of being saved under another name. */
+    var skips: Boolean
+        get() = p.getBoolean("skips", false)
+        set(v) = p.edit { putBoolean("skips", v) }
+
     /** Whether what's copied here goes to computers when Filex opens, and when the last thing that went was copied. */
     var sendsClips: Boolean
         get() = p.getBoolean("sendsClips", false)

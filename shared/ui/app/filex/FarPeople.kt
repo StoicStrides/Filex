@@ -53,7 +53,7 @@ fun PlacePeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit
 }
 
 @Composable
-private fun Toggle(title: String, detail: String?, on: Boolean, inside: Boolean = false, set: (Boolean) -> Unit) {
+internal fun Toggle(title: String, detail: String?, on: Boolean, inside: Boolean = false, set: (Boolean) -> Unit) {
     val tone = LocalTone.current
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = set).padding(start = if (inside) 34.dp else 18.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),

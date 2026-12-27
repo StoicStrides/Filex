@@ -13,7 +13,8 @@ import androidx.test.rule.GrantPermissionRule
 import app.filex.core.Carrier
 import app.filex.core.Itself
 import app.filex.core.Lan
-import app.filex.core.LinkState
+import app.filex.core.OutFile
+import app.filex.core.Outcome
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -154,6 +155,42 @@ class TogetherTest {
         pc.copied = null
         leave(); back()
         assertEquals(null, pc.copied)
+    }
+
+    @Test fun whatIsHereAlreadyIsLeftOut() {
+        pc.pace = 1_000_000
+        pc.date = 1_600_000_000_000
+        val day = System.nanoTime().toString()
+        fun f(name: String, mime: String, dir: String = "", album: Boolean = false) = OutFile(Random.nextBytes(40_000), name, mime, 40_000, dir, album)
+        val files = listOf(
+            f("photo $day.jpg", "image/jpeg"), f("film $day.mp4", "video/mp4"), f("letter $day.pdf", "application/pdf"),
+            f("1.txt", "text/plain", "Folder $day/In side"), f("song.mp3", "audio/mpeg", "Album $day", true), f("cover.jpg", "image/jpeg", "Album $day", true),
+        )
+        fun send(all: List<OutFile>, what: String): app.filex.core.Progress {
+            pc.progress = null
+            pc.on { check(hub.ready.single().link.session!!.send(all)) }
+            until(what) { pc.progress?.finished == true }
+            val p = pc.progress!!
+            assertEquals(what, Outcome.DONE to 0, p.outcome to p.failedFiles)
+            until("$what, here") { s.progress?.finished == true && s.progress!!.already == p.already && s.progress!!.count == p.count }
+            main { finish() }
+            return p
+        }
+        assertEquals(6, send(files, "first").doneFiles)
+        main { setSkips(true) }
+        Thread.sleep(500)
+        try {
+            assertEquals("by the date", 0 to 6, send(files, "again").let { it.count to it.already })
+            pc.date = 1_600_000_500_000
+            assertEquals("by what's inside", 0 to 6, send(files, "another date").let { it.count to it.already })
+            pc.date = 1_600_000_900_000
+            val new = files.mapIndexed { i, x -> if (i % 2 == 0) x else x.copy(ref = Random.nextBytes(40_000)) }
+            assertEquals("changed inside", 3 to 3, send(new, "changed").let { it.count to it.already })
+            assertEquals("found under its number", 0 to 6, send(new, "changed again").let { it.count to it.already })
+        } finally {
+            main { setSkips(false) }
+            for (r in s.recent.flatMap { it.files }) runCatching { app.contentResolver.delete(android.net.Uri.parse(r.ref), null, null) }
+        }
     }
 
     @Test fun aNewVersionComesFromTheComputer() {

@@ -159,6 +159,11 @@ class Actions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
+    val setSkips: (Boolean) -> Unit = {},
+    /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
+    val copyTo: (String, List<String>) -> Unit = { _, _ -> },
+    val stopCopying: () -> Unit = {},
+    val answerHello: (Boolean) -> Unit = {},
     val queue: QueueActions = QueueActions(),
     val feel: Feel = object : Feel {},
 )
@@ -401,6 +406,11 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     if (s.forAll != null) {
         BackHandler { act.passOn(false) }
         ForAll(act.feel, Modifier.safeDrawingPadding(), act.passOn)
+    }
+    val hello = remember(s.hello != null) { s.hello }
+    // Not on top of anything that's going on.
+    AnimatedVisibility(s.hello != null && (scene == Scene.IDLE || scene == Scene.SEARCHING || scene == Scene.CHOSEN), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+        (s.hello ?: hello)?.let { HelloSheet(it, act.feel, Modifier.safeDrawingPadding(), act.answerHello) }
     }
     val news = remember { s.news }
     val shown = s.news.isNotEmpty() && s.home

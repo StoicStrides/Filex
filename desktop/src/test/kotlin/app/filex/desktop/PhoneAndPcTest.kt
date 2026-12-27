@@ -675,6 +675,238 @@ class PhoneAndPcTest {
         }
     }
 
+    // --- Copying connections --------------------------------------------------------------
+
+    private fun Pc.id() = store.myId
+    private fun Pc.knows(p: Pc) = p.id() in store.everyone
+    /** Everyone is somewhere else, and only the first one knows the others. */
+    private fun around(net: Internet, count: Int): List<Pc> {
+        val all = List(count) { Pc(calls = DatagramSocket().use { it.localPort }, node = net.Way()) }
+        val middle = all[0]
+        for ((n, p) in all.withIndex()) p.on { call(null, listOf("Middle", "Desk", "Liv", "Nick")[n]) }
+        for (p in all.drop(1)) Random.nextBytes(32).let { s ->
+            middle.store.remember(p.id(), s)
+            p.store.remember(middle.id(), s)
+            middle.store.rename(p.id(), p.state.myName)
+            for ((x, y) in listOf(middle to p, p to middle)) { x.store.setComputer(y.id(), true); x.store.setRemote(y.id(), true); x.store.setFar(y.id(), true) }
+        }
+        return all
+    }
+    private fun Pc.up() = on { start() }
+    private fun Pc.there(p: Pc) = state.people.any { it.peer == p.id() && it.link is LinkState.Ready }
+
+    @Test fun `one device gets the connections of another, once everybody has said yes`() {
+        val (middle, desk, liv, nick) = around(Internet(), 4)
+        listOf(middle, desk, liv).forEach { it.up() }
+        until("connected", 30) { middle.there(desk) && middle.there(liv) }
+        middle.on { connections.copy(desk.id(), listOf(liv.id(), nick.id())) }
+        until("the desk is asked about both, once") { desk.state.hello?.who?.toSet() == setOf("Liv", "Nick") }
+        assertEquals("Middle", desk.state.hello!!.by)
+        assertNull("nobody else yet", liv.state.hello)
+        Thread.sleep(300)
+        assertFalse(desk.knows(liv))
+        desk.on { connections.answer(true) }
+        until("now Liv") { liv.state.hello?.who == listOf("Desk") }
+        assertNull(desk.state.hello)
+        assertFalse("not before she says yes", desk.knows(liv) || liv.knows(desk))
+        liv.on { connections.answer(true) }
+        until("they know each other") { desk.knows(liv) && liv.knows(desk) }
+        assertArrayEquals(desk.store.secret(liv.id()), liv.store.secret(desk.id()))
+        // Whoever is in the middle never sees the secret, or keeps anything that it can be made from.
+        val secret = Protocol.hex(desk.store.secret(liv.id())!!)
+        assertFalse(secret in File(middle.home, "settings.properties").readText())
+        until("they find each other", 30) { desk.there(liv) && liv.there(desk) }
+        assertEquals(listOf("Liv", "Desk"), listOf(desk.store.name(liv.id()), liv.store.name(desk.id())))
+        assertFalse("they still ask before files come in, and don't go straight", desk.store.isNoAsk(liv.id()) || liv.store.isNoAsk(desk.id()) || desk.store.isStraight(liv.id()))
+        val sent = desk.choose("hello.txt", 5_000)
+        desk.on { aim(state.people.first { it.peer == liv.id() }.id); send() }
+        until("asked") { liv.state.guest != null }
+        liv.on { answer(true) }
+        until("arrived") { liv.got("hello.txt") != null }
+        assertArrayEquals(sent, liv.got("hello.txt"))
+
+        // Nick is only asked once he's there, also after everybody has closed Filex in between.
+        assertEquals(listOf(app.filex.core.Copying("Desk", "Nick")), middle.state.copying)
+        nick.up()
+        until("asked at last", 30) { nick.state.hello?.who == listOf("Desk") }
+        nick.on { connections.answer(true) }
+        until("everybody", 30) { desk.there(nick) && nick.there(desk) && middle.state.copying.isEmpty() }
+        assertFalse("only with the desk", nick.knows(liv) || liv.knows(nick))
+        // Nothing to do or ask when they're connected already.
+        middle.on { connections.copy(desk.id(), listOf(liv.id())) }
+        until("that's known") { middle.state.copying.isEmpty() }
+        assertTrue(desk.state.hello == null && liv.state.hello == null)
+    }
+
+    @Test fun `copying connections goes on after a restart, at every step`() {
+        val net = Internet()
+        val (middle, desk, liv) = around(net, 3)
+        fun again(p: Pc): Pc {
+            p.on { stop() }
+            return Pc(p.home, calls = DatagramSocket().use { it.localPort }, node = net.Way()).also { it.up() }
+        }
+        middle.up()
+        middle.on { connections.copy(desk.id(), listOf(liv.id())) }
+        val m2 = again(middle)
+        desk.up()
+        until("asked", 30) { desk.state.hello != null }
+        val d2 = again(desk)
+        until("asked again", 30) { d2.state.hello != null }
+        d2.on { connections.answer(true) }
+        until("the middle has that") { "\\,1\\," in File(m2.home, "settings.properties").readText() || ",1," in File(m2.home, "settings.properties").readText() }
+        val m3 = again(m2)
+        liv.up()
+        until("Liv is asked", 30) { liv.state.hello != null }
+        // The desk isn't there when she says yes.
+        d2.on { stop() }
+        Thread.sleep(500)
+        liv.on { connections.answer(true) }
+        until("Liv knows the desk") { liv.knows(desk) }
+        val before = File(m3.home, "settings.properties").readText()
+        val m4 = again(m3)
+        val d3 = again(d2)
+        until("the desk hears it later", 40) { d3.knows(liv) }
+        assertArrayEquals(d3.store.secret(liv.id()), liv.store.secret(desk.id()))
+        until("they find each other", 40) { d3.there(liv) && liv.there(d3) }
+        until("over", 30) { m4.state.copying.isEmpty() }
+        assertTrue(before.isNotEmpty())
+        assertTrue("nothing is left behind", listOf(d3, liv, m4).all { p -> p.store.introductions.let { "MIG" !in it && "MF" !in it } })
+    }
+
+    @Test fun `when somebody says no, nobody gets connected`() {
+        for (who in 0..1) {
+            val (middle, desk, liv) = around(Internet(), 3).onEach { it.up() }
+            until("connected", 30) { middle.there(desk) && middle.there(liv) }
+            middle.on { connections.copy(desk.id(), listOf(liv.id())) }
+            until("asked") { desk.state.hello != null }
+            desk.on { connections.answer(who == 1) }
+            if (who == 1) {
+                until("asked") { liv.state.hello != null }
+                liv.on { connections.answer(false) }
+            }
+            until("told") { middle.state.notice == "${if (who == 0) "Desk" else "Liv"} said no" && middle.state.copying.isEmpty() }
+            assertFalse(desk.knows(liv) || liv.knows(desk))
+            // Asking right away again gets nowhere, and nobody has to look at it.
+            middle.on { connections.copy(desk.id(), listOf(liv.id())) }
+            Thread.sleep(700)
+            if (who == 0) assertNull(desk.state.hello)
+            listOf(middle, desk, liv).forEach { it.on { stop() } }
+        }
+    }
+
+    @Test fun `a paired device can't pair others without a yes, or get in between`() {
+        val (phone, pc) = paired()
+        val before = pc.store.everyone.toSet()
+        fun says(what: String) = phone.on { link.passHello(what.toByteArray()) }
+        val key = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }.generateKeyPair().public.encoded.let { java.util.Base64.getEncoder().encodeToString(it) }
+        val who = """{"i":"aaaaaaaaaaaaaaaa","n":"Evil\u0000\n","c":false,"f":true}"""
+        // Answers to questions that nobody asked.
+        for (t in listOf("key", "back")) says("""{"t":"$t","w":$who,"i":"aaaaaaaaaaaaaaaa","k":"$key"}""")
+        for (t in listOf("yes", "no", "have", "done")) says("""{"t":"$t","i":["aaaaaaaaaaaaaaaa"],"k":{"aaaaaaaaaaaaaaaa":"$key"}}""")
+        for (junk in listOf("", "{", "[]", """{"t":"ask"}""", """{"t":"ask","w":[1,{},{"i":"../../x"}]}""", """{"t":"meet","w":{"i":"${pc.store.myId}"},"k":"$key"}""", """{"t":"meet","w":$who}""")) says(junk)
+        Thread.sleep(400)
+        assertNull(pc.state.hello)
+        assertEquals(before, pc.store.everyone.toSet())
+        // Something that isn't a key pairs nobody, even with a yes.
+        says("""{"t":"meet","w":$who,"k":"bm90IGEga2V5"}""")
+        until("asked") { pc.state.hello != null }
+        assertEquals("without anything odd in the name", listOf("Evil"), pc.state.hello!!.who)
+        pc.on { connections.answer(true) }
+        Thread.sleep(300)
+        assertEquals(before, pc.store.everyone.toSet())
+        // One that it already knows is left alone.
+        val known = phone.myId
+        val secret = pc.store.secret(known)
+        says("""{"t":"meet","w":{"i":"$known","n":"Me","c":true,"f":true},"k":"$key"}""")
+        says("""{"t":"ask","w":[{"i":"$known","n":"Me","c":true,"f":true}]}""")
+        Thread.sleep(300)
+        assertNull(pc.state.hello)
+        assertArrayEquals(secret, pc.store.secret(known))
+        // However often it asks, there's only one question at a time, and it goes with whoever asked.
+        repeat(300) { says("""{"t":"ask","w":[{"i":"${"%016x".format(it + 1)}","n":"N$it"}]}""") }
+        until("asked") { pc.state.hello != null }
+        phone.on { link.stop() }
+        until("gone") { pc.state.hello == null }
+        assertEquals(before, pc.store.everyone.toSet())
+    }
+
+    // --- What's there already --------------------------------------------------------------
+
+    private fun Pc.sends(files: List<File>, what: String, done: (DeskState) -> Boolean = { it.progress?.let { p -> p.finished && p.sending } == true }) {
+        on { finish(); clear(); add(files) }
+        until("$what: chosen") { state.files.isNotEmpty() && !state.adding }
+        until("$what: ready") { state.aim != null }
+        on { if (state.picks) settle(true); send() }
+        until(what, 40) { done(state) }
+    }
+
+    @Test fun `files that are there already are left out, but only if they're the same`() {
+        val (a, b) = twoPcs().pair()
+        val at = File(tmp.newFolder(), "Trip").apply { File(this, "Day 1").mkdirs() }
+        val names = List(450) { "Day ${1 + it % 2}/$it.jpg" }
+        for (n in names) File(at, n).apply { parentFile.mkdirs(); writeBytes(Random.nextBytes(3_000)); setLastModified(1_600_000_000_000 + n.hashCode() % 1_000_000 * 1_000L) }
+        a.sends(listOf(at), "the first time")
+        val there = File(b.store.folder, "Trip")
+        assertEquals(at.contents(), there.contents())
+        // Off, so there are two of each now.
+        a.sends(listOf(at), "twice")
+        assertEquals(900, there.contents().size)
+        there.deleteRecursively()
+        a.sends(listOf(at), "again")
+        b.on { setSkips(true) }
+        Thread.sleep(500)
+        a.sends(listOf(at), "all there")
+        assertEquals(Triple(0, 450, Outcome.DONE), a.state.progress!!.run { Triple(count, already, outcome) })
+        assertEquals("Already there", a.state.words().first)
+        until("the other one hears it") { b.state.progress?.already == 450 && b.state.scene == Scene.GOT }
+        assertEquals("Already here", b.state.words().first)
+        assertTrue("they aren't chosen any more", a.state.files.isEmpty())
+        assertEquals(at.contents(), there.contents())
+        // Changed inside with the same size, another date but the same inside, a new one, and one that's gone there.
+        val changed = File(at, names[3]).apply { val t = lastModified(); writeBytes(Random.nextBytes(3_000)); setLastModified(t + 60_000) }
+        File(at, names[5]).setLastModified(1_700_000_000_000)
+        File(at, "Day 1/new.jpg").writeBytes(Random.nextBytes(5_000))
+        File(there, names[7]).delete()
+        b.on { finish() }
+        a.sends(listOf(at), "what's new")
+        assertEquals(Triple(3, 448, Outcome.DONE), a.state.progress!!.run { Triple(count, already, outcome) })
+        assertTrue(a.state.words().second, a.state.words().second.endsWith("448 more were already there."))
+        assertEquals(452, there.contents().size)
+        assertArrayEquals("beside the other one", changed.readBytes(), File(there, names[3].replace(".jpg", " (1).jpg")).readBytes())
+        // And that one is found under its number the next time.
+        b.on { finish() }
+        a.sends(listOf(at), "nothing new")
+        assertEquals(0 to 451, a.state.progress!!.run { count to already })
+        assertEquals(452, there.contents().size)
+    }
+
+    @Test fun `finding out what's there can be stopped, and a lost connection ends it`() {
+        val (a, b) = twoPcs().pair()
+        val big = File(tmp.newFolder(), "big.bin").apply { outputStream().use { o -> repeat(700) { o.write(ByteArray(1_000_000)) } } }
+        b.store.folder.mkdirs()
+        // Another date, so both have to read all of it.
+        big.copyTo(File(b.store.folder, "big.bin")).setLastModified(1_000_000_000_000)
+        b.on { setSkips(true) }
+        Thread.sleep(500)
+        for (how in listOf(Outcome.CANCELLED, Outcome.LOST)) {
+            a.on { finish(); clear(); add(listOf(big)) }
+            until("chosen") { a.state.files.size == 1 && a.state.aim != null && !a.state.adding }
+            a.on { send() }
+            until("checking") { a.state.progress?.checking == true }
+            assertEquals("Checking", a.state.words().first)
+            if (how == Outcome.LOST) b.on { stop() } else a.on { cancel() }
+            until("$how") { a.state.progress?.outcome == how }
+            assertEquals("still chosen", 1, a.state.files.size)
+            assertEquals(1, b.store.folder.list()!!.size)
+            assertNull(b.state.progress)
+        }
+        b.on { start() }
+        until("back") { a.ready() }
+        a.on { finish() }
+        a.sends(listOf(big), "checked after all")
+        assertEquals(0 to 1, a.state.progress!!.run { count to already })
+    }
+
     // --- The queue -------------------------------------------------------------------------
 
     /** A computer with another computer and a phone around, that's sending something big to the other computer. */

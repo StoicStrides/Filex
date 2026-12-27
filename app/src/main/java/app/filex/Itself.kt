@@ -9,8 +9,11 @@ import app.filex.core.Itself
 import app.filex.core.News
 import java.io.File
 
-/** The Filex on this phone. Android asks the person before it replaces it, and checks for itself who the new one is from. */
-fun itself(app: Context): Itself {
+/**
+ * The Filex on this phone. Android asks the person before it replaces it, and checks for itself who the new one is from.
+ * [screen] is Filex on the screen, if it's there, so that the installer opens on top of that.
+ */
+fun itself(app: Context, screen: () -> Context? = { null }): Itself {
     val packages = app.packageManager
     val flags = PackageManager.GET_SIGNING_CERTIFICATES
     val mine = packages.getPackageInfo(app.packageName, flags)
@@ -23,9 +26,11 @@ fun itself(app: Context): Itself {
             new != null && new.packageName == app.packageName && new.longVersionCode == build.toLong() && signers(new).let { it.isNotEmpty() && it == signers(mine) }
         },
         install = { file ->
-            app.startActivity(
+            Prefs(app).updatingAt = System.currentTimeMillis()
+            val from = screen()
+            (from ?: app).startActivity(
                 Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(app, "${app.packageName}.files", file), "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or if (from == null) Intent.FLAG_ACTIVITY_NEW_TASK else 0),
             )
         },
     )

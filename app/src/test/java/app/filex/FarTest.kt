@@ -369,6 +369,46 @@ class FarTest {
         assertEquals("it never stopped", listOf(Outcome.DONE), b.history.map { it.outcome })
     }
 
+    @Test fun `what's there already is left out from far away too, but only after a yes`() {
+        for (asks in listOf(true, false)) {
+            val (a, b) = two()
+            net.lag = 60
+            if (!asks) b.noAsk += a.myId
+            val old = Array(3) { file("$it.jpg", 700_000) }
+            fun send(what: String, vararg files: OutFile): app.filex.core.Progress {
+                val before = b.asks.get()
+                val had = b.history.size
+                a.send(b, *files)
+                if (asks) {
+                    until("$what: asked") { b.asks.get() > before && b.ask != null }
+                    Thread.sleep(300)
+                    assertEquals("nobody hears what's here before that", 0, b.looked)
+                    b.answer(true)
+                }
+                until("$what: over") { a.waiting.isEmpty() && b.history.size > had }
+                b.looked = 0
+                assertEquals(what, listOf(Outcome.DONE, 0), b.history.last().run { listOf(outcome, failedFiles) })
+                assertEquals("asked at most once", if (asks) before + 1 else before, b.asks.get())
+                return b.history.last()
+            }
+            assertEquals(3 to 0, send("first", *old).let { it.count to it.already })
+            b.skips = true
+            b.on { far.tellSpots() }
+            Thread.sleep(400)
+            val new = file("new.jpg", 900_000)
+            assertEquals(1 to 3, send("one more", *old, new).let { it.count to it.already })
+            b.got(new)
+            assertEquals(0 to 4, send("nothing new", *old, new).let { it.count to it.already })
+            assertEquals(4, b.saved.size)
+            // The same name and size, but not the same inside.
+            val other = file("1.jpg", 700_000)
+            assertEquals(1 to 1, send("another one", other, old[2]).let { it.count to it.already })
+            assertArrayEquals(other.ref as ByteArray, b.saved.last().second)
+            net.lag = 0
+            over()
+        }
+    }
+
     /** A home with a router in front of it, which lets something in or not. */
     private open inner class Home(@Volatile var opens: Boolean = true, @Volatile var leads: Boolean = true) : Straight {
         val doors = CopyOnWriteArrayList<ServerSocket>()

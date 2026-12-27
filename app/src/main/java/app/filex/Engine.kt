@@ -31,7 +31,11 @@ import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
+import app.filex.core.About
 import app.filex.core.Carrier
+import app.filex.core.Copying
+import app.filex.core.Hello
+import app.filex.core.Introducer
 import app.filex.core.Itself
 import app.filex.core.Msg
 import app.filex.core.LinkState
@@ -52,6 +56,8 @@ import app.filex.core.Wifi
 import app.filex.core.asFolder
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import android.content.Context
+import java.lang.ref.WeakReference
 import java.net.Inet4Address
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
@@ -78,7 +84,7 @@ class FilexApp : Application() {
 class Engine(
     private val app: Application, node: Node = Tor(app),
     nearby: (onStreams: (Streams, Boolean, Boolean) -> Unit, onProblem: (String?) -> Unit, onGathering: () -> Unit) -> Nearby = { a, b, c -> BleRadio(app, a, b, c) },
-    direct: WifiDirect = WifiDirect(app), wifi: Wifi = direct, net: Net = direct, me: Itself = itself(app), private val straight: Straight = router(app),
+    direct: WifiDirect = WifiDirect(app), wifi: Wifi = direct, net: Net = direct, me: Itself = itself(app) { Engine.screen?.get() }, private val straight: Straight = router(app),
 ) : SensorEventListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = Prefs(app)
@@ -172,6 +178,33 @@ class Engine(
 
     private val active get() = _state.value.via.let { if (it == PHONE) link else if (it > 0) hub[it] else null }
     private val busy get() = link.busy || crowd.busy || hub.busy || far.busy
+    private val introducer: Introducer by lazy {
+        Introducer(object : Introducer.Host {
+            override val myId get() = prefs.myId
+            override fun about(id: String) = both.secret(id)?.let { About(id, both.name(id) ?: "Another device", pcs.secret(id) != null, id in prefs.far) }
+            override fun connect(who: About, secret: ByteArray) {
+                (if (who.computer) pcs else prefs).run { remember(who.id, secret); rename(who.id, who.name) }
+                if (who.far) prefs.far = prefs.far + who.id
+                _state.update { it.copy(hasPc = pcs.hasPeers, bumps = it.bumps + 1) }
+                haptics.bump()
+                reach()
+                keepConnected()
+                if (visible && pcs.hasPeers) hub.start()
+                say("Connected with ${who.name}")
+            }
+            override var notes by prefs::introductions
+            override fun onAsked(hello: Hello?) {
+                if (hello != null && _state.value.hello == null) {
+                    if (visible) haptics.land() else LinkService.tell(app, "Connect with ${hello.who.list()}?", "${hello.by} asks.", asks = true)
+                }
+                _state.update { it.copy(hello = hello) }
+            }
+            override fun onCopying(all: List<Copying>) = _state.update { it.copy(copying = all) }
+            override fun say(text: String) = this@Engine.say(text)
+            override val now get() = SystemClock.elapsedRealtime()
+        })
+    }
+    val connections get() = introducer
     private val updates: Updates = Updates(me, object : Updates.Host {
         override val folder = File(app.filesDir, "updates")
         override val free get() = !busy
@@ -187,7 +220,7 @@ class Engine(
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, places = places(),
+            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, skips = prefs.skips, places = places(),
             news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
@@ -222,6 +255,7 @@ class Engine(
         LinkService.onCancel = ::cancel
         storage.clearInboxes(both.everyone)
         updates.start()
+        introducer.start()
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
         scope.launch { state.map { it.holds }.distinctUntilChanged().collect { if (!it) Grip.letGo(app) } }
         // Not before it's known who there is.
@@ -378,6 +412,15 @@ class Engine(
         updates.take({ app.contentResolver.openInputStream(all)!! }) { new ->
             _state.update { it.copy(adding = false, notice = Updates.words(new)) }
         }
+    }
+
+    /** This is a new version, and the person was just looking at Filex when it was installed. */
+    fun onUpdated() {
+        if (System.currentTimeMillis() - prefs.updatingAt !in 0..600_000) return
+        prefs.updatingAt = 0
+        runCatching { app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        // Most phones don't allow that, and say nothing. Their installer has a button for it, and this is for when that was missed.
+        handler.postDelayed({ if (!visible) LinkService.tell(app, "Filex is up to date", "Tap to open it.", asks = true) }, 15_000)
     }
 
     /** Gets the newer version that another device has, or installs it. */
@@ -1077,6 +1120,7 @@ class Engine(
 
     fun forgetPcs() {
         prefs.far = prefs.far - pcs.everyone.toSet()
+        pcs.everyone.forEach(introducer::forget)
         pcs.forgetAll()
         hub.stop()
         reach()
@@ -1141,6 +1185,14 @@ fun sendClip(text: String, quiet: Boolean = false) {
         sendClipboard(quiet = true)
     }
 
+    fun setSkips(skips: Boolean) {
+        prefs.skips = skips
+        _state.update { it.copy(skips = skips) }
+        link.tellSpots()
+        hub.tellSpots()
+        far.tellSpots()
+    }
+
     fun setSendsClips(sends: Boolean) {
         prefs.sendsClips = sends
         // Not what was there before.
@@ -1193,6 +1245,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
 
     fun forgetAll() {
         prefs.far = prefs.far - prefs.everyone.toSet()
+        prefs.everyone.forEach(introducer::forget)
         prefs.forgetAll()
         reach()
         keepConnected()
@@ -1230,6 +1283,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
 
         override fun onLink(state: LinkState) {
             updates.onLink(id, if (pc) hub[id] else link, state)
+            introducer.onLink(id, if (pc) hub[id] else link, state)
             if (pc && state !is LinkState.Ready) hub[id]?.let(carrier::gone)
             val gone = mine && _state.value.armed && state !is LinkState.Ready
             if (gone) tidy?.cancel()
@@ -1260,6 +1314,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
         }
 
         override fun onPeerUpdate(data: ByteArray) { (if (pc) hub[id] else link)?.let { updates.onMessage(it, data) } }
+        override fun onPeerHello(data: ByteArray) { (if (pc) hub[id] else link)?.let { introducer.onMessage(it, data) } }
         override fun onPeerGoods(data: ByteArray) { if (pc) hub[id]?.let { carrier.onMessage(it, data) } }
 
         override fun onPeerSpots(spots: List<Spot>) {
@@ -1317,6 +1372,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
     private inner class Away(private val id: Int) : FarEvents {
         override fun onPeerSpots(spots: List<Spot>) = onSpots(far[id]?.peer, spots)
         override fun onPeerUpdate(data: ByteArray) { far[id]?.link?.let { updates.onMessage(it, data) } }
+        override fun onPeerHello(data: ByteArray) { far[id]?.link?.let { introducer.onMessage(it, data) } }
 
         private val mine get() = _state.value.via == id
         private val getting get() = mine && _state.value.progress?.let { !it.sending && !it.finished } == true
@@ -1327,6 +1383,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
         override fun onLink(state: LinkState) {
             person { it.copy(link = state, name = both.name(it.peer) ?: it.name) }
             updates.onLink(id, far[id]?.link, state)
+            introducer.onLink(id, far[id]?.link, state)
             keepConnected()
         }
 
@@ -1512,6 +1569,9 @@ fun sendClip(text: String, quiet: Boolean = false) {
     }
 
     companion object {
+        /** Filex on the screen, for as long as it's there. */
+        var screen: WeakReference<Context>? = null
+
         /** The other phone, among the numbers that computers have. */
         const val PHONE = 0
         /** Where files from a computer's clipboard come in, and what's on the clipboard here from there. */
