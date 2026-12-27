@@ -151,4 +151,25 @@ class WindowsTest {
         while (System.nanoTime() < end + 10_000_000_000 && failed == 0) Thread.sleep(50)
         assertEquals("says so when it can't", 1, failed)
     }
+
+    /** Explorer's own command line opened Documents instead. */
+    @Test fun `the folder that a file is in opens, whatever it's called`() {
+        assumeTrue(onWindows)
+        val home = java.nio.file.Files.createTempDirectory("filex show").toFile().canonicalFile
+        val folder = java.io.File(home, "My photos, 2026 & more (ü)").apply { mkdirs() }
+        val said = java.io.File(home, "said.txt")
+        fun windows(): String {
+            powershell("(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { \$_.Document.Folder.Self.Path + '|' + ((\$_.Document.SelectedItems() | ForEach-Object { \$_.Name }) -join ';') } | Out-File -Encoding utf8 '${said.path}'")
+            return said.readText().removePrefix("\uFEFF")
+        }
+        for (name in listOf("IMG 1, copy.jpg", "plain.jpg")) {
+            val file = java.io.File(folder, name).apply { writeText("x") }
+            showLike(file)
+            val end = System.nanoTime() + 40_000_000_000
+            var now = ""
+            while (System.nanoTime() < end && !(folder.path in now && name.substringBeforeLast('.') in now)) { Thread.sleep(700); now = windows() }
+            assertTrue("$name is selected in its folder, but there's: $now", now.lines().any { folder.path in it && name.substringBeforeLast('.') in it.substringAfter('|') })
+        }
+        powershell("(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { \$_.Quit() }")
+    }
 }

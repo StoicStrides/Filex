@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.edit
 import app.filex.core.BumpDetector
+import app.filex.core.Going
 import app.filex.core.Peers
 import app.filex.core.Protocol
 import app.filex.core.Spot
@@ -17,9 +18,13 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     override val myId: String = p.getString("id", null)
         ?: Protocol.hex(ByteArray(8).also { SecureRandom().nextBytes(it) }).also { id -> p.edit { putString("id", id) } }
 
-    override val myName: String =
+    private val ownName: String =
         (Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL)
             .take(40)
+
+    /** What the others see. It goes by what Android calls this phone until the person says something else. */
+    override val myName get() = p.getString("myName", null) ?: ownName
+    fun setMyName(name: String) = p.edit { putString("myName", tidy(name).ifEmpty { null }) }
 
     var threshold: Float
         get() = p.getFloat("threshold", BumpDetector.NORMAL)
@@ -47,12 +52,15 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
 
     override fun remember(id: String, secret: ByteArray) = p.edit { putString(peer + id, Protocol.hex(secret)) }
 
-    override fun name(id: String): String? = p.getString(names + id, null)
+    /** What the person here calls it, or else what it calls itself. */
+    override fun name(id: String): String? = p.getString("nick:$id", null) ?: p.getString(names + id, null)
+    fun setName(id: String, name: String) = p.edit { putString("nick:$id", tidy(name).ifEmpty { null }) }
+    private fun tidy(name: String) = name.filterNot(Char::isISOControl).trim().take(40)
 
     override fun rename(id: String, name: String) = p.edit { putString(names + id, name) }
 
     fun forgetAll() = p.edit {
-        everyone.forEach { remove("spots:$it") }
+        for (id in everyone) for (about in listOf("spots:", "went:", "nick:")) remove(about + id)
         p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove)
     }
 
@@ -60,6 +68,10 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     fun spotsOf(id: String): List<Spot> =
         p.getString("spots:$id", null).orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 2).takeIf { it.size == 2 }?.let { Spot(it[0], it[1]) } }
     fun setSpotsOf(id: String, spots: List<Spot>) = p.edit { putString("spots:$id", spots.joinToString("\n") { "${it.id}\t${it.name}" }.ifEmpty { null }) }
+
+    /** Which of them files went to the last time. */
+    fun wentOf(id: String) = Going.read(p.getString("went:$id", null))
+    fun setWentOf(id: String, went: Map<String, String>) = p.edit { putString("went:$id", Going.write(went)) }
 
     /** Everyone that this phone is paired with. */
     val everyone: List<String> get() = p.all.keys.filter { it.startsWith(peer) }.map { it.removePrefix(peer) }

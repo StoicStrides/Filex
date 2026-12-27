@@ -170,7 +170,7 @@ class Engine(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
             background = prefs.background, takesClips = prefs.takesClips, places = places(),
-            farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all,
+            farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
     )
@@ -449,7 +449,7 @@ class Engine(
         if (busy) return
         disarm()
         previews.clear()
-        _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null, spot = null) }
+        _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null, put = emptyMap(), settled = false) }
         // Something that's waiting for someone may still need it.
         if (_state.value.people.none { it.waiting > 0 }) scope.launch(Dispatchers.IO) { storage.clearOutbox() }
     }
@@ -589,7 +589,7 @@ class Engine(
         val s = _state.value
         if (busy || if (to == PHONE) s.phoneName == null else if (to < 0) s.people.none { it.id == to } else s.computers.none { it.id == to }) return
         haptics.launch()
-        _state.update { it.copy(bumps = it.bumps + 1, via = to, spot = it.spot.takeIf { _ -> it.via == to }) }
+        _state.update { it.copy(bumps = it.bumps + 1, via = to, put = if (it.via == to) it.put else emptyMap(), settled = false) }
         show()
     }
 
@@ -598,9 +598,14 @@ class Engine(
         active?.stage(s.stage())
         repeat(Link.MAX_ITEMS, ::sendPreview)
         _state.update { it.copy(armed = true, waitingForFiles = false, progress = null) }
+        waitForSwipe()
+    }
+
+    private fun waitForSwipe() {
         tidy?.cancel()
         tidy = scope.launch {
-            delay(120_000)
+            // Choosing folders can take longer than a swipe.
+            do delay(120_000) while (_state.value.asksFolder)
             disarm()
         }
     }
@@ -634,10 +639,10 @@ class Engine(
         if (!_state.value.armed) return
         tidy?.cancel()
         val s = _state.value
-        (if (s.via == PHONE) s.nearby else s.computers.firstOrNull { it.id == s.via }?.peer ?: s.people.firstOrNull { it.id == s.via }?.peer)?.let(names::used)
+        s.toPeer?.let(names::used)
         if (s.via < 0) return sendFar()
         batch = files
-        val going = active?.session?.send(files.map { it.copy(place = _state.value.picked.orEmpty()) }) == true
+        val going = active?.session?.send(s.placed()) == true
         if (!going) active?.stage(null)
         _state.update { it.copy(armed = false, notice = if (going) null else "The connection dropped. Try again in a moment.") }
     }
@@ -647,13 +652,39 @@ class Engine(
         val s = _state.value
         if (s.files.isEmpty()) return
         val pictures = s.bundles.take(Link.MAX_ITEMS).mapIndexedNotNull { i, b -> previews[b.face.ref]?.let { i to it } }.toMap()
-        far[s.via]?.send(Parcel(s.files.map { it.copy(place = s.picked.orEmpty()) }, s.stage(), pictures))
+        far[s.via]?.send(Parcel(s.placed(), s.stage(), pictures))
         previews.clear()
-        _state.update { it.copy(armed = false, files = emptyList(), images = emptyMap(), progress = null, notice = null, spot = null) }
+        _state.update { it.copy(armed = false, files = emptyList(), images = emptyMap(), progress = null, notice = null, put = emptyMap(), settled = false) }
     }
 
-    /** Picks a place on the computer for the chosen files, or null to have them sorted by type. */
-    fun pickSpot(id: String?) = _state.update { it.copy(spot = id) }
+    /** The chosen files with the folder that each one goes to. Those for the same one go after each other. */
+    private fun UiState.placed() = files.map { it.copy(place = going.spot(it)) }.let { all -> all.groupBy { it.place }.values.flatten() }
+
+    /** Sends [files] to one of the folders on the computer. The usual one has no name. */
+    fun putIn(files: List<OutFile>, spot: String) = _state.update { s -> s.copy(put = s.put + files.map { it.ref to spot }) }
+
+    /** The person is done choosing folders, or wants to choose again. */
+    fun settle(done: Boolean) {
+        val s = _state.value
+        if (done) s.toPeer?.let { peer ->
+            val went = s.going.remember(s.files)
+            prefs.setWentOf(peer, went)
+            _state.update { it.copy(went = it.went + (peer to went)) }
+        }
+        _state.update { it.copy(settled = done) }
+        if (s.armed) waitForSwipe()
+    }
+
+    /** Gives a device another name here, or this phone everywhere, which [peer] is null for. Nothing at all brings back its own. */
+    fun call(peer: String?, name: String) {
+        if (peer == null) prefs.setMyName(name) else (if (pcs.secret(peer) != null) pcs else prefs).setName(peer, name)
+        _state.update { it.copy(myName = prefs.myName) }
+        link.tellName()
+        hub.tellName()
+        far.tellName()
+        reach()
+        keepConnected()
+    }
 
     private fun onSpots(peer: String?, spots: List<Spot>) {
         if (peer == null) return
@@ -756,7 +787,7 @@ class Engine(
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
                 (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk)
-            }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null }, spots = everyone.associateWith(prefs::spotsOf).filterValues { it.isNotEmpty() })
+            }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null }, spots = everyone.associateWith(prefs::spotsOf).filterValues { it.isNotEmpty() }, went = everyone.associateWith(prefs::wentOf))
         }
         // Whatever is waiting for someone goes, even if Filex is closed.
         val waits = far.waits
@@ -1141,7 +1172,7 @@ class Engine(
         val gone = batch.toHashSet()
         val files = unsent + s.files.filter { it !in gone }
         val kept = files.mapTo(HashSet(), OutFile::ref)
-        s.copy(files = files, images = s.images.filterKeys { it in kept }, spot = s.spot.takeIf { files.isNotEmpty() })
+        s.copy(files = files, images = s.images.filterKeys { it in kept }, put = s.put.filterKeys { it in kept }, settled = s.settled && files.isNotEmpty())
     }
 
     private val pace = ArrayDeque<Pair<Long, Long>>()

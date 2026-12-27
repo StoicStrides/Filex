@@ -4,6 +4,7 @@ import app.filex.core.BumpDetector
 import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Part
 import app.filex.core.Progress
 import app.filex.core.Protocol
 import app.filex.core.Session
@@ -185,6 +186,28 @@ class SessionTest {
         }
         assertFalse(a.s.busy || b.s.busy)
         assertTrue(a.s.send(listOf(file("4.jpg"))))
+    }
+
+    @Test fun `both sides know how much goes to which folder`() {
+        val w = World()
+        val (a, b) = pair(w)
+        fun f(name: String, mime: String, size: Long, place: String = "", dir: String = "") = OutFile(name, name, mime, size, dir, place = place)
+        a.s.send(listOf(f("1.jpg", "image/jpeg", 10, "m"), f("2.jpg", "image/jpeg", 20, "m"), f("bad.mp4", "video/mp4", 40, "m"), f("x.txt", "text/plain", 5), f("y.txt", "text/plain", 5, "u", "Notes")))
+        w.run(150)
+        val plan = listOf(Part("m", "image", 2, 30), Part("m", "video", 1, 40), Part("", "", 1, 5), Part("u", "folder", 1, 5))
+        assertEquals("known before anything arrives", plan, b.last!!.parts.map { it.copy(doneFiles = 0, doneBytes = 0) })
+        w.run()
+        for (p in listOf(a.last!!, b.last!!)) {
+            assertEquals(plan.map { it.copy(doneFiles = it.files, doneBytes = it.bytes) }, p.parts)
+            assertEquals("the last one to move", 3, p.now)
+        }
+        // An older version doesn't say what's coming, so that shows as it does.
+        val i = Msg.Offer(50, 2, 30, 20)
+        assertEquals(i, Protocol.decode(Protocol.encode(i)))
+        b.s.onMessage(Protocol.encode(i))
+        b.s.onMessage(Protocol.encode(Msg.Meta(50, "a.flac", "audio/flac", 10)))
+        b.s.onReceivedBytes(50, 7)
+        assertEquals(listOf(Part("", "audio", 0, 0, 0, 7)), b.last!!.parts)
     }
 
     @Test fun `a file that lands before its details is still stored`() {

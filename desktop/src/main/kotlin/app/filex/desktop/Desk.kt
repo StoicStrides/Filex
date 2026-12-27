@@ -19,11 +19,15 @@ import app.filex.Node
 import app.filex.Parcel
 import app.filex.Person
 import app.filex.Scene
+import app.filex.Stop
+import app.filex.USUAL
+import app.filex.stops
 import app.filex.Shelf
 import app.filex.Target
 import app.filex.Trouble
 import app.filex.advice
 import app.filex.core.Ask
+import app.filex.core.Going
 import app.filex.core.Hub
 import app.filex.core.Lan
 import app.filex.core.LanCaller
@@ -97,12 +101,16 @@ data class DeskState(
     val folder: File = File("."),
     val staysOpen: Boolean = true,
     val sharesClips: Boolean = false,
-    /** Where the types go that have a folder of their own, and the person's own places. */
-    val sorts: Map<Sort, File> = emptyMap(),
+    /** The person's own places here, for the others to pick. */
     val places: List<Place> = emptyList(),
-    /** The places on other computers, by who they belong to, and the one that was picked for the chosen files. */
+    /** The places on other computers, by who they belong to, and which ones were picked there the last time. */
     val spots: Map<String, List<Spot>> = emptyMap(),
-    val spot: String? = null,
+    val went: Map<String, Map<String, String>> = emptyMap(),
+    /** Which of those the chosen files go to, and whether the person is done with that. */
+    val put: Map<Any, String> = emptyMap(),
+    val settled: Boolean = false,
+    /** What this computer is called on the others. */
+    val myName: String = "",
     /** What the folder is called that what arrived is being moved to. */
     val movingTo: String? = null,
     /** The person wants to quit, but files are on their way. */
@@ -127,9 +135,21 @@ data class DeskState(
     /** Who gets the files with the next click. With only one around, there's nothing to choose. Once it's clear who it is, never anyone else. */
     val aim get() = if (toPeer != null) targets.firstOrNull { it.peer == toPeer } else if (to != null) targets.firstOrNull { it.id == to } else targets.singleOrNull()
 
-    /** The places that the chosen files can go to over there. */
-    val offered get() = aim?.peer?.let { spots[it] }.orEmpty()
-    val picked get() = spot?.takeIf { id -> offered.any { it.id == id } }
+    private fun going(peer: String?) = Going(peer?.let { spots[it] }.orEmpty(), put, peer?.let { went[it] }.orEmpty())
+    /** Where the chosen files go over there. */
+    val going by lazy { going(aim?.peer) }
+    /** Whether there are folders to choose from. The usual one alone isn't a choice. */
+    val picks get() = going.offered.any { it.id.isNotEmpty() }
+    val asksFolder get() = scene == Scene.ARMED && picks && !settled
+
+    /** The folders that files are flowing into, here or on the other computer. Empty when it isn't known where they go. */
+    val stops get() = progress?.takeIf { !it.finished }?.let(::stops).orEmpty()
+
+    private fun stops(p: Progress): List<Stop> {
+        if (!p.sending) return p.stops { part -> places.firstOrNull { it.spot.id == part.place }?.spot?.name ?: folder.name.ifEmpty { folder.path } }
+        val there = going(devices.firstOrNull { it.id == via }?.peer ?: people.firstOrNull { it.id == via }?.peer)
+        return if (there.offered.isEmpty()) emptyList() else p.stops { there.name(it.place) ?: there.name("") ?: USUAL }
+    }
 
     /** Who's still to get what didn't make it, when that's on the screen. */
     val retry get() = people.firstOrNull { it.id == via && it.stuck != null }?.takeIf { scene == Scene.TROUBLE }
@@ -225,7 +245,7 @@ data class DeskState(
                 val which = if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file"
                 (if (p.sending) "Sending" else "Getting") to pace + which
             }
-            Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}."
+            Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + (stops(p).map { it.name }.ifEmpty { null }?.let { ", in ${it.list()}" } ?: "") + "."
             Scene.GOT -> when {
                 p!!.outcome == Outcome.CANCELLED -> "Stopped" to "${files(p.doneFiles)} of ${p.count} arrived first."
                 p.outcome == Outcome.LOST -> "Connection lost" to "${files(p.doneFiles)} of ${p.count} arrived first."
@@ -280,7 +300,7 @@ class Desk(
     var state by mutableStateOf(
         DeskState(
             look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips,
-            startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, sorts = store.sorts, places = store.places, recent = recents.all,
+            startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, myName = store.myName, places = store.places, recent = recents.all,
         ),
     )
         private set
@@ -422,6 +442,7 @@ class Desk(
             main {
                 // For whoever was picked last time, if they're still there.
                 if (state.files.isEmpty() && state.aim == null) state = state.copy(to = null, toPeer = null)
+                if (state.files.isEmpty()) state = state.copy(put = emptyMap(), settled = false)
                 var files = state.files
                 // Something that's chosen again may have changed.
                 for (part in read) part.mapTo(HashSet(), OutFile::ref).let { new -> files.filter { it.ref !in new } }.let { rest ->
@@ -492,7 +513,8 @@ class Desk(
     fun aim(id: Int?) {
         if (busy) return
         hide()
-        state = state.copy(to = id, toPeer = state.targets.firstOrNull { it.id == id }?.peer, flashes = state.flashes + if (id != null && id < 0) 1 else 0)
+        val peer = state.targets.firstOrNull { it.id == id }?.peer
+        state = state.copy(to = id, toPeer = peer, put = if (peer == state.toPeer) state.put else emptyMap(), settled = false, flashes = state.flashes + if (id != null && id < 0) 1 else 0)
         show()
     }
 
@@ -500,7 +522,7 @@ class Desk(
         if (busy) return
         hide()
         previews.clear()
-        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null, spot = null)
+        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null, put = emptyMap(), settled = false)
     }
 
     /** [position] is how far the middle of the pile is above the bottom of the window, in dp. */
@@ -515,9 +537,10 @@ class Desk(
         val id = state.aim?.id ?: return
         if (id < 0) return sendFar(id)
         batch = state.files
+        val placed = state.placed()
         shown = null
         state = state.copy(via = id)
-        val going = hub[id]?.session?.send(state.files.map { it.copy(place = state.picked.orEmpty()) }) == true
+        val going = hub[id]?.session?.send(placed) == true
         if (!going) state = state.copy(notice = "The connection dropped. Try again in a moment.")
     }
 
@@ -590,13 +613,7 @@ class Desk(
     fun setFolder(folder: File) {
         store.folder = folder
         state = state.copy(folder = folder)
-    }
-
-    /** With null, that type goes with everything else again. */
-    fun setFolderFor(sort: Sort, folder: File?) {
-        if (folder != null) addPlace(folder)
-        store.setFolderFor(sort, folder)
-        state = state.copy(sorts = store.sorts)
+        tellSpots()
     }
 
     fun addPlace(folder: File) {
@@ -609,12 +626,7 @@ class Desk(
         if (new.isNotEmpty() && store.places.any { it.spot.id == id && it.spot.name != new }) setPlaces(store.places.map { if (it.spot.id == id) it.copy(spot = it.spot.copy(name = new)) else it })
     }
 
-    /** What went there by itself goes with everything else again. */
-    fun removePlace(id: String) {
-        val folder = store.places.firstOrNull { it.spot.id == id }?.folder
-        setPlaces(store.places.filter { it.spot.id != id })
-        for ((sort, at) in store.sorts) if (at == folder) setFolderFor(sort, null)
-    }
+    fun removePlace(id: String) = setPlaces(store.places.filter { it.spot.id != id })
 
     private fun setPlaces(places: List<Place>) {
         store.places = places
@@ -634,9 +646,32 @@ class Desk(
         far?.tellSpots()
     }
 
-    /** Picks a place on the other computer for the chosen files, or null to have them sorted by type. */
-    fun pickSpot(id: String?) {
-        state = state.copy(spot = id)
+    /** The chosen files with the folder that each one goes to. Those for the same one go after each other. */
+    private fun DeskState.placed() = files.map { it.copy(place = going.spot(it)) }.let { all -> all.groupBy { it.place }.values.flatten() }
+
+    /** Sends [files] to one of the folders on the other computer. The usual one has no name. */
+    fun putIn(files: List<OutFile>, spot: String) {
+        state = state.copy(put = state.put + files.map { it.ref to spot })
+    }
+
+    /** The person is done choosing folders, or wants to choose again. */
+    fun settle(done: Boolean) {
+        val peer = state.aim?.peer
+        if (done && peer != null) {
+            val went = state.going.remember(state.files)
+            store.setWentOf(peer, went)
+            state = state.copy(went = state.went + (peer to went))
+        }
+        state = state.copy(settled = done)
+    }
+
+    /** Gives a device another name here, or this computer everywhere, which [peer] is null for. Nothing at all brings back its own. */
+    fun call(peer: String?, name: String) {
+        if (peer == null) store.setMyName(name) else store.setName(peer, name)
+        state = state.copy(myName = store.myName)
+        hub.tellName()
+        far?.tellName()
+        reach()
     }
 
     fun cantOpen(name: String) = say("Windows can't open $name")
@@ -741,7 +776,7 @@ class Desk(
                 (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far?.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer), noAsk = store.isNoAsk(peer), getsClips = store.getsClips(peer), mayPick = store.mayPick(peer))
             }.sortedBy { it.name },
             guests = state.guests.filterKeys { far?.get(it) != null },
-            spots = everyone.associateWith(store::spotsOf).filterValues { it.isNotEmpty() },
+            spots = everyone.associateWith(store::spotsOf).filterValues { it.isNotEmpty() }, went = everyone.associateWith(store::wentOf),
         )
         if (far == null) return
         if (state.people.any { it.on } || state.meet?.over == false) far.open() else far.close()
@@ -754,10 +789,10 @@ class Desk(
         val s = state
         if (s.files.isEmpty()) return
         val pictures = s.bundles.take(Link.MAX_ITEMS).mapIndexedNotNull { i, b -> previews[b.face.ref]?.let { i to it } }.toMap()
-        far?.get(id)?.send(Parcel(s.files.map { it.copy(place = s.picked.orEmpty()) }, s.stage(), pictures))
+        far?.get(id)?.send(Parcel(s.placed(), s.stage(), pictures))
         previews.clear()
         // Not from [s]: what's waiting has just been added.
-        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null, via = id, spot = null)
+        state = state.tidied().copy(files = emptyList(), images = emptyMap(), to = null, toPeer = null, via = id, put = emptyMap(), settled = false)
     }
 
     /** What didn't get to someone goes once more. */
@@ -943,7 +978,7 @@ class Desk(
         val gone = batch.toHashSet()
         val files = unsent + state.files.filter { it !in gone }
         val kept = files.mapTo(HashSet(), OutFile::ref)
-        state = state.copy(files = files, images = state.images.filterKeys { it in kept }, spot = state.spot.takeIf { files.isNotEmpty() })
+        state = state.copy(files = files, images = state.images.filterKeys { it in kept }, put = state.put.filterKeys { it in kept }, settled = state.settled && files.isNotEmpty())
     }
 
     private var noticeRound = 0

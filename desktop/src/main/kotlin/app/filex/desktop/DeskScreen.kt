@@ -91,21 +91,26 @@ import app.filex.LookSettings
 import app.filex.MeetPanel
 import app.filex.Pills
 import app.filex.PlacePeople
-import app.filex.Spots
+import app.filex.FolderChoice
+import app.filex.IntoFolders
+import app.filex.NameField
+import app.filex.Names
+import app.filex.USUAL
 import app.filex.Mode
 import app.filex.Quiet
 import app.filex.RecentList
 import app.filex.Scene
 import app.filex.Stack
 import app.filex.Stream
-import app.filex.Tag
 import app.filex.Targets
 import app.filex.Tick
 import app.filex.core.Kept
+import app.filex.core.OutFile
 import app.filex.core.LinkState
 import app.filex.core.Spot
 import app.filex.files
 import app.filex.list
+import app.filex.words
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,14 +148,15 @@ class DeskActions(
     val forgetAll: () -> Unit = {},
     val setLook: (Look) -> Unit = {},
     val pickFolder: () -> Unit = {},
-    /** Has one type of file go to one of the folders by itself, or with everything else again. */
-    val sortInto: (Sort, Place?) -> Unit = { _, _ -> },
     val addPlace: () -> Unit = {},
     val renamePlace: (id: String, name: String) -> Unit = { _, _ -> },
     val removePlace: (id: String) -> Unit = {},
     val setMayPick: (String, Boolean) -> Unit = { _, _ -> },
-    /** Picks a place on the other computer for the chosen files. */
-    val pickSpot: (String?) -> Unit = {},
+    /** Sends some of the files to a folder on the other computer, and goes on once that's done, or back to it. */
+    val putIn: (List<OutFile>, String) -> Unit = { _, _ -> },
+    val settle: (Boolean) -> Unit = {},
+    /** Gives a device another name, or this one when there's no device. */
+    val call: (String?, String) -> Unit = { _, _ -> },
     /** Moves what has arrived to a place, or to a folder that it asks for. */
     val move: (Place?) -> Unit = {},
     val setStaysOpen: (Boolean) -> Unit = {},
@@ -191,6 +197,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
             AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskSettings(s, act, version) { settings = false }
             }
+            AnimatedVisibility(s.asksFolder, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { Where(s, act) }
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 Quitting(s, act)
             }
@@ -213,13 +220,15 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.5f, 1.1f)
         val names = if (scene == Scene.CHOSEN) s.targets else emptyList()
-        // Lower down while there are names above it.
-        val rest = high * if (names.isEmpty()) 0.37f else if (names.size <= 4) 0.47f else 0.5f
+        val stops = s.stops
+        // Lower down while there are names or folders above it.
+        val above = maxOf(names.size, stops.size)
+        val rest = high * if (above == 0) 0.37f else if (above <= 4) 0.47f else 0.5f
         val off = high + with(density) { CardHeight.toPx() * 0.72f * fit }
         val y = remember { Animatable(rest) }
         val scale = remember { Animatable(0f) }
 
-        LaunchedEffect(scene, s.cards.isEmpty(), rest) {
+        LaunchedEffect(scene, s.cards.isEmpty(), rest, stops.isEmpty()) {
             val bouncy = spring<Float>(0.62f, 260f)
             when (scene) {
                 Scene.ARMED -> {
@@ -238,14 +247,19 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                         scale.snapTo(fit)
                         y.snapTo(off)
                     }
-                    launch { scale.animateTo(fit, bouncy) }
+                    launch { scale.animateTo(if (stops.isEmpty()) fit else fit * 0.5f, bouncy) }
                     y.animateTo(rest, spring(0.6f, 200f))
                 }
                 Scene.GOT -> {
                     launch { scale.animateTo(fit * 0.78f, bouncy) }
                     y.animateTo(high * 0.29f, bouncy)
                 }
-                Scene.SENDING -> if (y.value < off) y.animateTo(off, tween(280))
+                Scene.SENDING -> if (stops.isNotEmpty()) {
+                    // It stays here too, and splits up into the folders.
+                    if (y.value > high) y.snapTo(rest)
+                    launch { scale.animateTo(fit * 0.5f, bouncy) }
+                    y.animateTo(rest, bouncy)
+                } else if (y.value < off) y.animateTo(off, tween(280))
                 Scene.SENT, Scene.CODE, Scene.PROBLEM, Scene.PAIR_PC, Scene.MEET -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
@@ -267,7 +281,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         var room by remember { mutableStateOf(1000f) }
         val launchFiles: (Float) -> Unit = { speed ->
             scope.launch {
-                y.animateTo(off, spring(1f, 380f, 4f), speed.coerceAtLeast(500f))
+                if (s.going.offered.isEmpty()) y.animateTo(off, spring(1f, 380f, 4f), speed.coerceAtLeast(500f)) else y.animateTo(rest + high * 0.06f, tween(130))
                 act.send()
             }
         }
@@ -278,10 +292,10 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             Modifier.fillMaxSize().graphicsLayer { scaleY = -1f },
             lift = { if (scene == Scene.ARMED) ((y.value - rest) / (off - rest)).coerceIn(0f, 1f) else 0f },
         )
-        if (scene == Scene.SENDING || scene == Scene.GETTING) {
+        if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
             Stream(
                 scene == Scene.SENDING, colors,
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(tall * 0.75f).graphicsLayer { scaleY = -1f; alpha = 0.7f },
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(tall * if (stops.isEmpty()) 0.75f else 0.5f).graphicsLayer { scaleY = -1f; alpha = 0.7f },
             )
         }
         Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -311,6 +325,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                 },
             ),
         )
+        IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, rest / high, 0.185f)
         val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.37f - 165.dp).size(300.dp, 330.dp)
         // Smaller, and further up, when there's a lot to say below it.
         val small by animateFloatAsState(minOf(fit, (room - 24f) / 330f), spring(0.8f, 260f))
@@ -387,7 +402,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big(if (waiting) "Cancel" else "No", Still, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
-                if (s.offered.isNotEmpty()) Spots(s.offered, s.picked, Still, wraps = true, pick = act.pickSpot)
+                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", Still) { act.settle(false) }
                 Big("Send", Still, onClick = launchFiles)
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Quiet("Clear", Still, act.clear)
@@ -516,31 +531,27 @@ private fun FolderRow(title: String, path: String, change: () -> Unit) {
     }
 }
 
-/** One of the person's own folders, with what goes there by itself. Its name can be typed over. */
+/** One of the person's own folders. Its name can be typed over. */
 @Composable
-private fun PlaceRow(p: Place, sorts: Map<Sort, File>, act: DeskActions) {
+private fun PlaceRow(p: Place, act: DeskActions) {
     val tone = LocalTone.current
-    var name by remember { mutableStateOf(p.spot.name) }
-    val now by rememberUpdatedState(name)
-    // Once the typing stops, or when the settings close.
-    LaunchedEffect(name) {
-        delay(700)
-        if (name != p.spot.name) act.renamePlace(p.spot.id, name)
-    }
-    DisposableEffect(Unit) { onDispose { act.renamePlace(p.spot.id, now) } }
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            BasicTextField(
-                name, { name = it.take(40) }, Modifier.fillMaxWidth().semantics { contentDescription = "Name of this folder" }, singleLine = true,
-                textStyle = TextStyle(color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium), cursorBrush = SolidColor(tone.ink),
-            )
+            NameField(p.spot.name, "Name of this folder") { act.renamePlace(p.spot.id, it) }
             Text(p.folder.path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
         }
         Quiet("Remove", Still) { act.removePlace(p.spot.id) }
     }
-    Row(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
-        for (sort in Sort.entries) (sorts[sort] == p.folder).let { on -> Tag(sort.title, on) { act.sortInto(sort, p.takeIf { !on }) } }
-    }
+}
+
+/** Which folder on the other computer the files go to. */
+@Composable
+private fun Where(s: DeskState, act: DeskActions) = BoxWithConstraints(
+    // Takes the clicks, so that nothing underneath gets them.
+    Modifier.fillMaxSize().background(LocalTone.current.back).clickable(enabled = false) {}.padding(30.dp), Alignment.Center,
+) {
+    val most = (maxHeight - 190.dp).coerceIn(120.dp, 420.dp)
+    Box(Modifier.widthIn(max = 480.dp)) { FolderChoice(s.aim?.name ?: "the other one", s.files, s.going, Still, act.putIn, { act.settle(true) }, most) }
 }
 
 /** What arrived lately. */
@@ -579,15 +590,18 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             LookSettings(s.look, Still, haptics = false, act.setLook)
             Heading("Where files go")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
-                for (p in s.places) key(p.spot.id) { PlaceRow(p, s.sorts, act) }
-                FolderRow(if (s.sorts.isEmpty()) "Everything" else "Everything else", s.folder.path, act.pickFolder)
+                for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
+                FolderRow(USUAL, s.folder.path, act.pickFolder)
             }
             Big("Add a folder", Still, main = false, onClick = act.addPlace)
-            if (s.places.isNotEmpty()) Text("Turn on what goes to a folder by itself. When you send from another device, you can also pick a folder there.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            Text("When you send something here from another device, it asks which of these it goes to.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
                 Heading("Who can pick a folder")
                 PlacePeople(s.people, Still, act.setMayPick)
             }
+            Heading("Names")
+            Names(s.myName, s.people, computer = true, act.call)
+            Text("Click a name to change it.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Heading("When you copy something here")
             Choice(listOf("Keep it here" to false, "Send it to my devices" to true), s.sharesClips, Still, act.setSharesClips)
             if (s.sharesClips && s.people.isNotEmpty()) ClipPeople(s.people, Still, act.setGetsClips)

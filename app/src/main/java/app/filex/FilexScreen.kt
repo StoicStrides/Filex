@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.filex.core.Kept
 import app.filex.core.LinkState
+import app.filex.core.OutFile
 import app.filex.core.top
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -96,8 +97,11 @@ class Actions(
     /** Saves the same kind of thing there from now on. */
     val alwaysThere: () -> Unit = {},
     val pickPlace: (Kind) -> Unit = {},
-    /** Picks a place on the computer for the chosen files. */
-    val pickSpot: (String?) -> Unit = {},
+    /** Sends some of the files to a folder on the computer, and goes on once that's done, or back to it. */
+    val putIn: (List<OutFile>, String) -> Unit = { _, _ -> },
+    val settle: (Boolean) -> Unit = {},
+    /** Gives a device another name, or this one when there's no device. */
+    val call: (String?, String) -> Unit = { _, _ -> },
     val resetPlace: (Kind) -> Unit = {},
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
@@ -187,7 +191,8 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         val fit = (maxHeight.value / 880f).coerceIn(0.6f, 1.1f)
         val targets = if (s.choosing) s.targets else emptyList()
         // Lower down while there are names above it.
-        val above = if (scene == Scene.GATHERING || scene == Scene.SHARING) s.friends.size else if (s.choosing) targets.size else -1
+        val stops = s.stops
+        val above = if (scene == Scene.GATHERING || scene == Scene.SHARING) s.friends.size else if (s.choosing) targets.size else if (scene == Scene.SENDING && stops.isNotEmpty()) stops.size else -1
         val rest = high * when {
             above < 0 -> 0.385f
             above <= 4 -> 0.47f
@@ -201,7 +206,9 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         // What's left between the top line and the words, in dp.
         var room by remember { mutableFloatStateOf(1000f) }
 
-        LaunchedEffect(scene, s.cards.isEmpty(), rest) {
+        // Files that arrive come in from the top, so there the folders are below them.
+        val into = if (scene == Scene.GETTING) 0.25f else rest / high
+        LaunchedEffect(scene, s.cards.isEmpty(), rest, stops.isEmpty()) {
             val bouncy = spring<Float>(0.62f, 260f)
             when (scene) {
                 Scene.ARMED -> {
@@ -223,8 +230,9 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                         scale.snapTo(fit)
                         y.snapTo(off)
                     }
-                    launch { scale.animateTo(fit, bouncy) }
-                    y.animateTo(rest, spring(0.6f, 200f))
+                    val split = scene == Scene.GETTING && stops.isNotEmpty()
+                    launch { scale.animateTo(if (split) fit * 0.5f else fit, bouncy) }
+                    y.animateTo(if (split) high * into else rest, spring(0.6f, 200f))
                 }
                 Scene.GOT -> {
                     launch { scale.animateTo(fit * 0.8f, bouncy) }
@@ -241,7 +249,12 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     launch { scale.animateTo(fit * 0.5f, bouncy) }
                     y.animateTo(rest, bouncy)
                 }
-                Scene.SENDING -> if (y.value > off) y.animateTo(off, tween(260, easing = CubicBezierEasing(0.5f, 0f, 0.9f, 0.6f)))
+                Scene.SENDING -> if (stops.isNotEmpty()) {
+                    // It stays here too, and splits up into the folders.
+                    if (y.value < 0f) y.snapTo(rest)
+                    launch { scale.animateTo(fit * 0.5f, bouncy) }
+                    y.animateTo(rest, bouncy)
+                } else if (y.value > off) y.animateTo(off, tween(260, easing = CubicBezierEasing(0.5f, 0f, 0.9f, 0.6f)))
                 Scene.SENT, Scene.SHARED, Scene.CODE, Scene.PERMISSION, Scene.PAIR_PC, Scene.MEET -> scale.animateTo(0f, tween(150))
                 else -> if (s.cards.isEmpty()) {
                     scale.animateTo(0f, tween(150))
@@ -267,7 +280,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         val launchFiles: (Float) -> Unit = { speed ->
             scope.launch {
                 act.feel.launch()
-                if (scene == Scene.GATHERING) y.animateTo(rest - high * 0.2f, tween(130)) else y.animateTo(off, spring(1f, 420f, 4f), speed.coerceAtMost(-600f))
+                if (scene == Scene.GATHERING || s.going.offered.isNotEmpty()) y.animateTo(rest - high * 0.2f, tween(130)) else y.animateTo(off, spring(1f, 420f, 4f), speed.coerceAtMost(-600f))
                 act.send()
             }
         }
@@ -311,8 +324,8 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 },
             ),
         ) {
-            if (scene == Scene.SENDING || scene == Scene.GETTING) {
-                Stream(scene == Scene.SENDING, colors, Modifier.fillMaxWidth().height(tall * 0.56f))
+            if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
+                Stream(scene == Scene.SENDING, colors, Modifier.fillMaxWidth().height(tall * if (stops.isEmpty()) 0.56f else 0.25f))
             }
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -344,6 +357,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     if (small > 0.25f) Hero(scene == Scene.IDLE && !alone || scene == Scene.PEER_ARMED, if (scene == Scene.PAIR_PC || scene == Scene.IDLE && s.phoneName == null && !alone) Duo.COMPUTER else Duo.PHONES, colors, art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density })
             }
             if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
+            IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, into, if (scene == Scene.SENDING) 0.185f else 0.49f)
             if (s.choosing) Targets(targets, colors, act.feel) { id ->
                 when (id) {
                     Engine.PHONE -> act.arm()
@@ -360,6 +374,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     BackHandler(scene == Scene.MEET, act.stopMeeting)
     BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
     if (settings) Settings(s, act) { settings = false }
+    if (s.asksFolder) Where(s, act)
     if (recent) Recents(s, act) { recent = false }
 }
 
@@ -474,7 +489,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
-                if (s.offered.isNotEmpty()) Spots(s.offered, s.picked, feel, pick = act.pickSpot)
+                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", feel) { act.settle(false) }
                 SwipeHint(feel, launchFiles)
                 Quiet("Not now", feel, act.disarm)
             }

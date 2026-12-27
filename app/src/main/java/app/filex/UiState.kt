@@ -4,11 +4,13 @@ import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import app.filex.core.Ask
 import app.filex.core.BumpDetector
+import app.filex.core.Going
 import app.filex.core.Kept
 import app.filex.core.Link
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Part
 import app.filex.core.Progress
 import app.filex.core.Recent
 import app.filex.core.Spot
@@ -118,9 +120,14 @@ data class UiState(
     /** How many of them have been moved to another folder so far, while that goes on. */
     val moving: Int? = null,
     val moved: Moved? = null,
-    /** The places on computers, by who they belong to, and the one that was picked for the chosen files. */
+    /** The folders on computers, by who they belong to, and which ones were picked there the last time. */
     val spots: Map<String, List<Spot>> = emptyMap(),
-    val spot: String? = null,
+    val went: Map<String, Map<String, String>> = emptyMap(),
+    /** Which of those the chosen files go to, and whether the person is done with that. */
+    val put: Map<Any, String> = emptyMap(),
+    val settled: Boolean = false,
+    /** What this phone is called on the others. */
+    val myName: String = "",
     /** The folders that the person picked for saving things in. */
     val places: Map<Kind, String> = emptyMap(),
     /** Goes up by one with every bump, to set off the glow. */
@@ -186,8 +193,29 @@ data class UiState(
         }
 
     /** The places that the chosen files can go to on the computer that they're for. */
-    val offered get() = (if (via > 0) pcs.firstOrNull { it.id == via }?.peer else people.firstOrNull { it.id == via }?.peer)?.let { spots[it] }.orEmpty()
-    val picked get() = spot?.takeIf { id -> offered.any { it.id == id } }
+    val toPeer get() = if (via == Engine.PHONE) nearby else if (via > 0) pcs.firstOrNull { it.id == via }?.peer else people.firstOrNull { it.id == via }?.peer
+    private fun sentTo(p: Progress) = if (going.offered.isEmpty() || p.parts.isEmpty()) "" else ", in ${p.stops { going.name(it.place) ?: going.name("") ?: USUAL }.map { it.name.replaceFirstChar { c -> if (it.name == USUAL) c.lowercaseChar() else c } }.list()}"
+    val going by lazy { Going(toPeer?.let { spots[it] }.orEmpty(), put, toPeer?.let { went[it] }.orEmpty()) }
+    /** Whether there are folders to choose from. The usual one alone isn't a choice. */
+    val picks get() = going.offered.any { it.id.isNotEmpty() }
+    val asksFolder get() = scene == Scene.ARMED && picks && !settled
+
+    /** The folders that files are flowing into right now, here or on the computer. Empty when it isn't known where they go. */
+    val stops: List<Stop>
+        get() = progress?.takeIf { !it.finished && !gathering }?.let { p ->
+            if (!p.sending) p.stops(::folderFor) else if (going.offered.isEmpty()) emptyList() else p.stops { going.name(it.place) ?: going.name("") ?: USUAL }
+        }.orEmpty()
+
+    /** What people call the folder where something of this kind is saved. */
+    private fun folderFor(p: Part): String {
+        val kind = if (p.kind == "audio") Kind.MUSIC else if (p.kind == "image" || p.kind == "video") Kind.PICTURES else Kind.FILES
+        return places[kind]?.substringAfterLast('/') ?: when (p.kind) {
+            "audio" -> "Music"
+            "image" -> "Pictures"
+            "video" -> "Movies"
+            else -> "Download"
+        }
+    }
 
     /** Who's still to get what didn't make it, when that's on the screen. */
     val retry get() = people.firstOrNull { it.id == via && it.stuck != null }?.takeIf { scene == Scene.TROUBLE }
@@ -315,7 +343,7 @@ data class UiState(
                 val which = if (p.count > 1) "\n${(p.doneFiles + p.failedFiles + 1).coerceAtMost(p.count)} of ${files(p.count)}" else "\n1 file"
                 (if (p.sending) "Sending" else "Getting") to pace + which + (slow?.let { "\n$it" } ?: "")
             }
-            Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}."
+            Scene.SENT -> "Sent" to "$other has ${if (p!!.count == 1) "it" else "all ${files(p.count)}"}" + sentTo(p) + "."
             Scene.GOT -> when {
                 moving != null -> "Moving" to "${files(moving)} of ${received.size}"
                 moved != null -> "Moved" to "Now in ${moved.name}." + if (moved.always && moved.kind != null) " From now on, ${moved.kind.noun} will go straight there." else ""

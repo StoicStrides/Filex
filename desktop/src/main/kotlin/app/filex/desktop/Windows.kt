@@ -286,6 +286,40 @@ fun openLike(f: File, failed: () -> Unit) {
     }
 }
 
+/**
+ * Opens the folder that a file or folder is in, with that one selected. Explorer's own command line gets confused by some
+ * names, and then opens Documents instead.
+ */
+fun showLike(f: File) {
+    thread(name = "filex-show", isDaemon = true) {
+        val shown = runCatching {
+            check(onWindows && f.exists())
+            val shell = Native("shell32")
+            val ole = Native("ole32")
+            val said = ole.numbers("CoInitializeEx", 'I', "LI").invokeWithArguments(0L, 6) as Int
+            try {
+                val out = shell.space(8)
+                fun ok(code: Int) = check(code >= 0) { "Windows says ${code.toUInt().toString(16)}" }
+                ok(shell.numbers("SHParseDisplayName", 'I', "LLLIL").invokeWithArguments(shell.address(shell.text(f.absolutePath)), 0L, out, 0, 0L) as Int)
+                val item = shell.look(out, 8).getLong(0)
+                try {
+                    val open = shell.numbers("SHOpenFolderAndSelectItems", 'I', "LILI")
+                    ok(open.invokeWithArguments(item, 0, 0L, 0) as Int)
+                    // A folder that wasn't open yet is still being read, and then nothing gets selected the first time.
+                    Thread.sleep(1_000)
+                    ok(open.invokeWithArguments(item, 0, 0L, 0) as Int)
+                } finally {
+                    ole.numbers("CoTaskMemFree", 'I', "L").invokeWithArguments(item)
+                }
+            } finally {
+                if (said >= 0) ole.numbers("CoUninitialize", 'I', "").invokeWithArguments()
+            }
+        }
+        // The nearest folder that's still there.
+        if (shown.isFailure) generateSequence(f.absoluteFile.parentFile) { it.parentFile }.firstOrNull(File::isDirectory)?.let { openLike(it) {} }
+    }
+}
+
 /** Starting along with Windows, for this person only. */
 class Startup(private val program: String? = System.getProperty("jpackage.app-path"), private val name: String = "Filex") {
     val possible get() = onWindows && program != null
