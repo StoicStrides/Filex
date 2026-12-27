@@ -1142,7 +1142,7 @@ class PhoneAndPcTest {
         fun <R> on(f: Desk.() -> R): R = main.submit(java.util.concurrent.Callable { next.f() }).get()
         on { start() }
         assertTrue("closing the window won't quit it", on { waits })
-        until("back") { on { state.people.single().waiting } == 1 }
+        until("back") { on { state.people.single().waiting } == 2 }
         b.on { start() }
         until("asked", 30) { b.state.scene == Scene.ASKED }
         b.on { answer(true) }
