@@ -189,8 +189,8 @@ class Link(
     /** On a [direct] connection: whether this phone is out of sight and should be left to sleep. */
     private var resting = false
     val busy get() = session?.busy == true
-    /** Whether files are on their way, and something was heard lately. */
-    val going get() = busy && conn?.alive == true
+    /** Whether files are on their way, or the other device wants to know which ones are here already, and something was heard lately. */
+    val going get() = (busy || conn?.theyLook == true) && conn?.alive == true
 
     /** Parcels that the person has said yes to, and files that were saved from them. */
     private val agreed = HashSet<String>()
@@ -876,6 +876,7 @@ class Link(
 
         override fun onProgress(progress: Progress) {
             events.onProgress(progress)
+            if (!progress.sending) looksUntil = 0
             if (!progress.finished) expect(progress.totalBytes - progress.doneBytes)
             if (progress.finished) main {
                 holdUntil = 0
@@ -1478,7 +1479,14 @@ class Link(
             if (now() - l.heardAt > 60_000) l.end(emptySet()) else patience(l)
         }
 
-        override fun stopChecking() { look = null }
+        override fun stopChecking() {
+            look = null
+            control.post(THERE, byteArrayOf(STOPS, 0))
+        }
+
+        /** Until when the other device can be expected to be comparing files. What it sends after that says so itself. */
+        private var looksUntil = 0L
+        val theyLook get() = now() < looksUntil
 
         /** The files that the other device asked about, for when it wants to know what's in them. */
         private var answered = 0 to HashMap<Int, List<There>>()
@@ -1486,6 +1494,10 @@ class Link(
         private fun onThere(data: ByteArray) {
             if (data[0] == SKIPS) {
                 theySkip = data[1].toInt() == 1
+                return
+            }
+            if (data[0] == STOPS) {
+                looksUntil = 0
                 return
             }
             val j = runCatching { JSONObject(String(data, 1, data.size - 1)) }.getOrNull() ?: return
@@ -1500,6 +1512,7 @@ class Link(
                         val f = all.getJSONObject(n)
                         allowed(Msg.Meta(0, Protocol.safeName(f.optString("n")), f.optString("m"), f.optLong("s", -1), Protocol.safePath(f.optString("d")), f.optBoolean("a"), place = f.optString("p")))
                     }
+                    looksUntil = now() + LOOKS_MS
                     if (answered.first != round) answered = round to HashMap()
                     val keep = answered.second
                     saver.execute {
@@ -1525,10 +1538,12 @@ class Link(
                     val which = j.optJSONArray("x") ?: return
                     val here = answered.takeIf { it.first == round }?.second ?: return
                     val some = List(which.length()) { which.optInt(it) }.mapNotNull { n -> here[n]?.let { n to it } }
+                    looksUntil = now() + LOOKS_MS
                     saver.execute {
                         for ((n, all) in some) for ((k, t) in all.take(MOST_ALIKE).withIndex()) {
                             if (conn !== this || answered.first != round) return@execute
                             val sum = runCatching { t.open()!!.use { hash(it, Long.MAX_VALUE).second.hex } }.getOrDefault("")
+                            main { if (theyLook) looksUntil = now() + LOOKS_MS }
                             control.post(THERE, byteArrayOf(SUM) + JSONObject().put("r", round).put("i", n).put("k", k).put("h", sum).toString().toByteArray())
                         }
                     }
@@ -1726,6 +1741,9 @@ class Link(
         /** Which files are there already. */
         private const val THERE = 26
         private const val SKIPS: Byte = 0
+        private const val STOPS: Byte = 6
+        /** How long the other device may take for a file after this one is done with it. */
+        private const val LOOKS_MS = 60_000L
         private const val ASK: Byte = 1
         private const val ANSWER: Byte = 2
         private const val INSIDE: Byte = 3
