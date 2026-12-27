@@ -40,6 +40,9 @@ interface Nearby : Radio {
      * Otherwise two friends who found each other first would never notice.
      */
     fun watch(on: Boolean)
+
+    /** Stops looking for phones for as long as files go over Wi-Fi, because Bluetooth shares the antennas with it. */
+    fun hush(on: Boolean) = Unit
 }
 
 /**
@@ -66,6 +69,9 @@ class BleRadio(
     private var advertising: AdvertiseCallback? = null
     private var scanning: ScanCallback? = null
     private var connecting = false
+    /** Whether there's something to look for, and whether that has to wait. */
+    private var wanted = false
+    private var hushed = false
     /** When each phone was first and last seen, without a gap in between. */
     private val seen = HashMap<String, Pair<Long, Long>>()
     /** When a phone was last seen that is asking others to come. */
@@ -84,6 +90,8 @@ class BleRadio(
 
     override fun search() {
         rest()
+        wanted = true
+        if (hushed) return
         val mine = round
         if (adapter?.isEnabled != true) {
             onProblem("Turn on Bluetooth so the phones can find each other.")
@@ -108,8 +116,20 @@ class BleRadio(
         main.postDelayed({ if (mine == round) search() }, ms)
     }
 
+    override fun hush(on: Boolean) {
+        if (on == hushed) return
+        hushed = on
+        if (on) {
+            stopScan()
+            stopAdvertising()
+        } else if (wanted && !connecting) {
+            search()
+        }
+    }
+
     override fun rest() {
         round++
+        wanted = false
         connecting = false
         seen.clear()
         stopScan()
@@ -179,6 +199,7 @@ class BleRadio(
     }
 
     private fun scan(mine: Int) {
+        if (hushed) return
         // Android silently ignores an app that starts more than five scans in 30 seconds.
         val wait = scanLater()
         if (wait > 0) {

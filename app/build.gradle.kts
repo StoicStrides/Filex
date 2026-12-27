@@ -88,3 +88,6 @@ dependencies {
 extra["shipped"] = "releaseRuntimeClasspath"
 apply(from = rootProject.file("gradle/privacy.gradle.kts"))
 tasks.named("preBuild") { dependsOn("checkPrivacy") }
+
+// The tests hold whole films in memory, on both phones.
+tasks.withType<Test> { maxHeapSize = "1g" }

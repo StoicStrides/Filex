@@ -5,12 +5,15 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import app.filex.core.Handshake
 import app.filex.core.Invite
+import app.filex.core.Lan
+import app.filex.core.Link
 import app.filex.core.Net
 import app.filex.core.Protocol
 import app.filex.core.Streams
@@ -30,25 +33,36 @@ import kotlin.concurrent.thread
  * no internet. This is the only place in Filex that uses network sockets, and it refuses any
  * address outside that private network.
  */
-@SuppressLint("MissingPermission") // MainActivity asks before anything here runs.
+@SuppressLint("MissingPermission", "NewApi", "InlinedApi") // MainActivity asks before anything here runs, and [wide] is only for newer phones.
 class WifiDirect(context: Context) : Wifi, Net {
     private val main = Handler(Looper.getMainLooper())
     private val wifi = context.getSystemService(WifiManager::class.java)
     private val p2p = context.getSystemService(WifiP2pManager::class.java)
     private val channel by lazy { p2p?.initialize(context, Looper.getMainLooper(), null) }
 
-    private var round = 0
+    @Volatile private var round = 0
     private var server: ServerSocket? = null
     private var used = false
     /** The network that several phones come to, while there is one: its name, its password, and this phone's address in it. */
     private var group: Triple<String, String, InetAddress>? = null
 
-    override fun host(
-        quick: Boolean, onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit,
-    ) {
+    override fun host(quick: Boolean, onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit) =
+        host(if (quick) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO, onOpen, onJoined, onFail)
+
+    // The 6 GHz band needs a newer kind of Wi-Fi Direct. Where that doesn't work after all, it's not tried for ever.
+    override val wide get() = Build.VERSION.SDK_INT >= 36 && notes.getInt(FAILED, 0) < 2 && wifi?.is6GHzBandSupported == true && p2p?.isWiFiDirectR2Supported == true
+    override fun hostWide(onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit) =
+        host(WIDE, onOpen, { worked(true); onJoined(it) }) { worked(false); onFail() }
+
+    private val notes = context.getSharedPreferences("wifi", Context.MODE_PRIVATE)
+    private fun worked(yes: Boolean) {
+        if (yes || usable()) notes.edit().putInt(FAILED, if (yes) 0 else notes.getInt(FAILED, 0) + 1).apply()
+    }
+
+    private fun host(band: Int, onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit) {
         val mine = ++round
         val fail = failer(mine, onFail)
-        create(quick, mine, fail) { name, password, address ->
+        create(band, mine, fail) { name, password, address ->
             thread(name = "filex-host", isDaemon = true) {
                 try {
                     // Listens on the private network only, never on the home network.
@@ -61,9 +75,16 @@ class WifiDirect(context: Context) : Wifi, Net {
                             runCatching { s.close() }
                         }
                     }
-                    val socket = s.accept()
-                    s.close()
-                    joined(socket, mine, onJoined)
+                    joined(s.accept(), mine, onJoined)
+                    runCatching {
+                        s.soTimeout = 0
+                        while (true) {
+                            val more = s.accept().apply { tcpNoDelay = true }
+                            Link.sort(Streams(more.getInputStream(), more.getOutputStream(), more::close)) { lane, streams ->
+                                if (lane == null || mine != round) runCatching { streams.close() } else onLane(lane, streams)
+                            }
+                        }
+                    }
                 } catch (e: IOException) {
                     main.post { fail("nobody joined: ${e.message}") }
                 }
@@ -75,7 +96,7 @@ class WifiDirect(context: Context) : Wifi, Net {
         val mine = ++round
         val fail = failer(mine, onFail)
         val fresh = {
-            create(quick, mine, fail) { name, password, address ->
+            create(if (quick) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO, mine, fail) { name, password, address ->
                 group = Triple(name, password, address)
                 onOpen(name, password)
             }
@@ -117,19 +138,18 @@ class WifiDirect(context: Context) : Wifi, Net {
     private fun close(s: Closeable) = thread(isDaemon = true) { runCatching { s.close() } }.let { }
 
     /** Opens a new network, and says what it's called when this phone has an address in it. */
-    private fun create(quick: Boolean, mine: Int, fail: (String) -> Unit, onUp: (name: String, password: String, address: InetAddress) -> Unit) {
+    private fun create(band: Int, mine: Int, fail: (String) -> Unit, onUp: (name: String, password: String, address: InetAddress) -> Unit) {
         if (!usable()) return fail("Wi-Fi is off")
         val name = "DIRECT-fx" + Protocol.hex(Handshake.random(4))
         val password = Protocol.hex(Handshake.random(16))
-        val config = config(name, password)
-            .setGroupOperatingBand(if (quick) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
-            .build()
+        val config = runCatching { config(name, password).setGroupOperatingBand(band).apply { if (band == WIDE) newer() }.build() }.getOrNull()
+            ?: return fail("can't use that band")
         leave {
             if (mine != round) return@leave
             val c = channel ?: return@leave fail("no Wi-Fi Direct")
             used = true
             p2p!!.createGroup(c, config, result(fail))
-            poll(mine, 12_000, fail) { claim ->
+            poll(mine, if (band == WIDE) 6_000 else 12_000, fail) { claim ->
                 p2p.requestGroupInfo(c) { g ->
                     val address = g?.takeIf { it.isGroupOwner && it.networkName == name }?.`interface`?.let(::addressOf)
                     if (address != null && claim()) onUp(name, password, address)
@@ -140,16 +160,16 @@ class WifiDirect(context: Context) : Wifi, Net {
 
     override fun join(invite: Invite, onJoined: (Streams) -> Unit, onFail: () -> Unit) {
         val mine = ++round
-        val fail = failer(mine, onFail)
+        val fail = failer(mine) { if (invite.wide) worked(false); onFail() }
         if (!usable()) return fail("Wi-Fi is off")
-        val config = runCatching { config(invite.network, invite.password).build() }.getOrNull()
+        val config = runCatching { config(invite.network, invite.password).apply { if (invite.wide) setGroupOperatingBand(WIDE).newer() }.build() }.getOrNull()
             ?: return fail("bad invite")
         leave {
             if (mine != round) return@leave
             val c = channel ?: return@leave fail("no Wi-Fi Direct")
             used = true
             p2p!!.connect(c, config, result(fail))
-            poll(mine, 25_000, fail) { claim ->
+            poll(mine, if (invite.wide) 10_000 else 25_000, fail) { claim ->
                 p2p.requestConnectionInfo(c) { info ->
                     val address = info?.takeIf { it.groupFormed && !it.isGroupOwner }?.groupOwnerAddress
                     if (address == null || !claim()) return@requestConnectionInfo
@@ -160,8 +180,9 @@ class WifiDirect(context: Context) : Wifi, Net {
                         while (SystemClock.elapsedRealtime() < end && mine == round) {
                             val socket = Socket()
                             try {
-                                socket.connect(InetSocketAddress(private(address), invite.port), 3_000)
-                                return@thread joined(socket, mine, onJoined)
+                                val there = InetSocketAddress(private(address), invite.port)
+                                socket.connect(there, 3_000)
+                                return@thread joined(socket, mine, onJoined) { Lan.call(there.address, there.port) }
                             } catch (e: IOException) {
                                 error = e
                                 runCatching { socket.close() }
@@ -182,16 +203,23 @@ class WifiDirect(context: Context) : Wifi, Net {
         if (used) leave {}
     }
 
+    @Volatile private var onLane: (String, Streams) -> Unit = { _, s -> runCatching { s.close() } }
+    override fun lanes(on: (id: String, Streams) -> Unit) {
+        onLane = on
+    }
+
     private fun usable() = p2p != null && wifi?.isWifiEnabled == true && channel != null
+
+    private fun WifiP2pConfig.Builder.newer() = setPccModeConnectionType(WifiP2pConfig.PCC_MODE_CONNECTION_TYPE_R2_ONLY)
 
     private fun config(name: String, password: String) =
         WifiP2pConfig.Builder().setNetworkName(name).setPassphrase(password).enablePersistentMode(false)
 
-    private fun joined(socket: Socket, mine: Int, onJoined: (Streams) -> Unit) {
+    private fun joined(socket: Socket, mine: Int, onJoined: (Streams) -> Unit, again: (() -> Streams)? = null) {
         socket.tcpNoDelay = true
         main.post {
             if (mine == round) {
-                onJoined(Streams(socket.getInputStream(), socket.getOutputStream(), socket::close))
+                onJoined(Streams(socket.getInputStream(), socket.getOutputStream(), socket::close).also { it.again = again })
             } else {
                 thread(isDaemon = true) { runCatching { socket.close() } }
             }
@@ -261,5 +289,7 @@ class WifiDirect(context: Context) : Wifi, Net {
 
     private companion object {
         const val TAG = "Filex"
+        const val WIDE = WifiP2pConfig.GROUP_OWNER_BAND_6GHZ
+        const val FAILED = "wideFailed"
     }
 }

@@ -27,7 +27,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 /** Two computers on two networks at once, for example with a cable and with Wi-Fi, turn up twice. */
@@ -52,6 +54,8 @@ class HubTest {
         override fun avoid(who: InetAddress, ms: Long) = Unit
         override fun forgive() = Unit
         val saved = ConcurrentHashMap<String, ByteArray>()
+        /** How long it takes to read a piece, in milliseconds. */
+        @Volatile var pause = 0L
         @Volatile var progress: Progress? = null
         val hub: Hub = Hub(
             this, this, { exec.execute(it) }, { System.nanoTime() / 1_000_000 },
@@ -59,7 +63,9 @@ class HubTest {
                 object : Disk {
                     override val inbox = tmp.newFolder()
                     override val room = 10_000_000_000L
-                    override fun open(ref: Any) = (ref as ByteArray).inputStream()
+                    override fun open(ref: Any) = object : java.io.ByteArrayInputStream(ref as ByteArray) {
+                        override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, len).also { Thread.sleep(pause) }
+                    }
                     override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
                 }
             },
@@ -131,5 +137,38 @@ class HubTest {
         assertTrue("the new one takes over", next != null)
         a.on { assertTrue(hub.ready.single().link.session!!.send(listOf(OutFile(film, "again.mkv", "video/x-matroska", film.size.toLong())))) }
         until("there after all") { b.saved.containsKey("again.mkv") }
+    }
+
+    @Test fun `a big file takes several ways to a computer, in both directions, and any of them can break`() {
+        val a = Pc('a', 5_000)
+        val b = Pc('b', 5_000)
+        val sockets = CopyOnWriteArrayList<Socket>()
+        val door = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        fun streams(s: Socket) = Streams(s.getInputStream(), s.getOutputStream(), s::close)
+        thread(isDaemon = true) {
+            runCatching {
+                while (true) door.accept().let { s -> Link.sort(streams(s)) { lane, st -> b.on { if (lane != null) hub.lane(lane, st) else hub.attach(st, false, computer = true) } } }
+            }
+        }
+        fun dial() = streams(Socket(door.inetAddress, door.localPort).also(sockets::add))
+        a.on { hub.attach(dial().also { it.again = ::dial }, true, computer = true) }
+        until("connected") { a.ready == 1 && b.ready == 1 }
+        for ((from, to) in listOf(a to b, b to a)) {
+            from.pause = 10
+            val film = Random.nextBytes(20_000_000)
+            from.on { assertTrue(hub.ready.single().link.session!!.send(listOf(OutFile(film, "film.mkv", "video/x-matroska", film.size.toLong())))) }
+            until("several") { sockets.size >= 4 }
+            sockets.drop(1).random().close()
+            until("over", 30) { from.progress?.finished == true && to.progress?.finished == true }
+            assertEquals(Outcome.DONE, from.progress?.outcome)
+            assertArrayEquals(film, to.saved["film.mkv"])
+        }
+        assertEquals("one connection, as far as anyone can see", listOf(1, 1), listOf(a.ready, b.ready))
+        // Whoever doesn't know the number that was agreed on gets nowhere.
+        val stranger = Socket(door.inetAddress, door.localPort)
+        stranger.getOutputStream().write(Link.LANE_MAGIC + ByteArray(16) { 7 })
+        stranger.soTimeout = 5_000
+        assertEquals(-1, stranger.getInputStream().read())
+        door.close()
     }
 }

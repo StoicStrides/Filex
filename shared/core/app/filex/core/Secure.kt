@@ -27,7 +27,10 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 /** An open connection of any kind: Bluetooth, Wi-Fi, or a pretend one in a test. */
-class Streams(val input: InputStream, val output: OutputStream, val close: () -> Unit)
+class Streams(val input: InputStream, val output: OutputStream, val close: () -> Unit) {
+    /** Makes another connection to the same place, where that's possible. */
+    var again: (() -> Streams)? = null
+}
 
 /** What both ends know after agreeing on keys. [token] and [code] are the same on both. */
 class Keys(val send: ByteArray, val receive: ByteArray, val token: ByteArray, val code: String)
@@ -141,8 +144,9 @@ class Pipe(
     // Fair, so that small messages get their turn while a big file is going out.
     private val lock = ReentrantLock(true)
     private val sealer = Cipher.getInstance(CIPHER)
-    private var plainOut = ByteArray(chunk + 64)
-    private var sealedOut = ByteArray(chunk + 128)
+    // They grow when they're needed, because most connections carry files one way only.
+    private var plainOut = EMPTY
+    private var sealedOut = EMPTY
     private var sentFrames = 0L
 
     @Volatile private var heardAt = System.nanoTime()
@@ -209,8 +213,8 @@ class Pipe(
         if (closed.get()) throw IOException("closed")
         val n = 1 + head.size + length
         if (n + 16 > MAX) throw IOException("too big")
-        if (plainOut.size < n) plainOut = ByteArray(n)
-        if (sealedOut.size < n + 20) sealedOut = ByteArray(n + 20)
+        if (plainOut.size < n) plainOut = ByteArray(roomy(n))
+        if (sealedOut.size < n + 20) sealedOut = ByteArray(roomy(n) + 20)
         plainOut[0] = type.toByte()
         head.copyInto(plainOut, 1)
         body.copyInto(plainOut, 1 + head.size, 0, length)
@@ -225,15 +229,15 @@ class Pipe(
         try {
             val inp = DataInputStream(streams.input)
             val opener = Cipher.getInstance(CIPHER)
-            var sealed = ByteArray(chunk + 128)
-            var plain = ByteArray(chunk + 128)
+            var sealed = EMPTY
+            var plain = EMPTY
             var frames = 0L
             while (true) {
                 val size = inp.readInt()
                 if (size !in 17..MAX) throw IOException("bad length")
                 if (sealed.size < size) {
-                    sealed = ByteArray(size)
-                    plain = ByteArray(size)
+                    sealed = ByteArray(roomy(size))
+                    plain = ByteArray(roomy(size))
                 }
                 inp.readFully(sealed, 0, size)
                 opener.init(Cipher.DECRYPT_MODE, receiveKey, nonce(frames++))
@@ -260,6 +264,9 @@ class Pipe(
         poster.shutdownNow()
         handler.onClosed(this)
     }
+
+    /** Enough for [n], and at once for a whole piece of a file if it's more than a message. */
+    private fun roomy(n: Int) = if (n <= 1_024) 1_024 else maxOf(n, minOf(chunk + 128, n * 4))
 
     private fun nonce(n: Long) = GCMParameterSpec(128, ByteBuffer.allocate(12).putInt(0).putLong(n).array())
 

@@ -11,13 +11,16 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 /**
- * Sends files over several connections at once, because one route through Tor carries very little. A file is
- * cut into pieces, and every connection takes the next one as soon as it has room, so a fast route carries
- * more than a slow one. The other phone confirms each piece. When a connection breaks, whatever it hadn't
- * confirmed goes over the others.
+ * Sends files over several connections at once. One route through Tor carries very little, and over Wi-Fi, one
+ * connection slows down a lot each time that something gets lost. A file is cut into pieces, and every connection
+ * takes the next one as soon as it has room, so a fast route carries more than a slow one. The other phone confirms
+ * each piece. When a connection breaks, whatever it hadn't confirmed goes over the others.
  */
 internal class Lanes(
     private val frame: Int,
+    /** How big the pieces are, and how much one connection can have on its way. */
+    private val piece: Int,
+    private val most: Int,
     /** So many bytes of a file have been confirmed. Called on any thread. */
     private val onConfirmed: (id: Long, bytes: Long) -> Unit,
 ) {
@@ -28,11 +31,11 @@ internal class Lanes(
         var sentAt = 0L
     }
 
-    private class Lane(val pipe: Pipe, val main: Boolean) {
+    private inner class Lane(val pipe: Pipe, val main: Boolean) {
         /** On their way and not confirmed, in the order that they went. */
         val flying = ArrayDeque<Piece>()
         var bytes = 0
-        var window = FIRST_WINDOW
+        var window = piece * 4
         var slowedAt = 0L
         var quickest = Long.MAX_VALUE
         var confirmed = 0L
@@ -47,6 +50,7 @@ internal class Lanes(
     private var closed = false
 
     val count get() = lock.withLock { lanes.size }
+    operator fun contains(pipe: Pipe) = lock.withLock { pipe in lanes }
 
     /** How many pieces [pipe] has brought to the other phone. */
     fun carried(pipe: Pipe) = lock.withLock { lanes[pipe]?.confirmed ?: 0 }
@@ -108,9 +112,9 @@ internal class Lanes(
                 val took = now - p.sentAt
                 lane.quickest = minOf(lane.quickest, took)
                 if (took - lane.quickest < 1_000_000_000) {
-                    lane.window = (lane.window + p.length).coerceAtMost(MOST_WINDOW)
+                    lane.window = (lane.window + p.length).coerceAtMost(most)
                 } else if (took - lane.quickest > 2_000_000_000 && now - lane.slowedAt > 1_000_000_000) {
-                    lane.window = (lane.window * 2 / 3).coerceAtLeast(PIECE * 2)
+                    lane.window = (lane.window * 2 / 3).coerceAtLeast(piece * 2)
                     lane.slowedAt = now
                 }
                 if (!p.fate.confirmed) {
@@ -129,7 +133,7 @@ internal class Lanes(
                 var next: Piece? = null
                 while (next == null) {
                     if (closed || !lane.open) return
-                    val most = if (lane.main && lanes.size > 2) PIECE * 2 else lane.window
+                    val most = if (lane.main && lanes.size > 2) piece * 2 else lane.window
                     if (lane.bytes < most) next = next(lane)
                     if (next == null) change.await(300, TimeUnit.MILLISECONDS)
                 }
@@ -169,14 +173,20 @@ internal class Lanes(
     }
 
     companion object {
+        /** From far away. */
         const val PIECE = 64 * 1024
-        private const val FIRST_WINDOW = PIECE * 4
-        private const val MOST_WINDOW = PIECE * 48
+        const val WINDOW = PIECE * 48
+        /** Over Wi-Fi. */
+        const val NEAR_PIECE = 256 * 1024
+        const val NEAR_WINDOW = NEAR_PIECE * 4
     }
 }
 
-/** Puts the pieces of a file together. They can come in any order, and more than once. */
-internal class Basket(private val file: File, private val from: Long, private val size: Long) {
+/**
+ * Puts the pieces of a file together. They can come in any order, and more than once. With [marks], it also keeps track
+ * of how much of the file can be relied on if Filex ends before all of it is there.
+ */
+internal class Basket(private val file: File, private val from: Long, private val size: Long, private val piece: Int = Lanes.PIECE, private val marks: Boolean = true) {
     private val out = RandomAccessFile(file, "rw").apply { setLength(from) }
     private val there = BitSet()
     private val mark = File(file.path + MARK)
@@ -191,7 +201,7 @@ internal class Basket(private val file: File, private val from: Long, private va
     @Volatile var total = -1L
 
     init {
-        mark.writeText("$from")
+        if (marks) mark.writeText("$from")
     }
 
     val complete get() = total >= 0 && bytes == total
@@ -201,17 +211,17 @@ internal class Basket(private val file: File, private val from: Long, private va
         val n = data.remaining()
         val at = offset - from
         if (closed) return
-        if (at < 0 || at % Lanes.PIECE != 0L || n > Lanes.PIECE || size >= 0 && offset + n > size) throw IOException("doesn't belong here")
-        val i = (at / Lanes.PIECE).toInt()
+        if (at < 0 || at % piece != 0L || n > piece || size >= 0 && offset + n > size) throw IOException("doesn't belong here")
+        val i = (at / piece).toInt()
         if (there[i]) return
         out.seek(offset)
         out.write(data.array(), data.arrayOffset() + data.position(), n)
         there.set(i)
         bytes += n
         gap = there.nextClearBit(gap)
-        front = if (gap == there.length()) bytes else from + gap.toLong() * Lanes.PIECE
+        front = if (gap == there.length()) bytes else from + gap.toLong() * piece
         // In case Android stops Filex without a warning. The file itself can have holes at that moment.
-        if (front - marked > MARK_EVERY) {
+        if (marks && front - marked > MARK_EVERY) {
             marked = front
             mark.writeText("$front")
         }

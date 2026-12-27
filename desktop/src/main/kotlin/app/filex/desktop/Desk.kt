@@ -264,7 +264,7 @@ class Desk(
 
     private fun disk(place: String) = FolderDisk(store, home, place) { f -> main { state = state.copy(received = state.received + f) } }
     private val now = { System.nanoTime() / 1_000_000 }
-    private val caller: LanCaller = LanCaller(main, callPort, linkPort, taken = { hub.has(it) }, hearPort = hearPort) { s, first, computer -> hub.attach(s, first, computer) }
+    private val caller: LanCaller = LanCaller(main, callPort, linkPort, taken = { hub.has(it) }, hearPort = hearPort, onLane = { id, s -> hub.lane(id, s) }) { s, first, computer -> hub.attach(s, first, computer) }
     private val hub: Hub = Hub(
         store, caller, main, now, disk = { id -> disk("inbox${if (id == 1) "" else id}") },
         // One thing at a time, or the window would have two stories to tell.

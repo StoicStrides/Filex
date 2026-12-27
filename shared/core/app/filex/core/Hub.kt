@@ -125,6 +125,12 @@ class Hub(
         slot.link.attach(streams, first)
     }
 
+    /** One more connection beside one that's there. */
+    fun lane(id: String, streams: Streams) {
+        val link = slots.firstOrNull { it.link.awaits(id) }?.link ?: return Pipe.timer.execute { runCatching { streams.close() } }
+        link.lane(id, streams)
+    }
+
     /** Lets one new computer in. The ones that are connected stay connected. */
     fun pair(on: Boolean) {
         pairing = on

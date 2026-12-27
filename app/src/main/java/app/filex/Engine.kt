@@ -104,6 +104,7 @@ class Engine(
     private val calls = app.getSystemService(WifiManager::class.java).createMulticastLock("filex").apply { setReferenceCounted(false) }
     private val door = LanDoor(
         { handler.post(it) }, listening = { on -> runCatching { if (on) calls.acquire() else calls.release() } }, stays = true,
+        onLane = { id, s -> hub.lane(id, s) },
     ) { s, first -> hub.attach(s, first) }
     private val hub: Hub = Hub(
         pcs, door, { handler.post(it) }, SystemClock::elapsedRealtime,
@@ -959,6 +960,7 @@ class Engine(
         override fun onUnsent(unsent: List<OutFile>) = this@Engine.onUnsent(unsent)
 
         override fun onProgress(progress: Progress) {
+            if (id != PHONE) radio.hush(hub.busy)
             if (!mine) {
                 if (progress.finished) return gone(progress)
                 _state.update { it.copy(via = id, peer = null, peerImages = emptyMap()) }

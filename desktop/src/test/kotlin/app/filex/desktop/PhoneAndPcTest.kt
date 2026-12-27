@@ -804,7 +804,9 @@ class PhoneAndPcTest {
             List(6) { File(tmp.newFolder(), "${p.store.myId.take(3)} $it.bin").apply { writeBytes(Random.nextBytes(4_000_000)) } }.also { p.on { add(it) } }
         }
         until("chosen") { a.state.files.size == 6 && b.state.files.size == 6 }
-        listOf(a, b).map { p -> kotlin.concurrent.thread { p.on { send() } } }.forEach { it.join() }
+        // At the very same moment, or the second one would hear that something is coming, and has to wait.
+        val both = java.util.concurrent.CyclicBarrier(2)
+        listOf(a, b).map { p -> kotlin.concurrent.thread { p.on { both.await(); send() } } }.forEach { it.join() }
         for ((p, theirs) in listOf(a to sent[1], b to sent[0])) {
             until("the last word is what came in", 40) { p.state.scene == Scene.GOT && p.state.progress?.outcome == Outcome.DONE }
             assertEquals(6, p.state.received.size)
