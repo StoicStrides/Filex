@@ -137,6 +137,15 @@ class LinkTest {
         override fun avoidLast(ms: Long) = Unit
 
         @Volatile var wifiWorks = true
+        /** For the 6 GHz band: whether this phone says that it can, and whether that's true. */
+        override var wide = false
+        @Volatile var wideWorks = true
+        val hostedWide = AtomicInteger()
+        val joinedWide = AtomicInteger()
+        override fun hostWide(onOpen: (String, String, Int) -> Unit, onJoined: (Streams) -> Unit, onFail: () -> Unit) {
+            hostedWide.incrementAndGet()
+            if (wideWorks) host(true, onOpen, onJoined, onFail) else onFail()
+        }
         /** How long Android takes to open a network. */
         @Volatile var wifiDelay = 0L
         val hosted = AtomicInteger()
@@ -150,17 +159,25 @@ class LinkTest {
                 Thread.sleep(wifiDelay)
                 main { if (server === s) onOpen("DIRECT-fx", "password", s.localPort) }
                 runCatching { s.accept() }.onSuccess { c -> wifiSockets += c; main { onJoined(c.streams()) } }
+                runCatching {
+                    while (true) s.accept().let { c -> extras += c; Link.sort(c.streams()) { lane, sorted -> onLane(lane!!, sorted) } }
+                }
             }
         }
+        /** More connections beside the one over Wi-Fi. */
+        val extras = CopyOnWriteArrayList<Socket>()
+        private var onLane: (String, Streams) -> Unit = { _, _ -> }
+        override fun lanes(on: (id: String, Streams) -> Unit) { onLane = on }
         override fun join(invite: Invite, onJoined: (Streams) -> Unit, onFail: () -> Unit) {
-            if (!wifiWorks) return onFail()
+            if (invite.wide) joinedWide.incrementAndGet()
+            if (!wifiWorks || invite.wide && !wideWorks) return onFail()
             thread(isDaemon = true) {
                 runCatching { Socket(loop, invite.port) }
-                    .onSuccess { c -> wifiSockets += c; main { onJoined(c.streams()) } }
+                    .onSuccess { c -> wifiSockets += c; main { onJoined(c.streams().also { it.again = { Socket(loop, invite.port).also(extras::add).streams() } }) } }
                     .onFailure { main(onFail) }
             }
         }
-        override fun close() { server?.close(); server = null }
+        override fun close() { server?.close(); server = null; extras.forEach { runCatching { it.close() } } }
 
         @Volatile var state: LinkState = LinkState.Off
         @Volatile var progress: Progress? = null
@@ -579,6 +596,77 @@ class LinkTest {
             assertTrue("everything got there", rest.isEmpty())
             assertEquals("and only once", files.size, b.saves.get())
             listOf(a, b).forEach { it.on { link.stop() } }
+        }
+    }
+
+    @Test fun `big files go over several connections at once, and it doesn't matter when some of those break`() {
+        val (a, b) = paired()
+        val files = listOf(file("one.mkv", 40_000_000), file("empty.txt", 0), file("two.jpg", 3_000_001), file("small.jpg", 700), file("three.mkv", 20_000_000))
+        listOf(a, b).forEach { it.slowReading = true }
+        a.on { assertTrue(link.session!!.send(files)) }
+        until("more connections") { a.extras.size + b.extras.size >= 8 }
+        repeat(4) {
+            Thread.sleep(80)
+            (a.extras + b.extras).random().close()
+        }
+        until("all there", 40) { a.progress?.finished == true && a.on { !link.busy } && b.on { !link.busy } }
+        // And back over what's left of them.
+        val back = listOf(file("back.mkv", 15_000_000), file("back.jpg", 1_000_000))
+        b.on { assertTrue(link.session!!.send(back)) }
+        until("back again", 40) { back.all { a.saved[it.name] != null } }
+        for (f in files) assertArrayEquals(f.name, f.ref as ByteArray, b.saved[f.name])
+        for (f in back) assertArrayEquals(f.name, f.ref as ByteArray, a.saved[f.name])
+        until("nobody waits for anything") { a.on { !link.busy } && b.on { !link.busy } }
+        assertTrue("still connected", a.ready(true) && b.ready(true))
+    }
+
+    @Test fun `with several connections too, it always ends, and what's called sent is there and right`() {
+        hold = 1_500
+        val r = Random(System.nanoTime())
+        repeat(12) { round ->
+            val (a, b) = paired()
+            val all = List(5) { file("$round-$it", if (it == 2) 900 else r.nextInt(1_000_000, 9_000_000)) }
+            var todo = all
+            for (turn in 0..8) {
+                if (todo.isEmpty()) break
+                until("connected, round $round", 25) { a.ready(true) && b.ready(true) }
+                a.slowReading = turn < 4
+                a.progress = null; a.unsent = null
+                a.on { assertTrue(link.session!!.send(todo)) }
+                if (turn < 4) {
+                    Thread.sleep(r.nextLong(0, 260))
+                    when (r.nextInt(5)) {
+                        0 -> (a.wifiSockets + b.wifiSockets).forEach { it.close() }
+                        1 -> a.on { link.session?.cancel() }
+                        2 -> b.on { link.session?.cancel() }
+                        3 -> (a.extras + b.extras).forEach { it.close() }
+                        4 -> { a.air.sockets.forEach { it.close() }; (a.wifiSockets + b.wifiSockets).forEach { it.close() } }
+                    }
+                }
+                until("it ends, round $round", 25) { a.progress?.finished == true && a.unsent != null }
+                val left = a.unsent!!.map { it.name }
+                for (f in todo) if (f.name !in left) assertArrayEquals("round $round, ${f.name}", f.ref as ByteArray, b.saved[f.name])
+                todo = a.unsent!!
+            }
+            assertTrue("round $round, all of it in the end", todo.isEmpty())
+            until("nothing is left lying around") { b.inbox.listFiles().orEmpty().isEmpty() }
+            phones.forEach { it.on { link.stop() } }
+            phones.clear()
+        }
+    }
+
+    @Test fun `the 6 GHz band is only for two phones that both can, and there's a way back`() {
+        for ((both, hosts, joins) in listOf(Triple(true, true, true), Triple(false, true, true), Triple(true, false, true), Triple(true, true, false))) {
+            val (a, b) = paired { wide = myName == "Oppo" || both; wideWorks = if (myName == "Oppo") hosts else joins }
+            val what = "both: $both, opens: $hosts, joins: $joins"
+            assertEquals(what, if (both) 1 else 0, a.hostedWide.get() + b.hostedWide.get())
+            assertEquals(what, if (both && hosts) 1 else 0, a.joinedWide.get() + b.joinedWide.get())
+            val f = file("photo.jpg", 2_000_000)
+            a.on { assertTrue(link.session!!.send(listOf(f))) }
+            until("there, $what") { b.saved["photo.jpg"] != null }
+            assertArrayEquals(f.ref as ByteArray, b.saved["photo.jpg"])
+            listOf(a, b).forEach { it.on { link.stop() } }
+            phones.clear()
         }
     }
 }

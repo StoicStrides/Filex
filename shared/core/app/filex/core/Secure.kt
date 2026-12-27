@@ -27,7 +27,10 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 /** An open connection of any kind: Bluetooth, Wi-Fi, or a pretend one in a test. */
-class Streams(val input: InputStream, val output: OutputStream, val close: () -> Unit)
+class Streams(val input: InputStream, val output: OutputStream, val close: () -> Unit) {
+    /** Makes another connection to the same place, where that's possible. */
+    var again: (() -> Streams)? = null
+}
 
 /** What both ends know after agreeing on keys. [token] and [code] are the same on both. */
 class Keys(val send: ByteArray, val receive: ByteArray, val token: ByteArray, val code: String)

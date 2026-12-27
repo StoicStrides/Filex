@@ -104,6 +104,8 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
 - `WifiDirect` then opens a private Wi-Fi network between the two, for speed. Files wait a
   few seconds for it, and move over halfway if it takes longer. If it isn't possible, they go over
   Bluetooth, which is much slower.
+- `Lanes` cuts big files into pieces and sends them over several connections at once. Wi-Fi loses a little now and then, and
+  a single connection slows down a lot each time.
 - `Handshake` and `Pipe` agree on keys and encrypt (P-256 key exchange, AES-256-GCM).
 - `BumpDetector` spots the jolt in the motion sensor. `BumpMatcher` checks that both phones felt it
   within 0.3 seconds, allowing for their clocks being different.

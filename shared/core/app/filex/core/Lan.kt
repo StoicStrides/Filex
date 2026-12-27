@@ -48,6 +48,17 @@ object Lan {
 
     private val NOT_HOME = listOf("p2p", "rmnet", "ccmni", "tun", "ppp", "v4-", "dummy", "docker", "wg", "ipsec")
 
+    fun call(to: InetAddress, port: Int): Streams {
+        val s = Socket()
+        try {
+            s.connect(InetSocketAddress(to, port), 2_500)
+        } catch (e: IOException) {
+            runCatching { s.close() }
+            throw e
+        }
+        return streams(s)
+    }
+
     internal fun streams(s: Socket): Streams {
         s.tcpNoDelay = true
         return Streams(s.getInputStream(), s.getOutputStream(), s::close)
@@ -80,6 +91,8 @@ class LanDoor(
     private val stays: Boolean = false,
     /** On a computer: answers only to other computers, and not to the one with this number, which is itself. */
     private val computer: String? = null,
+    /** One more connection for one that's there already. */
+    private val onLane: (id: String, Streams) -> Unit = { _, s -> Pipe.timer.execute { runCatching { s.close() } } },
     private val onStreams: (Streams, first: Boolean) -> Unit,
 ) : Radio, Door {
     @Volatile private var round = 0
@@ -130,7 +143,7 @@ class LanDoor(
 
     private fun door(at: InetAddress, mine: Int): ServerSocket? {
         // On one address, so nothing on mobile data can reach it.
-        val s = keep(mine) { ServerSocket(linkPort, 4, at) } ?: keep(mine) { ServerSocket(0, 4, at) } ?: return null
+        val s = keep(mine) { ServerSocket(linkPort, 16, at) } ?: keep(mine) { ServerSocket(0, 16, at) } ?: return null
         thread(name = "filex-door-accept", isDaemon = true) {
             while (mine == round) {
                 val socket = runCatching { s.accept() }.getOrNull() ?: break
@@ -139,13 +152,18 @@ class LanDoor(
                     runCatching { socket.close() }
                     continue
                 }
-                main {
-                    if (mine == round) {
-                        last = from
-                        if (!stays) rest()
-                        onStreams(Lan.streams(socket), false)
-                    } else {
-                        runCatching { socket.close() }
+                val streams = runCatching { Lan.streams(socket) }.getOrNull() ?: continue
+                Link.sort(streams) { lane, sorted ->
+                    main {
+                        if (mine != round) {
+                            Pipe.timer.execute { runCatching { socket.close() } }
+                        } else if (lane != null) {
+                            onLane(lane, sorted)
+                        } else {
+                            last = from
+                            if (!stays) rest()
+                            onStreams(sorted, false)
+                        }
                     }
                 }
             }
@@ -218,6 +236,8 @@ class LanCaller(
     private val taken: (InetAddress) -> Boolean = { false },
     /** Where this computer listens for others. The same, unless both are on one machine for a test. */
     hearPort: Int = callPort,
+    /** One more connection for one that's there already. */
+    onLane: (id: String, Streams) -> Unit = { _, s -> Pipe.timer.execute { runCatching { s.close() } } },
     private val onStreams: (Streams, first: Boolean, computer: Boolean) -> Unit,
 ) : Door {
     @Volatile private var round = 0
@@ -239,7 +259,7 @@ class LanCaller(
         private set
 
     // Only for other computers. Windows asks the person before it lets them in, so not without a reason.
-    private val door: LanDoor = LanDoor(main, hearPort, linkPort, stays = true, computer = me) { s, first ->
+    private val door: LanDoor = LanDoor(main, hearPort, linkPort, stays = true, computer = me, onLane = onLane) { s, first ->
         last = inside()
         onStreams(s, first, true)
     }
@@ -349,6 +369,7 @@ class LanCaller(
             with -= place
             s.close()
         }
+        streams.again = { Lan.call(to, port) }
         main {
             if (mine == round) {
                 last = to
