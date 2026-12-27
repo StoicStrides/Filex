@@ -309,16 +309,23 @@ class Updates(private val me: Itself, private val host: Host, private val io: Ex
         main {
             var new = false
             for ((kind, h) in got.orEmpty()) {
-                if (kind == me.kind) {
-                    if (h.build <= me.build) io.execute { h.file.delete() } else {
-                        wanted = null
-                        ready = Update(h.build, 1f, h.file)
-                        new = true
-                    }
-                } else if ((held[kind]?.build ?: 0) < h.build) {
-                    held.put(kind, h)?.takeIf { it.file != h.file }?.let { old -> io.execute { old.file.delete() } }
-                    new = true
+                val mine = kind == me.kind
+                val before = if (mine) ready?.build ?: me.build else held[kind]?.build ?: 0
+                val old = if (mine) ready?.file else held[kind]?.file
+                // The same one again has taken the place of the one that was there.
+                if (h.build == before && h.file == old) continue
+                if (h.build <= before) {
+                    io.execute { h.file.delete() }
+                    continue
                 }
+                if (mine) {
+                    wanted = null
+                    ready = Update(h.build, 1f, h.file)
+                } else {
+                    held[kind] = h
+                }
+                if (old != null) io.execute { old.delete() }
+                new = true
             }
             tell()
             show()
@@ -351,10 +358,11 @@ class Updates(private val me: Itself, private val host: Host, private val io: Ex
             for (f in raw.listFiles().orEmpty().filter { it.extension != "seal" }) {
                 val beside = File(raw, "${f.name}.seal")
                 val seal = (if (beside.exists()) Seal.read(beside.readBytes(), me.key)?.takeIf { it.size == f.length() && it.fits(f) } else Seal.of(f, me.key)) ?: continue
+                if ((all[seal.kind]?.build ?: 0) >= seal.build) continue
                 val to = file(seal.kind, seal.build)
                 to.delete()
                 f.setLastModified(now)
-                if (NAME.matches(to.name) && f.renameTo(to)) all[seal.kind] = Held(seal.build, to)
+                if (NAME.matches(to.name) && f.renameTo(to)) all.put(seal.kind, Held(seal.build, to))?.file?.delete()
             }
             return all
         } finally {

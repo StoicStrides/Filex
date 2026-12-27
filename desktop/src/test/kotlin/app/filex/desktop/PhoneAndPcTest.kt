@@ -6,6 +6,10 @@ import app.filex.Scene
 import app.filex.core.Disk
 import app.filex.core.FOLDER
 import app.filex.core.Hub
+import app.filex.core.Itself
+import app.filex.core.News
+import app.filex.core.Update
+import app.filex.core.Updates
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
@@ -151,12 +155,12 @@ class PhoneAndPcTest {
     }
 
     /** [hears] is where it listens for other computers, which has to differ when they're all on one machine. */
-    private inner class Pc(val home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null) {
+    private inner class Pc(val home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null, me: Itself? = null) {
         private val exec = Executors.newSingleThreadExecutor()
         val store = Store(home).apply { folder = File(home, "Downloads/Filex") }
         val calls = calls
         val clips = FakeClips()
-        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears)
+        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears, me = me)
         fun <R> on(f: Desk.() -> R): R = exec.submit(Callable { desk.f() }).get()
         val state get() = on { state }
         val told = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -176,11 +180,11 @@ class PhoneAndPcTest {
     }
 
     /** Two computers that can hear each other, or only one of them the other, like when Windows lets nothing in. */
-    private fun twoPcs(deafA: Boolean = false, deafB: Boolean = false, node: (Int) -> Node? = { null }): Pair<Pc, Pc> {
+    private fun twoPcs(deafA: Boolean = false, deafB: Boolean = false, me: (Int) -> Itself? = { null }, node: (Int) -> Node? = { null }): Pair<Pc, Pc> {
         val (one, two) = List(2) { DatagramSocket().use { it.localPort } }
         // What one calls is what the other one hears.
         val nowhere = DatagramSocket().use { it.localPort }
-        return Pc(calls = if (deafB) nowhere else two, hears = one, node = node(0)) to Pc(calls = if (deafA) nowhere else one, hears = two, node = node(1))
+        return Pc(calls = if (deafB) nowhere else two, hears = one, node = node(0), me = me(0)) to Pc(calls = if (deafA) nowhere else one, hears = two, node = node(1), me = me(1))
     }
 
     private fun Pair<Pc, Pc>.pair() = also { (a, b) ->
@@ -189,6 +193,179 @@ class PhoneAndPcTest {
         assertEquals((a.state.link as LinkState.Code).code, (b.state.link as LinkState.Code).code)
         listOf(a, b).forEach { it.on { answerCode(true) } }
         until("paired") { a.ready() && b.ready() }
+    }
+
+    // --- New versions of Filex -------------------------------------------------------------
+
+    /** Signs like the build does, with a key that's only for this. */
+    private val maker by lazy {
+        val store = File(tmp.newFolder(), "test.jks")
+        run("keytool", "-genkeypair", "-alias", "filex", "-keyalg", "RSA", "-keysize", "2048", "-validity", "9", "-dname", "CN=Test", "-keystore", store.path, "-storepass", "testing")
+        store
+    }
+    private val key by lazy { java.security.KeyStore.getInstance(maker, "testing".toCharArray()).getCertificate("filex").publicKey }
+    private fun run(tool: String, vararg words: String) {
+        val p = ProcessBuilder(listOf(File(System.getProperty("java.home"), "bin/$tool").path) + words).redirectErrorStream(true)
+        p.environment().let { it["FILEX_KEYSTORE"] = File(tmp.root, "none").path; if (tool == "java") it["FILEX_KEYSTORE"] = maker.path; it["FILEX_KEYSTORE_PASSWORD"] = "testing" }
+        val done = p.start()
+        val said = done.inputStream.bufferedReader().readText()
+        assertEquals(said, 0, done.waitFor())
+    }
+    private val sealer = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, ".github/Seal.java") }.first { it.exists() }
+    private fun sealed(kind: String, build: Int, size: Int = 3_000_000, beside: Boolean = false) = File(tmp.newFolder(), "$kind-$build").also {
+        it.writeBytes(Random.nextBytes(size))
+        run("java", sealer.path, it.path, kind, "$build", *if (beside) arrayOf("beside") else emptyArray())
+    }
+    private val installed = java.util.concurrent.CopyOnWriteArrayList<File>()
+    private fun itself(build: Int, own: File? = null, kind: String = "win-x64") =
+        Itself(kind, build, { own }, { f, b -> app.filex.core.Seal.of(f, key).let { it?.kind == kind && it.build == b } }, { installed += it }, key)
+    private fun Pc.gets(what: String = "the update is here") = until(what, 40) { state.update?.file != null }
+
+    @Test fun `a newer version goes from one computer to the other, and is only installed when the person says so`() {
+        val new = sealed("win-x64", 60)
+        val (a, b) = twoPcs(me = { itself(listOf(60, 56)[it], new.takeIf { _ -> it == 0 }) }).pair()
+        until("it's offered") { b.state.update == Update(60) }
+        Thread.sleep(500)
+        assertNull("the newest one has nothing to get", a.state.update)
+        assertEquals("nothing comes before somebody asks", emptyList<String>(), File(b.home, "updates").list()!!.toList())
+        b.on { update() }
+        b.gets()
+        assertTrue(installed.isEmpty())
+        b.on { update() }
+        until("the installer opens") { installed.size == 1 }
+        assertArrayEquals(new.readBytes(), installed[0].readBytes())
+        // Once it's installed, it isn't needed any more.
+        val folder = File(b.home, "updates")
+        val again = Updates(itself(60), quiet(folder), java.util.concurrent.Executors.newSingleThreadExecutor()) { it() }
+        again.start()
+        until("tidied") { folder.list()!!.isEmpty() }
+    }
+
+    private fun quiet(at: File) = object : Updates.Host {
+        override val folder = at
+        override val free = true
+        override fun onChange(update: Update?) = Unit
+        override fun say(text: String) = Unit
+        override fun later(ms: Long, f: () -> Unit) = Unit
+    }
+
+    @Test fun `an update that isn't what it says is thrown away, whatever is wrong with it`() {
+        val good = sealed("win-x64", 60)
+        val fakes = listOf(
+            "damaged" to good.readBytes().also { it[1_000_000]++ }, "unsigned" to Random.nextBytes(2_000_000), "older" to sealed("win-x64", 55).readBytes(),
+            "for something else" to sealed("win-arm64", 60).readBytes(), "cut short" to good.readBytes().copyOf(2_000_000), "with more after it" to good.readBytes() + ByteArray(10),
+        )
+        for ((what, bytes) in fakes) {
+            val f = File(tmp.newFolder(), "x").apply { writeBytes(bytes) }
+            val (a, b) = twoPcs(me = { itself(listOf(60, 56)[it], f.takeIf { _ -> it == 0 }) }).pair()
+            until("it's offered") { b.state.update == Update(60) }
+            b.on { update() }
+            until("$what: thrown away") { b.state.notice?.contains("damaged") == true }
+            assertNull(what, b.state.update)
+            assertEquals(what, emptyList<String>(), File(b.home, "updates").list()!!.toList())
+            listOf(a, b).forEach { it.on { stop() } }
+        }
+        assertTrue(installed.isEmpty())
+    }
+
+    @Test fun `an update goes on where it stopped, also after Filex was closed, and waits for files`() {
+        val new = sealed("win-x64", 60, 90_000_000)
+        val (a, b) = twoPcs(me = { itself(listOf(60, 56)[it], new.takeIf { _ -> it == 0 }) }).pair()
+        until("it's offered") { b.state.update != null }
+        b.on { update() }
+        until("some of it is here") { (b.state.update?.share ?: 0f) > 0.1f }
+        a.on { stop() }
+        until("gone") { !b.ready() }
+        val part = File(b.home, "updates").listFiles()!!.single { it.extension == "part" }
+        Thread.sleep(300)
+        val have = part.length()
+        assertTrue("$have", have in 5_000_000..89_000_000)
+        assertNull(b.state.update?.file)
+        a.on { start() }
+        b.gets()
+        b.on { update() }
+        until("the installer opens") { installed.size == 1 }
+        assertArrayEquals(new.readBytes(), installed[0].readBytes())
+    }
+
+    /** What the build makes: every version in one download. */
+    private fun all(build: Int, vararg swap: Pair<String, ByteArray?>): File {
+        val apk = sealed("android", build, beside = true)
+        val inside = linkedMapOf(
+            "Filex.apk" to apk.readBytes(), "Filex.apk.seal" to File(apk.path + ".seal").readBytes(),
+            "Filex-Setup.msi" to sealed("win-x64", build).readBytes(), "Filex-Setup-ARM.msi" to sealed("win-arm64", build).readBytes(),
+        )
+        for ((name, bytes) in swap) if (bytes == null) inside -= name else inside[name] = bytes
+        return File(tmp.newFolder(), "Filex-all (1).zip").also { f ->
+            java.util.zip.ZipOutputStream(f.outputStream()).use { z -> inside.forEach { (name, bytes) -> z.putNextEntry(java.util.zip.ZipEntry(name)); z.write(bytes) } }
+        }
+    }
+
+    @Test fun `one download updates this computer, and the other kind of computer from here`() {
+        val (a, b) = twoPcs(me = { itself(56, null, listOf("win-x64", "win-arm64")[it]) }).pair()
+        val z = all(60)
+        a.on { add(listOf(z)) }
+        assertEquals(z, a.state.forAll)
+        a.on { passOn(true) }
+        a.gets("this one")
+        until("the other one hears about it") { b.state.update == Update(60) }
+        b.on { update() }
+        b.gets("the other one")
+        for (p in listOf(a, b)) p.on { update() }
+        until("both") { installed.size == 2 }
+        val kinds = installed.map { app.filex.core.Seal.of(it, key)!!.run { "$kind $build" } }.toSet()
+        assertEquals(setOf("win-x64 60", "win-arm64 60"), kinds)
+        // It's still there to pass on after Filex has been closed.
+        val folder = File(a.home, "updates")
+        assertTrue(folder.list()!!.toList().containsAll(listOf("android-60.apk", "win-arm64-60.msi")))
+        assertFalse(File(folder, "raw").exists())
+        // The same one again, and an older one, change nothing.
+        for (old in listOf(60, 50)) {
+            a.on { add(listOf(all(old))); passOn(true) }
+            until("it's done with that") { !a.state.adding }
+            assertEquals("Nothing in there is newer than this", a.state.notice)
+            assertTrue(File(a.home, "updates").list()!!.none { "50" in it })
+        }
+        assertEquals(60, a.state.update?.build)
+        // It can also just be sent.
+        a.on { add(listOf(z)); passOn(false) }
+        until("chosen like any other file") { a.state.files.singleOrNull()?.name == z.name }
+    }
+
+    @Test fun `a download that isn't real changes nothing`() {
+        val (a, b) = twoPcs(me = { itself(56, null, listOf("win-x64", "win-arm64")[it]) }).pair()
+        val other = File(tmp.newFolder(), "Filex-all.zip").apply { writeText("not even a zip") }
+        val swapped = all(60, "Filex.apk" to Random.nextBytes(500), "Filex-Setup.msi" to Random.nextBytes(900_000), "Filex-Setup-ARM.msi" to null, "../../evil.txt" to ByteArray(5), "evil.msi" to ByteArray(5))
+        for (z in listOf(other, swapped)) {
+            a.on { add(listOf(z)); passOn(true) }
+            until("it's done with that") { !a.state.adding }
+            assertEquals("That isn't a real Filex download", a.state.notice)
+            assertNull(a.state.update)
+            assertEquals(emptyList<String>(), File(a.home, "updates").list()!!.toList())
+        }
+        // With one of them changed, the others are still fine, and only for what they say they are.
+        a.on { add(listOf(all(60, "Filex-Setup.msi" to sealed("win-arm64", 61).readBytes()))); passOn(true) }
+        until("only the other computer") { b.state.update == Update(61) }
+        assertNull(a.state.update)
+        assertTrue(File(tmp.root, "evil.txt").exists().not())
+    }
+
+    @Test fun `what's new is only told once, and never to somebody new`() {
+        val home = tmp.newFolder()
+        assertEquals(emptyList<Any>(), unread(Store(home), 60))
+        assertEquals("nothing for somebody new, also the next time", emptyList<Any>(), unread(Store(home), 60))
+        // Someone who had a version from before that was kept track of.
+        val old = tmp.newFolder().also { File(it, "settings").let { _ -> Store(it) } }
+        val news = unread(Store(old), 60)
+        assertTrue(news.isNotEmpty() && news.all { it.build in 56..60 } && news.none { n -> n.lines.any { "Phone:" in it || "PC:" in it } })
+        Store(old).newsRead = 60
+        assertEquals(emptyList<Any>(), unread(Store(old), 60))
+        val some = News.read(sequenceOf("# x", "[7]", "seven", "PC: only here", "[5]", "five", "Phone: only there", "", "[6]"), computer = true)
+        assertEquals(listOf(News(7, listOf("seven", "only here")), News(5, listOf("five"))), some)
+        assertEquals(listOf(7), News.since(some, 5, 9).map { it.build })
+        assertEquals(listOf(5), News.since(some, 0, 6).map { it.build })
+        // A version can't have been told about before it's built.
+        System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.let { n -> for (pc in listOf(true, false)) assertTrue(News.read(Desk::class.java.getResource("/news.txt")!!.readText().lineSequence(), pc).all { it.build <= n }) }
     }
 
     private class FakeClips : Clips {
