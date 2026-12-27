@@ -26,6 +26,19 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     override val myName get() = p.getString("myName", null) ?: ownName
     fun setMyName(name: String) = p.edit { putString("myName", tidy(name).ifEmpty { null }) }
 
+    /** The latest version that the person has seen the changes of, or 0 if that isn't known. */
+    var newsRead: Int
+        get() = p.getInt("newsRead", 0)
+        set(v) = p.edit { putInt("newsRead", v) }
+
+    /** Whether what's copied here goes to computers when Filex opens, and when the last thing that went was copied. */
+    var sendsClips: Boolean
+        get() = p.getBoolean("sendsClips", false)
+        set(v) = p.edit { putBoolean("sendsClips", v) }
+    var clipAt: Long
+        get() = p.getLong("clipAt", 0)
+        set(v) = p.edit { putLong("clipAt", v) }
+
     var threshold: Float
         get() = p.getFloat("threshold", BumpDetector.NORMAL)
         set(v) = p.edit { putFloat("threshold", v) }
@@ -80,6 +93,11 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     var far: Set<String>
         get() = p.getStringSet("far", null).orEmpty().toSet()
         set(v) = p.edit { putStringSet("far", v) }
+
+    /** Who files may go straight to, without Tor. Only ever some of [far]. */
+    var straight: Set<String>
+        get() = p.getStringSet("straight", null).orEmpty().toSet()
+        set(v) = p.edit { putStringSet("straight", v) }
 
     /** Whose files are saved without asking. Only ever some of [far]. */
     var noAsk: Set<String>

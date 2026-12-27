@@ -5,6 +5,7 @@ import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Stage
+import app.filex.core.Straight
 import app.filex.core.Streams
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -25,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 class FarTest {
@@ -106,11 +108,12 @@ class FarTest {
     private val phones = ArrayList<FarPhone>()
     @After fun stop() = phones.forEach { p -> p.on { far.close() } }
 
-    private fun phone(id: Char, name: String, quietMs: Long = 5_000) = FarPhone(id.toString().repeat(16), name, tmp.newFolder(), net.Side(), quietMs).also { phones += it }
+    private fun phone(id: Char, name: String, quietMs: Long = 5_000, straight: Straight? = null) =
+        FarPhone(id.toString().repeat(16), name, tmp.newFolder(), net.Side(), quietMs, straight = straight).also { phones += it }
     private fun pair(a: FarPhone, b: FarPhone) = Random.nextBytes(32).let { a.secrets[b.myId] = it; b.secrets[a.myId] = it }
-    private fun two(open: Boolean = true, quietMs: Long = 5_000): Pair<FarPhone, FarPhone> {
-        val a = phone('a', "Oppo", quietMs)
-        val b = phone('b', "Mum", quietMs)
+    private fun two(open: Boolean = true, quietMs: Long = 5_000, homes: Pair<Straight, Straight>? = null): Pair<FarPhone, FarPhone> {
+        val a = phone('a', "Oppo", quietMs, homes?.first)
+        val b = phone('b', "Mum", quietMs, homes?.second)
         pair(a, b)
         a.on { far.set(listOf(b.myId)) }
         b.on { far.set(listOf(a.myId)) }
@@ -364,6 +367,179 @@ class FarTest {
         b.got(movie)
         assertEquals(connections, net.connections.get())
         assertEquals("it never stopped", listOf(Outcome.DONE), b.history.map { it.outcome })
+    }
+
+    /** A home with a router in front of it, which lets something in or not. */
+    private open inner class Home(@Volatile var opens: Boolean = true, @Volatile var leads: Boolean = true) : Straight {
+        val doors = CopyOnWriteArrayList<ServerSocket>()
+        val open get() = doors.count { !it.isClosed }
+        val dials = AtomicInteger()
+        val sockets = CopyOnWriteArrayList<Socket>()
+        val bytes = AtomicLong()
+        private fun streams(s: Socket) = Streams(s.getInputStream(), object : java.io.FilterOutputStream(s.getOutputStream()) {
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                bytes.addAndGet(len.toLong())
+                // About 40 MB/s, on each of them.
+                if (len > 1000) Thread.sleep(2)
+                out.write(b, off, len)
+            }
+        }, s::close).also { sockets += s }
+
+        override fun open(onStreams: (Streams) -> Unit): Straight.Door? {
+            if (!opens) return null
+            val d = ServerSocket(0, 16, InetAddress.getLoopbackAddress()).also { doors += it }
+            thread(isDaemon = true) { runCatching { while (true) onStreams(streams(d.accept())) } }
+            return object : Straight.Door {
+                override val address = "8.8.4.4:${if (leads) d.localPort else 1}"
+                override fun close() = d.close()
+            }
+        }
+
+        override fun dial(address: String): Streams {
+            dials.incrementAndGet()
+            return streams(Socket(InetAddress.getLoopbackAddress(), Straight.parse(address)!!.second))
+        }
+        fun cut() = sockets.forEach { sockets -= it; it.close() }
+    }
+
+    private fun straight(h: Home, i: Home, swap: Boolean = false, allow: (FarPhone, FarPhone) -> Unit = { a, b -> a.goes += b.myId; b.goes += a.myId }): Pair<FarPhone, FarPhone> {
+        val both = two(open = false, homes = h to i)
+        allow(both.first, both.second)
+        phones.takeLast(2).forEach { it.on { far.open() } }
+        until("connected") { both.first.ready && both.second.ready }
+        net.delay = { 60 }
+        return if (swap) both.second to both.first else both
+    }
+    private fun FarPhone.gives(b: FarPhone, movie: OutFile) {
+        send(b, movie)
+        until("asked") { b.ask != null }
+        b.answer(true)
+    }
+    private fun ends(a: FarPhone, b: FarPhone, movie: OutFile) {
+        until("sent", 90) { b.saved.size == 1 && a.waiting.isEmpty() }
+        b.got(movie)
+        assertEquals("the transfer never stopped", listOf(Outcome.DONE), b.history.map { it.outcome })
+    }
+    /** Whole films would fill up the memory otherwise. */
+    private fun over() {
+        phones.forEach { p -> p.on { far.close() } }
+        phones.clear()
+    }
+    private fun closed(vararg homes: Home) = until("every door is shut", 45) { homes.all { it.open == 0 } }
+
+    @Test fun `files go straight there when both people allow that`() {
+        for (swap in listOf(false, true)) for ((x, y) in listOf(true to true, true to false, false to true)) {
+            val (h, i) = Home(x) to Home(y)
+            val (a, b) = straight(h, i, swap)
+            val before = net.bytes.get()
+            val movie = file("a.mp4", 36_000_000)
+            a.gives(b, movie)
+            until("straight, $x $y") { a.goesNow && b.goesNow }
+            assertTrue(h.sockets.size + i.sockets.size in 2..16)
+            ends(a, b, movie)
+            val tor = net.bytes.get() - before
+            assertTrue("little of it went the long way: $tor", tor < 15_000_000)
+            // The way in doesn't stay open, also while they're still connected.
+            if (!swap && x && y) {
+                closed(h, i)
+                assertTrue(a.ready && b.ready)
+                until("no longer") { !a.goesNow && !b.goesNow }
+                // And there's a new one for the next file.
+                val next = file("b.mp4", 36_000_000)
+                a.gives(b, next)
+                until("straight again") { a.goesNow && b.goesNow }
+                until("sent", 60) { b.saved.size == 2 && a.waiting.isEmpty() }
+                b.got(next)
+            }
+            over()
+            closed(h, i)
+            net.delay = { 0 }
+        }
+    }
+
+    @Test fun `nothing goes straight, and nobody hears an address, unless both allow it`() {
+        for (who in 0..2) {
+            val (h, i) = Home() to Home()
+            val (a, b) = straight(h, i) { a, b -> if (who == 0) a.goes += b.myId else if (who == 1) b.goes += a.myId }
+            val movie = file("a.mp4", 30_000_000)
+            a.gives(b, movie)
+            ends(a, b, movie)
+            assertEquals("nothing was opened or called", 0, h.doors.size + i.doors.size + h.dials.get() + i.dials.get())
+            over()
+        }
+    }
+
+    @Test fun `without a way through, everything takes the long one`() {
+        for ((opens, leads) in listOf(false to true, true to false)) {
+            val (h, i) = Home(opens, leads) to Home(opens, leads)
+            val (a, b) = straight(h, i)
+            net.delay = { 10 }
+            val movie = file("a.mp4", 30_000_000)
+            a.gives(b, movie)
+            ends(a, b, movie)
+            assertFalse(a.wentStraight || b.wentStraight)
+            over()
+            closed(h, i)
+        }
+    }
+
+    @Test fun `a short way that breaks or is turned off doesn't stop anything`() {
+        for (how in 0..2) {
+            val (h, i) = Home() to Home()
+            val (a, b) = straight(h, i)
+            val movie = file("a.mp4", 40_000_000)
+            a.gives(b, movie)
+            until("straight") { a.goesNow && b.goesNow && a.progress!!.doneBytes > 10_000_000 }
+            net.delay = { 10 }
+            if (how == 0) listOf(h, i).forEach { it.cut() } else (if (how == 1) a else b).let { p ->
+                p.goes.clear()
+                p.on { far.everyone.forEach { it.link.tellStraight() } }
+                until("both go the long way") { !a.goesNow && !b.goesNow }
+                assertEquals(0, h.open + i.open)
+            }
+            ends(a, b, movie)
+            over()
+            closed(h, i)
+        }
+    }
+
+    @Test fun `strangers at the door get nothing, and don't get in the way`() {
+        val (h, i) = Home() to Home(opens = false)
+        // The door is open, but the other one never comes.
+        val (a, b) = straight(h, object : Home(false) { override fun dial(address: String) = throw IOException("no") })
+        net.delay = { 60 }
+        val movie = file("a.mp4", 40_000_000)
+        a.gives(b, movie)
+        until("a door") { h.open == 1 }
+        val port = h.doors[0].localPort
+        val knocks = List(40) { n ->
+            Socket(InetAddress.getLoopbackAddress(), port).also { s ->
+                runCatching {
+                    when (n % 4) {
+                        0 -> s.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+                        1 -> s.getOutputStream().write(app.filex.core.Link.LANE_MAGIC + Random.nextBytes(16) + Random.nextBytes(2_000))
+                        2 -> s.getOutputStream().write(Random.nextBytes(100_000))
+                    }
+                }
+            }
+        }
+        for (s in knocks) {
+            s.soTimeout = 12_000
+            val said = runCatching { s.getInputStream().read() }
+            assertTrue("shown out without a word: $said", said.getOrNull() == -1 || said.exceptionOrNull() is java.net.SocketException)
+        }
+        ends(a, b, movie)
+        assertFalse(a.wentStraight || b.wentStraight)
+        assertEquals(0, i.doors.size)
+    }
+
+    @Test fun `only places on the internet count as an address`() {
+        for (bad in listOf("192.168.1.1:80", "10.0.0.1:80", "127.0.0.1:80", "169.254.1.1:80", "172.20.0.1:80", "100.100.0.1:80", "0.0.0.0:80", "224.0.0.1:80", "255.255.255.255:80", "192.0.2.1:80")) {
+            assertFalse(bad, Straight.isPublic(Straight.parse(bad)!!.first))
+            assertTrue(bad, runCatching { Router().dial(bad) }.exceptionOrNull() is IOException)
+        }
+        for (good in listOf("81.2.3.4:80", "100.63.1.1:80", "100.128.0.1:80", "172.15.0.1:1", "172.32.0.1:65535")) assertTrue(good, Straight.isPublic(Straight.parse(good)!!.first))
+        for (nonsense in listOf("example.com:80", "1.2.3:80", "1.2.3.4", "1.2.3.4:0", "1.2.3.4:70000", "1.2.3.400:80", "", "[::1]:80", "1.2.3.4:80 ", "localhost:1")) assertNull(nonsense, Straight.parse(nonsense))
     }
 
     @Test fun `stopping halfway leaves nothing behind, and the next file is fine`() {

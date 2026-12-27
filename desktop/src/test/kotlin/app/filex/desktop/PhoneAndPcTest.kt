@@ -6,6 +6,10 @@ import app.filex.Scene
 import app.filex.core.Disk
 import app.filex.core.FOLDER
 import app.filex.core.Hub
+import app.filex.core.Itself
+import app.filex.core.News
+import app.filex.core.Update
+import app.filex.core.Updates
 import app.filex.core.Lan
 import app.filex.core.LanDoor
 import app.filex.core.Link
@@ -151,12 +155,12 @@ class PhoneAndPcTest {
     }
 
     /** [hears] is where it listens for other computers, which has to differ when they're all on one machine. */
-    private inner class Pc(val home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null) {
+    private inner class Pc(val home: File = tmp.newFolder(), calls: Int = callPort, hears: Int = DatagramSocket().use { it.localPort }, node: Node? = null, me: Itself? = null) {
         private val exec = Executors.newSingleThreadExecutor()
         val store = Store(home).apply { folder = File(home, "Downloads/Filex") }
         val calls = calls
         val clips = FakeClips()
-        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears)
+        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears, me = me)
         fun <R> on(f: Desk.() -> R): R = exec.submit(Callable { desk.f() }).get()
         val state get() = on { state }
         val told = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -176,11 +180,11 @@ class PhoneAndPcTest {
     }
 
     /** Two computers that can hear each other, or only one of them the other, like when Windows lets nothing in. */
-    private fun twoPcs(deafA: Boolean = false, deafB: Boolean = false, node: (Int) -> Node? = { null }): Pair<Pc, Pc> {
+    private fun twoPcs(deafA: Boolean = false, deafB: Boolean = false, me: (Int) -> Itself? = { null }, node: (Int) -> Node? = { null }): Pair<Pc, Pc> {
         val (one, two) = List(2) { DatagramSocket().use { it.localPort } }
         // What one calls is what the other one hears.
         val nowhere = DatagramSocket().use { it.localPort }
-        return Pc(calls = if (deafB) nowhere else two, hears = one, node = node(0)) to Pc(calls = if (deafA) nowhere else one, hears = two, node = node(1))
+        return Pc(calls = if (deafB) nowhere else two, hears = one, node = node(0), me = me(0)) to Pc(calls = if (deafA) nowhere else one, hears = two, node = node(1), me = me(1))
     }
 
     private fun Pair<Pc, Pc>.pair() = also { (a, b) ->
@@ -191,14 +195,200 @@ class PhoneAndPcTest {
         until("paired") { a.ready() && b.ready() }
     }
 
+    // --- New versions of Filex -------------------------------------------------------------
+
+    /** Signs like the build does, with a key that's only for this. */
+    private val maker by lazy {
+        val store = File(tmp.newFolder(), "test.jks")
+        run("keytool", "-genkeypair", "-alias", "filex", "-keyalg", "RSA", "-keysize", "2048", "-validity", "9", "-dname", "CN=Test", "-keystore", store.path, "-storepass", "testing")
+        store
+    }
+    private val key by lazy { java.security.KeyStore.getInstance(maker, "testing".toCharArray()).getCertificate("filex").publicKey }
+    private fun run(tool: String, vararg words: String) {
+        val p = ProcessBuilder(listOf(File(System.getProperty("java.home"), "bin/$tool").path) + words).redirectErrorStream(true)
+        p.environment().let { it["FILEX_KEYSTORE"] = File(tmp.root, "none").path; if (tool == "java") it["FILEX_KEYSTORE"] = maker.path; it["FILEX_KEYSTORE_PASSWORD"] = "testing" }
+        val done = p.start()
+        val said = done.inputStream.bufferedReader().readText()
+        assertEquals(said, 0, done.waitFor())
+    }
+    private val sealer = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, ".github/Seal.java") }.first { it.exists() }
+    private fun sealed(kind: String, build: Int, size: Int = 3_000_000, beside: Boolean = false) = File(tmp.newFolder(), "$kind-$build").also {
+        it.writeBytes(Random.nextBytes(size))
+        run("java", sealer.path, it.path, kind, "$build", *if (beside) arrayOf("beside") else emptyArray())
+    }
+    private val installed = java.util.concurrent.CopyOnWriteArrayList<File>()
+    private fun itself(build: Int, own: File? = null, kind: String = "win-x64") =
+        Itself(kind, build, { own }, { f, b -> app.filex.core.Seal.of(f, key).let { it?.kind == kind && it.build == b } }, { installed += it }, key)
+    private fun Pc.gets(what: String = "the update is here") = until(what, 40) { state.update?.file != null }
+
+    @Test fun `a newer version goes from one computer to the other, and is only installed when the person says so`() {
+        val new = sealed("win-x64", 60)
+        val (a, b) = twoPcs(me = { itself(listOf(60, 56)[it], new.takeIf { _ -> it == 0 }) }).pair()
+        until("it's offered") { b.state.update == Update(60) }
+        Thread.sleep(500)
+        assertNull("the newest one has nothing to get", a.state.update)
+        assertEquals("nothing comes before somebody asks", emptyList<String>(), File(b.home, "updates").list()!!.toList())
+        b.on { update() }
+        b.gets()
+        assertTrue(installed.isEmpty())
+        b.on { update() }
+        until("the installer opens") { installed.size == 1 }
+        assertArrayEquals(new.readBytes(), installed[0].readBytes())
+        // Once it's installed, it isn't needed any more.
+        val folder = File(b.home, "updates")
+        val again = Updates(itself(60), quiet(folder), java.util.concurrent.Executors.newSingleThreadExecutor()) { it() }
+        again.start()
+        until("tidied") { folder.list()!!.isEmpty() }
+    }
+
+    private fun quiet(at: File) = object : Updates.Host {
+        override val folder = at
+        override val free = true
+        override fun onChange(update: Update?) = Unit
+        override fun say(text: String) = Unit
+        override fun later(ms: Long, f: () -> Unit) = Unit
+    }
+
+    @Test fun `an update that isn't what it says is thrown away, whatever is wrong with it`() {
+        val good = sealed("win-x64", 60)
+        val fakes = listOf(
+            "damaged" to good.readBytes().also { it[1_000_000]++ }, "unsigned" to Random.nextBytes(2_000_000), "older" to sealed("win-x64", 55).readBytes(),
+            "for something else" to sealed("win-arm64", 60).readBytes(), "cut short" to good.readBytes().copyOf(2_000_000), "with more after it" to good.readBytes() + ByteArray(10),
+        )
+        for ((what, bytes) in fakes) {
+            val f = File(tmp.newFolder(), "x").apply { writeBytes(bytes) }
+            val (a, b) = twoPcs(me = { itself(listOf(60, 56)[it], f.takeIf { _ -> it == 0 }) }).pair()
+            until("it's offered") { b.state.update == Update(60) }
+            b.on { update() }
+            until("$what: thrown away") { b.state.notice?.contains("damaged") == true }
+            assertNull(what, b.state.update)
+            assertEquals(what, emptyList<String>(), File(b.home, "updates").list()!!.toList())
+            listOf(a, b).forEach { it.on { stop() } }
+        }
+        assertTrue(installed.isEmpty())
+    }
+
+    @Test fun `an update goes on where it stopped, also after Filex was closed, and waits for files`() {
+        val new = sealed("win-x64", 60, 90_000_000)
+        val (a, b) = twoPcs(me = { itself(listOf(60, 56)[it], new.takeIf { _ -> it == 0 }) }).pair()
+        until("it's offered") { b.state.update != null }
+        b.on { update() }
+        until("some of it is here") { (b.state.update?.share ?: 0f) > 0.1f }
+        a.on { stop() }
+        until("gone") { !b.ready() }
+        val part = File(b.home, "updates").listFiles()!!.single { it.extension == "part" }
+        Thread.sleep(300)
+        val have = part.length()
+        assertTrue("$have", have in 5_000_000..89_000_000)
+        assertNull(b.state.update?.file)
+        a.on { start() }
+        b.gets()
+        b.on { update() }
+        until("the installer opens") { installed.size == 1 }
+        assertArrayEquals(new.readBytes(), installed[0].readBytes())
+    }
+
+    /** What the build makes: every version in one download. */
+    private fun all(build: Int, vararg swap: Pair<String, ByteArray?>): File {
+        val apk = sealed("android", build, beside = true)
+        val inside = linkedMapOf(
+            "Filex.apk" to apk.readBytes(), "Filex.apk.seal" to File(apk.path + ".seal").readBytes(),
+            "Filex-Setup.msi" to sealed("win-x64", build).readBytes(), "Filex-Setup-ARM.msi" to sealed("win-arm64", build).readBytes(),
+        )
+        for ((name, bytes) in swap) if (bytes == null) inside -= name else inside[name] = bytes
+        return File(tmp.newFolder(), "Filex-all (1).zip").also { f ->
+            java.util.zip.ZipOutputStream(f.outputStream()).use { z -> inside.forEach { (name, bytes) -> z.putNextEntry(java.util.zip.ZipEntry(name)); z.write(bytes) } }
+        }
+    }
+
+    @Test fun `one download updates this computer, and the other kind of computer from here`() {
+        val (a, b) = twoPcs(me = { itself(56, null, listOf("win-x64", "win-arm64")[it]) }).pair()
+        val z = all(60)
+        a.on { add(listOf(z)) }
+        assertEquals(z, a.state.forAll)
+        a.on { passOn(true) }
+        a.gets("this one")
+        until("the other one hears about it") { b.state.update == Update(60) }
+        b.on { update() }
+        b.gets("the other one")
+        for (p in listOf(a, b)) p.on { update() }
+        until("both") { installed.size == 2 }
+        val kinds = installed.map { app.filex.core.Seal.of(it, key)!!.run { "$kind $build" } }.toSet()
+        assertEquals(setOf("win-x64 60", "win-arm64 60"), kinds)
+        // It's still there to pass on after Filex has been closed.
+        val folder = File(a.home, "updates")
+        assertTrue(folder.list()!!.toList().containsAll(listOf("android-60.apk", "win-arm64-60.msi")))
+        assertFalse(File(folder, "raw").exists())
+        // The same one again, and an older one, change nothing.
+        for (old in listOf(60, 50)) {
+            a.on { add(listOf(all(old))); passOn(true) }
+            until("it's done with that") { !a.state.adding }
+            assertEquals("Nothing in there is newer than this", a.state.notice)
+            assertTrue(File(a.home, "updates").list()!!.none { "50" in it })
+        }
+        assertEquals(60, a.state.update?.build)
+        // It can also just be sent.
+        a.on { add(listOf(z)); passOn(false) }
+        until("chosen like any other file") { a.state.files.singleOrNull()?.name == z.name }
+    }
+
+    @Test fun `a download that isn't real changes nothing`() {
+        val (a, b) = twoPcs(me = { itself(56, null, listOf("win-x64", "win-arm64")[it]) }).pair()
+        val other = File(tmp.newFolder(), "Filex-all.zip").apply { writeText("not even a zip") }
+        val swapped = all(60, "Filex.apk" to Random.nextBytes(500), "Filex-Setup.msi" to Random.nextBytes(900_000), "Filex-Setup-ARM.msi" to null, "../../evil.txt" to ByteArray(5), "evil.msi" to ByteArray(5))
+        for (z in listOf(other, swapped)) {
+            a.on { add(listOf(z)); passOn(true) }
+            until("it's done with that") { !a.state.adding }
+            assertEquals("That isn't a real Filex download", a.state.notice)
+            assertNull(a.state.update)
+            assertEquals(emptyList<String>(), File(a.home, "updates").list()!!.toList())
+        }
+        // With one of them changed, the others are still fine, and only for what they say they are.
+        a.on { add(listOf(all(60, "Filex-Setup.msi" to sealed("win-arm64", 61).readBytes()))); passOn(true) }
+        until("only the other computer") { b.state.update == Update(61) }
+        assertNull(a.state.update)
+        assertTrue(File(tmp.root, "evil.txt").exists().not())
+    }
+
+    @Test fun `what's new is only told once, and never to somebody new`() {
+        val home = tmp.newFolder()
+        assertEquals(emptyList<Any>(), unread(Store(home), 60))
+        assertEquals("nothing for somebody new, also the next time", emptyList<Any>(), unread(Store(home), 60))
+        // Someone who had a version from before that was kept track of.
+        val old = tmp.newFolder().also { File(it, "settings").let { _ -> Store(it) } }
+        val news = unread(Store(old), 60)
+        assertTrue(news.isNotEmpty() && news.all { it.build in 56..60 } && news.none { n -> n.lines.any { "Phone:" in it || "PC:" in it } })
+        Store(old).newsRead = 60
+        assertEquals(emptyList<Any>(), unread(Store(old), 60))
+        val some = News.read(sequenceOf("# x", "[7]", "seven", "PC: only here", "[5]", "five", "Phone: only there", "", "[6]"), computer = true)
+        assertEquals(listOf(News(7, listOf("seven", "only here")), News(5, listOf("five"))), some)
+        assertEquals(listOf(7), News.since(some, 5, 9).map { it.build })
+        assertEquals(listOf(5), News.since(some, 0, 6).map { it.build })
+        // A version can't have been told about before it's built.
+        System.getenv("GITHUB_RUN_NUMBER")?.toInt()?.let { n -> for (pc in listOf(true, false)) assertTrue(News.read(Desk::class.java.getResource("/news.txt")!!.readText().lineSequence(), pc).all { it.build <= n }) }
+    }
+
+    private companion object {
+        fun png(image: java.awt.image.BufferedImage) = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(image, "png", it) }.toByteArray()
+    }
+
     private class FakeClips : Clips {
         @Volatile var put: String? = null
         @Volatile private var now: String? = null
         private var count = 0
-        @Synchronized fun copy(text: String, private: Boolean = false) { count++; now = if (private) null else text }
+        @Synchronized fun copy(text: String, private: Boolean = false) { count++; now = if (private) null else text; files = emptyList(); picture = null }
         @Synchronized override fun number() = count
         override fun read() = now
         @Synchronized override fun put(text: String) { put = text; copy(text) }
+        @Volatile private var files = emptyList<File>()
+        @Volatile private var picture: ByteArray? = null
+        @Volatile var gotFiles: List<File>? = null
+        @Volatile var gotPicture: java.awt.image.BufferedImage? = null
+        @Synchronized fun copy(files: List<File> = emptyList(), picture: ByteArray? = null) { count++; now = null; this.files = files; this.picture = picture }
+        override fun files() = files
+        override fun picture() = picture
+        @Synchronized override fun put(files: List<File>) { gotFiles = files; copy(files) }
+        @Synchronized override fun put(picture: java.awt.image.BufferedImage) { gotPicture = picture; copy(picture = png(picture)) }
     }
 
     private fun until(what: String, seconds: Int = 15, f: () -> Boolean) {
@@ -485,6 +675,113 @@ class PhoneAndPcTest {
         }
     }
 
+    // --- The queue -------------------------------------------------------------------------
+
+    /** A computer with another computer and a phone around, that's sending something big to the other computer. */
+    private fun busyDesk(size: Int = 400): Triple<Pc, Pc, Phone> {
+        val (desktop, laptop) = twoPcs().pair()
+        val phone = Phone(callPortHere = desktop.calls)
+        phone.on { link.pairNew() }
+        desktop.on { pairNew() }
+        until("the phone's code") { phone.state is LinkState.Code && desktop.state.scene == Scene.CODE }
+        phone.on { link.answerCode(true) }
+        desktop.on { answerCode(true) }
+        until("both are there") { desktop.state.connected.size == 2 }
+        val big = tmp.newFile("big.bin").apply { outputStream().use { o -> repeat(size) { o.write(ByteArray(1_000_000)) } } }
+        desktop.on { add(listOf(big)) }
+        until("chosen") { desktop.state.files.size == 1 && !desktop.state.adding }
+        desktop.on { aim(state.connected.first { it.computer }.id); settle(true); send() }
+        until("moving") { (desktop.state.progress?.doneBytes ?: 0) > 0 }
+        return Triple(desktop, laptop, phone)
+    }
+    private fun Pc.then(name: String, size: Int, computer: Boolean): ByteArray {
+        val data = Random.nextBytes(size)
+        val f = File(tmp.newFolder(), name).apply { writeBytes(data) }
+        on { add(listOf(f)) }
+        until("$name is picked") { state.next?.files?.singleOrNull()?.name == name }
+        on { queue.pick(state.targets.first { it.screen == computer }) }
+        assertNull(state.next)
+        return data
+    }
+
+    @Test fun `what's picked during a transfer goes after it, to the right one and in the right order`() {
+        val (desktop, laptop, phone) = busyDesk()
+        val names = listOf("1.jpg" to false, "2.jpg" to true, "3.jpg" to false, "4.jpg" to true)
+        val data = names.map { (name, computer) -> desktop.then(name, 700_000, computer) }
+        assertEquals("they wait", names.map { it.first }, desktop.state.queue.map { it.files[0].name })
+        assertEquals("nothing is mixed up with what's on its way", listOf("big.bin"), desktop.state.files.map { it.name })
+        until("all of them", 60) { phone.saved.size == 2 && laptop.got("4.jpg")?.size == 700_000 }
+        for ((i, n) in names.withIndex()) {
+            assertArrayEquals(data[i], if (n.second) laptop.got(n.first) else phone.saved[n.first])
+            assertNull(if (n.second) phone.saved[n.first] else laptop.got(n.first))
+        }
+        assertEquals(400_000_000L, File(laptop.store.folder, "big.bin").length())
+        assertTrue(File(laptop.store.folder, "2.jpg").lastModified() <= File(laptop.store.folder, "4.jpg").lastModified())
+        until("all done") { desktop.state.run { queue.isEmpty() && files.isEmpty() } }
+    }
+
+    @Test fun `something can be taken out of the queue, and stopping one starts the next`() {
+        val (desktop, laptop, phone) = busyDesk(1_000)
+        desktop.then("no.jpg", 50_000, computer = true)
+        val yes = desktop.then("yes.jpg", 50_000, computer = false)
+        desktop.on { queue.take(state.queue[0].id) }
+        // Picked, but nobody after all.
+        desktop.on { add(listOf(tmp.newFile("never.txt").apply { writeText("x") })) }
+        until("picked") { desktop.state.next != null }
+        desktop.on { queue.clear() }
+        desktop.on { cancel() }
+        until("the next one") { phone.saved.containsKey("yes.jpg") }
+        assertArrayEquals(yes, phone.saved["yes.jpg"])
+        until("all done") { desktop.state.run { queue.isEmpty() && files.isEmpty() } }
+        Thread.sleep(1_000)
+        assertNull(laptop.got("no.jpg"))
+        assertNull(laptop.got("big.bin"))
+        assertEquals(1, phone.saved.size)
+    }
+
+    @Test fun `the queue goes on without a device that isn't there, and comes back to it`() {
+        val (desktop, laptop, phone) = busyDesk()
+        val one = desktop.then("phone.jpg", 300_000, computer = false)
+        val two = desktop.then("laptop.jpg", 300_000, computer = true)
+        phone.on { link.stop() }
+        until("the other one, past the first") { laptop.got("laptop.jpg")?.size == 300_000 }
+        assertArrayEquals(two, laptop.got("laptop.jpg"))
+        until("it still waits") { desktop.state.run { queue.singleOrNull()?.files?.single()?.name == "phone.jpg" && progress?.finished != false } }
+        assertFalse("quitting asks first", desktop.on { mayQuit() })
+        desktop.on { keepGoing() }
+        phone.on { link.start() }
+        until("back, and it has it", 30) { phone.saved.containsKey("phone.jpg") }
+        assertArrayEquals(one, phone.saved["phone.jpg"])
+        until("all done") { desktop.state.queue.isEmpty() }
+    }
+
+    @Test fun `one that goes wrong says why, doesn't hold up the others, and goes again`() {
+        val (desktop, laptop, phone) = busyDesk(1_200)
+        desktop.then("gone.jpg", 300_000, computer = true)
+        val file = desktop.state.queue[0].files[0].ref as File
+        val data = file.readBytes()
+        file.delete()
+        assertEquals("the big one is still going", "big.bin", desktop.state.files.singleOrNull()?.name)
+        phone.free = false
+        val busy = desktop.then("busy.jpg", 300_000, computer = false)
+        val fine = desktop.then("fine.jpg", 300_000, computer = true)
+        until("the last one", 40) { laptop.got("fine.jpg")?.size == 300_000 }
+        assertArrayEquals(fine, laptop.got("fine.jpg"))
+        Thread.sleep(500)
+        // Which of the two depends on who notices first.
+        assertTrue("${desktop.state.queue}", desktop.state.queue.firstOrNull { it.files[0].name == "gone.jpg" }?.why in listOf("Couldn't be read", "Didn't get there"))
+        assertTrue("the busy one just waits: ${desktop.state.queue}", desktop.state.queue.any { it.files[0].name == "busy.jpg" && it.why == null } || desktop.state.files.isNotEmpty())
+        phone.free = true
+        until("not busy any more", 30) { phone.saved.containsKey("busy.jpg") }
+        assertArrayEquals(busy, phone.saved["busy.jpg"])
+        file.writeBytes(data)
+        until("only that one") { desktop.state.queue.size == 1 }
+        desktop.on { queue.again(state.queue[0].id) }
+        until("once more") { laptop.got("gone.jpg")?.size == 300_000 }
+        assertArrayEquals(data, laptop.got("gone.jpg"))
+        until("all done") { desktop.state.queue.isEmpty() }
+    }
+
     @Test fun `far away, the other one is asked first, and files wait until it's there`() {
         val net = Internet()
         // They were paired once, but aren't on the same network now.
@@ -644,14 +941,99 @@ class PhoneAndPcTest {
         assertTrue("and doesn't come back", runCatching { tor.host(ByteArray(32) { 7 }) {} }.isFailure)
     }
 
+    private fun File.contents() = walkTopDown().filter { it.isFile }.associate { it.relativeTo(this).invariantSeparatorsPath to it.readBytes().toList() }
+
+    @Test fun `files and folders that are copied can be pasted on the other computer`() {
+        val (a, b) = twoPcs().pair()
+        val folder = File(tmp.newFolder(), "Holiday 🏖").apply { File(this, "Day 1/empty").mkdirs() }
+        File(folder, "Day 1/a.jpg").writeBytes(Random.nextBytes(3_000_000))
+        File(folder, "nothing.txt").writeText("")
+        val one = File(tmp.newFolder(), "one.pdf").apply { writeBytes(Random.nextBytes(700_001)) }
+        // Not unless both want everything.
+        a.on { setSharesClips(true, true) }
+        b.on { setSharesClips(true, false) }
+        a.clips.copy(listOf(folder, one))
+        Thread.sleep(1_500)
+        assertNull(b.clips.gotFiles)
+        b.on { setSharesClips(true, true) }
+        a.clips.copy(listOf(folder, one))
+        until("copied") { b.clips.gotFiles != null }
+        val got = b.clips.gotFiles!!
+        assertEquals(setOf(folder.name, "one.pdf"), got.map { it.name }.toSet())
+        assertEquals(folder.contents(), got.first { it.name == folder.name }.contents())
+        assertArrayEquals(one.readBytes(), got.first { it.name == "one.pdf" }.readBytes())
+        // It doesn't come back, and nothing lands in the folder where files are saved.
+        Thread.sleep(1_500)
+        assertNull(a.clips.gotFiles)
+        assertFalse(b.store.folder.exists())
+        assertTrue(b.state.recent.isEmpty() && b.state.received.isEmpty())
+        // The last thing that was copied is what counts, and what was there before goes away.
+        val many = List(12) { n -> File(tmp.newFolder(), "$n.bin").apply { writeBytes(Random.nextBytes(8_000_000)) } }
+        a.clips.copy(many)
+        Thread.sleep(450)
+        a.clips.copy(listOf(one))
+        until("the last one") { b.clips.gotFiles!!.singleOrNull()?.name == "one.pdf" }
+        Thread.sleep(1_500)
+        assertEquals("one.pdf", b.clips.gotFiles!!.single().name)
+        assertTrue(File(b.home, "clipboard").list()!!.size <= 3)
+        // Too much is left alone.
+        val big = File(tmp.newFolder(), "big.bin").apply { java.io.RandomAccessFile(this, "rw").use { it.setLength(100_000_001) } }
+        a.clips.copy(listOf(big))
+        until("it says so") { a.state.notice?.contains("too much") == true }
+        assertEquals("one.pdf", b.clips.gotFiles!!.single().name)
+        // Text still goes the way it did.
+        a.clips.copy("words")
+        until("text") { b.clips.put == "words" }
+    }
+
+    @Test fun `a picture that's copied is the same picture on the other computer`() {
+        val (a, b) = twoPcs().pair()
+        for (p in listOf(a, b)) p.on { setSharesClips(true, true) }
+        val image = java.awt.image.BufferedImage(640, 400, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for (x in 0 until 640) for (y in 0 until 400) image.setRGB(x, y, Random.nextInt() and 0xFFFFFF)
+        a.clips.copy(picture = png(image))
+        until("copied") { b.clips.gotPicture != null }
+        val got = b.clips.gotPicture!!
+        for (x in 0 until 640) for (y in 0 until 400) assertEquals(image.getRGB(x, y), got.getRGB(x, y))
+        Thread.sleep(1_500)
+        assertNull("it doesn't come back", a.clips.gotPicture)
+    }
+
+    @Test fun `a clipboard can't put anything outside its folder, or more than it said`() {
+        val (phone, pc) = paired()
+        fun head(kind: Int, id: Int) = java.nio.ByteBuffer.allocate(5).put(kind.toByte()).putInt(id).array()
+        fun about(id: Int, vararg files: Triple<String, String, Long>) =
+            head(1, id) + org.json.JSONObject().put("p", false).put("f", org.json.JSONArray(files.map { (d, n, s) -> org.json.JSONObject().put("d", d).put("n", n).put("s", s) })).toString().toByteArray()
+        val at = File(pc.home, "clipboard")
+        fun nothing(what: String) { Thread.sleep(300); assertNull(what, pc.clips.gotFiles); assertTrue(what, at.listFiles().orEmpty().isEmpty()) }
+        // More than it said, too many, too big, the same name twice, and pieces of something else.
+        phone.on { link.passGoods(about(1, Triple("", "a.txt", 5))); link.passGoods(head(2, 1) + ByteArray(9)) }
+        nothing("more than it said")
+        phone.on { link.passGoods(about(2, Triple("", "a.txt", 200_000_000))); link.passGoods(head(2, 2) + ByteArray(9)) }
+        nothing("too big")
+        phone.on { link.passGoods(about(3, Triple("", "a.txt", 2), Triple("", "A.txt", 2))); link.passGoods(head(2, 3) + ByteArray(4)) }
+        nothing("twice")
+        phone.on { link.passGoods(about(4, Triple("", "a.txt", 5))); link.passGoods(head(2, 5) + ByteArray(5)); link.passGoods(head(3, 4)) }
+        nothing("stopped")
+        phone.on { link.passGoods(byteArrayOf(1)); link.passGoods(head(1, 6) + "{".toByteArray()); link.passGoods(head(9, 6)) }
+        nothing("nonsense")
+        phone.on { link.passGoods(about(7, Triple("../../..", "../evil.txt", 2), Triple("C:/Windows", "con", 0))); link.passGoods(head(2, 7) + "hi".toByteArray()) }
+        until("something harmless") { pc.clips.gotFiles != null }
+        val inside = at.walkTopDown().filter { it.isFile }.toList()
+        assertEquals(inside.toString(), 2, inside.size)
+        assertTrue(inside.all { it.canonicalPath.startsWith(at.canonicalPath + File.separator) })
+        assertEquals("hi", inside.first { "evil" in it.name }.readText())
+        assertTrue(inside.none { it.name == "con" })
+    }
+
     @Test fun `copied text goes to another computer only if both want that`() {
         val (a, b) = twoPcs().pair()
-        a.on { setSharesClips(true) }
+        a.on { setSharesClips(true, false) }
         Thread.sleep(600)
         a.clips.copy("not yet")
         Thread.sleep(1_500)
         assertNull(b.clips.put)
-        b.on { setSharesClips(true) }
+        b.on { setSharesClips(true, false) }
         a.clips.copy("now")
         until("copied") { b.clips.put == "now" }
         Thread.sleep(1_500)
@@ -670,7 +1052,7 @@ class PhoneAndPcTest {
         desktop.clips.copy("off by default")
         Thread.sleep(1_500)
         assertTrue(phone.clips.isEmpty())
-        desktop.on { setSharesClips(true) }
+        desktop.on { setSharesClips(true, false) }
         Thread.sleep(800)
         assertTrue("only what's copied from now on", phone.clips.isEmpty())
         desktop.clips.copy("line one\r\nline two")
@@ -890,7 +1272,7 @@ class PhoneAndPcTest {
 
     @Test fun `copied text only goes where it should, and says when it's too much`() {
         val (phone, pc) = paired()
-        pc.on { setSharesClips(true) }
+        pc.on { setSharesClips(true, false) }
         Thread.sleep(900)
         pc.clips.copy("one")
         until("copied") { "one" in phone.clipped }

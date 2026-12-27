@@ -22,12 +22,15 @@ import androidx.compose.ui.unit.sp
 
 /** Who can be reached from far away, and whose files are saved without asking. */
 @Composable
-fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, setFar: (String, Boolean) -> Unit, setNoAsk: (String, Boolean) -> Unit) {
+fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, setFar: (String, Boolean) -> Unit, setNoAsk: (String, Boolean) -> Unit, setStraight: (String, Boolean) -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
         for (p in people) {
             Toggle(p.name, if (p.on) standing(p) else null, p.on) { feel.press(); setFar(p.peer, it) }
             AnimatedVisibility(p.on) {
-                Toggle("Don't ask", "Only for your own devices", p.noAsk, inside = true) { feel.press(); setNoAsk(p.peer, it) }
+                Column {
+                    Toggle("Don't ask", "Only for your own devices", p.noAsk, inside = true) { feel.press(); setNoAsk(p.peer, it) }
+                    Toggle("Direct", "Faster, but shows your internet address", p.mayStraight, inside = true) { feel.press(); setStraight(p.peer, it) }
+                }
             }
         }
     }

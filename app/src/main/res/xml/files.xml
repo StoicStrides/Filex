@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- All that other apps can be handed from here: a new version of Filex, and a picture that was copied on a computer. -->
+<paths>
+    <files-path name="updates" path="updates/" />
+    <cache-path name="clip" path="clip/" />
+</paths>

@@ -9,7 +9,10 @@ plugins {
 val number = System.getenv("GITHUB_RUN_NUMBER") ?: "1"
 
 // The engine and the look are the same files that the phone app is built from.
-sourceSets.main { kotlin.srcDirs("../shared/core", "../shared/ui", "../shared/far") }
+sourceSets.main {
+    kotlin.srcDirs("../shared/core", "../shared/ui", "../shared/far")
+    resources.srcDir("../shared/news")
+}
 
 dependencies {
     implementation(compose.desktop.currentOs)

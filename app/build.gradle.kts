@@ -53,6 +53,7 @@ android {
     packaging { jniLibs.useLegacyPackaging = true }
     // The parts that the Windows app is built from as well.
     sourceSets.getByName("main").kotlin.srcDirs("../shared/core", "../shared/ui", "../shared/far")
+    sourceSets.getByName("main").assets.srcDirs("../shared/news")
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }

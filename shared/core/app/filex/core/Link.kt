@@ -129,6 +129,9 @@ class Link(
     private val gathers: Boolean = false,
     /** From far away: whether the person wants to be asked before this one's files come in. */
     private val asks: () -> Boolean = { true },
+    /** From far away: the shorter way there, and whether the person allows that with this one. */
+    private val straight: Straight? = null,
+    private val goesStraight: () -> Boolean = { false },
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -144,6 +147,12 @@ class Link(
         fun onPeerClip(text: String) = Unit
         /** The places on the other device that files from here can go to. */
         fun onPeerSpots(spots: List<Spot>) = Unit
+        /** For [Updates]. */
+        fun onPeerUpdate(data: ByteArray) = Unit
+        /** For [Carrier]. */
+        fun onPeerGoods(data: ByteArray) = Unit
+        /** From far away: whether files go straight to the other device, instead of through Tor. */
+        fun onStraight(on: Boolean) = Unit
         /** From far away: files that the other person would like to send, or null when they don't any more. */
         fun onAsked(ask: Ask?) = Unit
     }
@@ -244,11 +253,33 @@ class Link(
         return true
     }
 
-    /** Tells the other device about the places here, again when they've changed. */
+    /** Something about new versions of Filex, for [Updates] on the other device. False when that isn't connected. */
+    fun passUpdate(data: ByteArray, sent: () -> Unit = {}): Boolean {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return false
+        c.pass(UPDATE, data, sent)
+        return true
+    }
+
+    /** A picture or files from the clipboard, for [Carrier] on the other device. False when that isn't connected. */
+    fun passGoods(data: ByteArray, sent: () -> Unit = {}): Boolean {
+        val c = conn?.takeIf { it.session?.trust == Trust.TRUSTED } ?: return false
+        c.pass(GOODS, data, sent)
+        return true
+    }
+
+    /** How much of a new version to ask for at once: little over Bluetooth, so that nothing else has to wait long. */
+    val updatePiece get() = if (far) 64 * 1024 else if (direct || conn?.quick == true) 256 * 1024 else 16 * 1024
+
+    /** The person has turned the shorter way on or off for this one. */
+    fun tellStraight() {
+        conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.tellStraight()
+    }
+
     fun tellName() {
         conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.tellName()
     }
 
+    /** Tells the other device about the places here, again when they've changed. */
     fun tellSpots() {
         conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.tellSpots()
     }
@@ -487,6 +518,7 @@ class Link(
                 pieces.keys.forEach { it.close() }
                 laneReady.values.forEach { it.cancel(false) }
             }
+            endStraight()
             wifi.close()
             session?.onLost()
             incoming.values.forEach { it.close(); if (!far || it.unwanted) it.file.delete() }
@@ -525,7 +557,11 @@ class Link(
             // Its pieces go over the others.
             if (pieces.remove(pipe) != null) {
                 lanes.remove(pipe)
-                return main { if (conn === this) spread() }
+                return main {
+                    if (conn !== this) return@main
+                    if (short.remove(pipe) && short.isEmpty()) endStraight(again = true)
+                    spread()
+                }
             }
             onMainClosed(pipe)
         }
@@ -720,6 +756,9 @@ class Link(
                         showReady()
                     }
                     SPOTS -> decodeSpots(data)?.let(events::onPeerSpots)
+                    UPDATE -> events.onPeerUpdate(data)
+                    STRAIGHT -> onStraight(data)
+                    GOODS -> events.onPeerGoods(data)
                     STAGE -> events.onPeerStage(decodeStage(data))
                     PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
                     DRAG -> if (data.size == 4) {
@@ -776,6 +815,7 @@ class Link(
                     tellSpots()
                     control.post(ABLE, byteArrayOf(if (far) 2 else if (direct) 4 else if (gathers) 1 else if (wifi.wide) 13 else 5))
                     if (far) tellHave()
+                    tellStraight()
                     showReady()
                     settle()
                     // The session is still settling in, so don't get ahead of it.
@@ -785,6 +825,9 @@ class Link(
                 }
             }
         }
+
+        val quick get() = fastUp
+        fun pass(type: Int, data: ByteArray, sent: () -> Unit) = control.post(type, data, sent)
 
         /** This device has another name now, or the other one goes by another one here. */
         fun tellName() {
@@ -1136,6 +1179,7 @@ class Link(
             if (bytes < if (far) WORTH_IT else NEAR_WORTH_IT) return
             usedAt = now()
             spread()
+            if (session?.busy == true) straighten()
         }
 
         /** Opens more routes while there is a lot to do. The phone that calls takes care of that for both. */
@@ -1143,6 +1187,8 @@ class Link(
             if (!canSpread || !trusted || now() - usedAt > IDLE_MS / 3) return
             val call = call ?: return
             if (!far && (failures > MOST_FAILURES || !direct && !fastUp)) return
+            // The shorter way does it all, once it has shown that it works.
+            if (short.any { lanes.carried(it) + (pieces[it] ?: 0) > PROVEN }) return
             if (far && !comparing) {
                 comparing = true
                 compare()
@@ -1203,13 +1249,125 @@ class Link(
             openLane(s, key, false)
         }
 
-        private fun openLane(s: Streams, key: ByteArray, first: Boolean) {
-            if (conn !== this || lanes.count > extra * 2) return closeQuietly(s)
+        private fun openLane(s: Streams, key: ByteArray, first: Boolean, isShort: Boolean = false) {
+            if (conn !== this || if (isShort) short.size >= SHORT * 2 else lanes.count > extra * 2) return closeQuietly(s)
             val pipe = Pipe(s, Handshake.fromKey(key, first), pieceSize, this, quietMs)
+            if (isShort) short += pipe
             pieces[pipe] = 0
             pipe.start()
             lanes.add(pipe)
             closeWhenIdle(pipe)
+        }
+
+        // --- The shorter way ---------------------------------------------------------------
+
+        /** The routes that go straight to the other device. */
+        private val short = LinkedHashSet<Pipe>()
+        private var theyGoStraight = false
+        private var straightTries = 0
+        /** Which attempt this is, so that what an earlier one made can be thrown away. */
+        private var straightRound = 0
+        private var straightAt = 0L
+        private var opened: Straight.Door? = null
+        private var doorKeys = HashMap<String, ByteArray>()
+
+        fun tellStraight() {
+            if (!far || straight == null) return
+            val on = goesStraight()
+            control.post(STRAIGHT, byteArrayOf(0, if (on) 1 else 0))
+            if (!on) endStraight() else straightTries = 0
+        }
+
+        /** Asks for a way in here, while there's enough on its way to be worth it, and tells the other device where that is. */
+        private fun straighten() {
+            val way = straight ?: return
+            if (!far || !trusted || !theyGoStraight || !goesStraight() || short.isNotEmpty() || opened != null) return
+            if (left < WORTH_STRAIGHT || straightTries >= MOST_STRAIGHT || now() < straightAt) return
+            straightTries++
+            straightAt = now() + STRAIGHT_AGAIN_MS
+            val round = ++straightRound
+            thread(name = "filex-straight", isDaemon = true) {
+                val door = runCatching { way.open { s -> main { greet(s, round) } } }.getOrNull() ?: return@thread
+                main {
+                    if (conn !== this || round != straightRound || !goesStraight() || short.isNotEmpty()) return@main door.close()
+                    opened = door
+                    val keys = List(SHORT) { Protocol.hex(Handshake.random(16)) to Handshake.random(32) }
+                    doorKeys = HashMap(keys.toMap())
+                    control.post(STRAIGHT, byteArrayOf(1) + JSONObject().put("a", door.address).put("k", JSONArray(keys.map { it.first + Protocol.hex(it.second) })).toString().toByteArray())
+                    // Nobody came, so it's shut again.
+                    later(STRAIGHT_AGAIN_MS) {
+                        if (round == straightRound && doorKeys.size == SHORT) {
+                            opened = null
+                            doorKeys.clear()
+                            thread(isDaemon = true) { door.close() }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** Anyone on the internet can knock, so whoever doesn't know the word at once is shown out without one. */
+        private fun greet(s: Streams, round: Int) {
+            if (conn !== this || round != straightRound || doorKeys.isEmpty() || knocking >= MOST_KNOCKING) return closeQuietly(s)
+            knocking++
+            thread(name = "filex-knock", isDaemon = true) {
+                val tooLong = Pipe.timer.schedule({ closeQuietly(s) }, 8, TimeUnit.SECONDS)
+                val id = runCatching {
+                    val said = ByteArray(LANE_MAGIC.size + 16).also { java.io.DataInputStream(s.input).readFully(it) }
+                    Protocol.hex(said.copyOfRange(LANE_MAGIC.size, said.size)).takeIf { said.copyOf(LANE_MAGIC.size).contentEquals(LANE_MAGIC) }
+                }.getOrNull()
+                tooLong.cancel(false)
+                main {
+                    knocking--
+                    val key = id?.takeIf { round == straightRound }?.let(doorKeys::remove)
+                    if (key == null) closeQuietly(s) else openLane(s, key, false, isShort = true)
+                    showStraight()
+                }
+            }
+        }
+        private var knocking = 0
+
+        private fun onStraight(data: ByteArray) {
+            if (!far || straight == null || data.size < 2) return
+            if (data[0].toInt() == 0) {
+                theyGoStraight = data[1].toInt() == 1
+                if (theyGoStraight) straighten() else endStraight()
+                return
+            }
+            if (data[0].toInt() != 1 || !goesStraight() || short.isNotEmpty()) return
+            val (address, keys) = runCatching {
+                val j = JSONObject(String(data, 1, data.size - 1))
+                val k = j.getJSONArray("k")
+                j.getString("a") to List(minOf(k.length(), SHORT)) { k.getString(it) }.map { it.take(32) to Protocol.unhex(it.drop(32)).also { key -> check(key.size == 32) } }
+            }.getOrNull() ?: return
+            thread(name = "filex-straight-call", isDaemon = true) {
+                for ((id, key) in keys) {
+                    val s = runCatching {
+                        straight.dial(address).also { s -> runCatching { s.output.write(LANE_MAGIC + Protocol.unhex(id)); s.output.flush() }.onFailure { s.close() }.getOrThrow() }
+                    }.getOrNull() ?: break
+                    main {
+                        if (goesStraight()) openLane(s, key, true, isShort = true) else closeQuietly(s)
+                        showStraight()
+                    }
+                }
+            }
+        }
+
+        private fun showStraight() {
+            if (conn === this) events.onStraight(short.isNotEmpty())
+        }
+
+        /** Shuts the way in and hangs up. Whatever was on its way goes through Tor. */
+        private fun endStraight(again: Boolean = false) {
+            straightRound++
+            doorKeys.clear()
+            opened?.let { d -> thread(isDaemon = true) { d.close() } }
+            opened = null
+            val all = short.toList()
+            short.clear()
+            if (all.isNotEmpty()) thread(isDaemon = true) { all.forEach { it.close() } }
+            events.onStraight(false)
+            if (again) later(STRAIGHT_AGAIN_MS) { if (conn === this && session?.busy == true) straighten() }
         }
 
         /** Routes that nobody uses would only cost battery. */
@@ -1231,7 +1389,11 @@ class Link(
             counts.clear()
             counts += all
             val slow = news.minByOrNull { it.second }
-            if (slow != null && left > MUCH && swaps < MOST_SWAPS && news.size >= EXTRA && slow.second * 3 * news.size < news.sumOf { it.second }) {
+            if (short.any { (all[it] ?: 0) > PROVEN }) {
+                // What the others still had on their way goes once more, over the shorter one.
+                val long = pieces.keys - short
+                thread(isDaemon = true) { long.forEach { it.close() } }
+            } else if (slow != null && left > MUCH && swaps < MOST_SWAPS && news.size >= EXTRA && slow.second * 3 * news.size < news.sumOf { it.second }) {
                 swaps++
                 thread(isDaemon = true) { slow.first.close() }
             }
@@ -1389,6 +1551,10 @@ class Link(
         private const val LANE = 21
         private const val SPOTS = 22
         private const val MOST_SPOTS = 30
+        /** About new versions of Filex. See [Updates]. */
+        private const val UPDATE = 23
+        /** Pictures and files from the clipboard. See [Carrier]. */
+        private const val GOODS = 25
         private const val KNOWN = -1L
         /** How many routes besides the first. More than this hardly makes it any faster. */
         private const val EXTRA = 6
@@ -1399,6 +1565,21 @@ class Link(
         /** Smaller files go in one piece over Wi-Fi. */
         private const val SPLIT = 1_000_000L
         private const val IDLE_MS = 30_000L
+        /** About the shorter way, see [Straight]. */
+        private const val STRAIGHT = 24
+        /**
+         * Connections at once over the shorter way, because each of them slows down a lot whenever something gets lost. Both
+         * devices may let the other one in at the same moment, and then it's twice as many. If they each hung up on what's too
+         * many, they could end up with none.
+         */
+        private const val SHORT = 4
+        /** Asking the router takes a few seconds, and by then anything smaller has nearly arrived. */
+        private const val WORTH_STRAIGHT = 8_000_000L
+        private const val MOST_STRAIGHT = 5
+        private const val STRAIGHT_AGAIN_MS = 30_000L
+        /** How many pieces it takes to be sure of it. */
+        private const val PROVEN = 40L
+        private const val MOST_KNOCKING = 8
         private const val COMPARE_MS = 6_000L
         private const val MUCH = 15_000_000L
         private const val MOST_SWAPS = 10

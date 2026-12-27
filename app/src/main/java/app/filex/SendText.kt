@@ -23,9 +23,7 @@ class SendClipboardActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || done) return
         done = true
-        val clip = getSystemService(ClipboardManager::class.java).primaryClip
-        val text = (0 until (clip?.itemCount ?: 0)).firstNotNullOfOrNull { clip?.getItemAt(it)?.text?.toString()?.takeIf(String::isNotBlank) }
-        (application as FilexApp).engine.sendClip(text.orEmpty())
+        (application as FilexApp).engine.sendClipboard()
         finish()
     }
 }

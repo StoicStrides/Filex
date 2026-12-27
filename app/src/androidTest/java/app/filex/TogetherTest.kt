@@ -1,0 +1,184 @@
+package app.filex
+
+import android.Manifest
+import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.ParcelFileDescriptor
+import androidx.core.content.FileProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import app.filex.core.Carrier
+import app.filex.core.Itself
+import app.filex.core.Lan
+import app.filex.core.LinkState
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.random.Random
+
+/** The phone app on a real Android, with a computer nearby: the queue, the clipboard and passing on a new version. */
+class TogetherTest {
+    @get:Rule val allowed: GrantPermissionRule = GrantPermissionRule.grant(
+        Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN,
+        Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.ACCESS_MEDIA_LOCATION,
+    )
+    private val tools = InstrumentationRegistry.getInstrumentation()
+    private val app = tools.targetContext.applicationContext as FilexApp
+    private val pc = NearbyPc(app)
+    private val s get() = app.engine.state.value
+    private val board = app.getSystemService(ClipboardManager::class.java)
+    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(tools.uiAutomation.executeShellCommand(command)).bufferedReader().readText()
+    private fun main(f: Engine.() -> Unit) = tools.runOnMainSync { app.engine.f() }
+    private fun until(what: String, seconds: Int = 30, f: () -> Boolean) {
+        val end = System.nanoTime() + seconds * 1_000_000_000L
+        while (!f()) if (System.nanoTime() > end) throw AssertionError("never happened: $what, with ${s.words()} ${s.queue} ${s.notice}") else Thread.sleep(50)
+    }
+    private fun show() = shell("am start -n ${app.packageName}/.MainActivity")
+
+    @Before fun open() {
+        Lan.allowLoopback = true
+        show()
+        until("the screen is there") { s.allowed }
+        main { readNewsIfAny(); pairPc() }
+        pc.on { hub.start(); hub.pair(true) }
+        until("the code") { s.scene == Scene.CODE }
+        main { answerCode(true) }
+        until("paired") { s.computers.singleOrNull()?.name == "Desk" }
+    }
+    private fun Engine.readNewsIfAny() { if (state.value.news.isNotEmpty()) readNews() }
+
+    @After fun close() {
+        pc.on { hub.stop() }
+        main { cancel(); finish(); clearFiles(); setSendsClips(false); forgetPcs() }
+        Lan.allowLoopback = false
+    }
+
+    private fun file(name: String, size: Int): Pair<android.net.Uri, ByteArray> {
+        val bytes = Random.nextBytes(size)
+        val f = File(app.cacheDir, "clip/$name").apply { parentFile!!.mkdirs(); writeBytes(bytes) }
+        return FileProvider.getUriForFile(app, "${app.packageName}.files", f) to bytes
+    }
+
+    @Test fun whatIsPickedMeanwhileGoesNext() {
+        val desk = s.computers.single().id
+        val (movie, first) = file("movie.mp4", 40_000_000)
+        val rest = List(3) { file("$it.jpg", 2_000_000) }
+        main { add(listOf(movie)) }
+        until("chosen") { s.files.size == 1 && !s.adding }
+        main { arm(desk); settle(true); send() }
+        until("on its way") { (s.progress?.doneBytes ?: 0) > 1_000_000 }
+        for ((uri, _) in rest) {
+            main { add(listOf(uri)) }
+            until("picked") { s.next != null }
+            main { queue.pick(state.value.targets.first { it.id == desk }) }
+            // It asks which folder, like it always does for a computer.
+            until("where") { s.nextGoing != null }
+            main { queue.putIn(state.value.next!!.files, "m"); queue.settle() }
+        }
+        assertEquals(3, s.queue.size)
+        main { queue.take(state.value.queue[1].id) }
+        // It goes on without the screen.
+        shell("am stack remove ${app.getSystemService(ActivityManager::class.java).appTasks.single().taskInfo!!.taskId}")
+        until("both of the others", 60) { pc.saved.size == 3 }
+        assertArrayEquals(first, pc.saved["movie.mp4"])
+        assertArrayEquals(rest[0].second, pc.saved["0.jpg"])
+        assertArrayEquals(rest[2].second, pc.saved["2.jpg"])
+        assertEquals("m", pc.places["2.jpg"])
+        until("nothing left") { s.queue.isEmpty() && s.files.isEmpty() && s.progress?.finished != false }
+        show()
+    }
+
+    @Test fun picturesAndFilesGoFromClipboardToClipboard() {
+        pc.pace = 1_000_000
+        val picture = Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).apply { for (x in 0 until 300) for (y in 0 until 200) setPixel(x, y, Random.nextInt() or (0xFF shl 24)) }
+        val png = ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        pc.on { carrier.send(Carrier.picture(png, "Picture.png"), hub.ready.map { it.link }) }
+        // The clipboard can only be read while Filex is on the screen.
+        fun clip(): ClipData? { var c: ClipData? = null; tools.runOnMainSync { c = board.primaryClip }; return c }
+        until("a picture on this clipboard") { clip()?.getItemAt(0)?.uri != null }
+        val uri = clip()!!.getItemAt(0).uri
+        assertEquals("image/png", app.contentResolver.getType(uri))
+        val got = app.contentResolver.openInputStream(uri)!!.use(BitmapFactory::decodeStream)
+        assertTrue(picture.sameAs(got))
+
+        // Files are saved, in the folder they came in.
+        val song = Random.nextBytes(500_000)
+        val folder = File(app.cacheDir, "Together").apply { deleteRecursively(); mkdirs() }
+        File(folder, "a.pdf").writeBytes(song)
+        File(folder, "b.txt").writeText("hello")
+        pc.on { carrier.send(Carrier.files(listOf(folder))!!, hub.ready.map { it.link }) }
+        until("saved") { s.recent.firstOrNull()?.files?.size == 2 }
+        val recent = s.recent.first()
+        assertEquals("Desk", recent.from)
+        assertEquals(setOf("a.pdf", "b.txt"), recent.files.map { it.name }.toSet())
+        val saved = android.net.Uri.parse(recent.files.first { it.name == "a.pdf" }.ref)
+        assertArrayEquals(song, app.contentResolver.openInputStream(saved)!!.use { it.readBytes() })
+        assertTrue("it isn't a transfer", s.received.isEmpty() && s.progress == null)
+        recent.files.forEach { app.contentResolver.delete(android.net.Uri.parse(it.ref), null, null) }
+
+        // What's copied here goes when Filex opens, once, and only if that's turned on.
+        fun leave() { shell("input keyevent HOME"); Thread.sleep(1_500) }
+        fun back() { show(); Thread.sleep(2_500) }
+        tools.runOnMainSync { board.setPrimaryClip(ClipData.newPlainText("x", "not yet")) }
+        leave(); back()
+        assertEquals(null, pc.copied)
+        main { setSendsClips(true) }
+        leave(); back()
+        assertEquals("what was there before stays here", null, pc.copied)
+        Thread.sleep(50)
+        tools.runOnMainSync { board.setPrimaryClip(ClipData.newPlainText("x", "from the phone")) }
+        leave(); show()
+        until("copied") { pc.copied == "from the phone" }
+        pc.copied = null
+        leave(); back()
+        assertEquals("only once", null, pc.copied)
+        val (photo, bytes) = file("photo.jpg", 300_000)
+        tools.runOnMainSync { board.setPrimaryClip(ClipData.newUri(app.contentResolver, "x", photo)) }
+        leave(); show()
+        until("a picture on the computer") { pc.goods?.singleOrNull()?.name == "photo.jpg" }
+        assertArrayEquals(bytes, pc.goods!!.single().readBytes())
+        // What a computer put there doesn't go back.
+        pc.goods = null
+        pc.on { hub.clip("from the desk") }
+        until("text here") { clip()?.getItemAt(0)?.text == "from the desk" }
+        pc.copied = null
+        leave(); back()
+        assertEquals(null, pc.copied)
+    }
+
+    @Test fun aNewVersionComesFromTheComputer() {
+        pc.pace = 1_000_000
+        val me = itself(app)
+        val own = me.own()!!
+        assertTrue("this phone can pass its own version on", own.length() > 1_000_000 && me.real(own, me.build))
+        assertFalse(me.real(own, me.build + 1))
+        // The same but damaged, and an app that isn't Filex.
+        val broken = File(app.cacheDir, "broken.apk").apply { writeBytes(own.readBytes().also { it[it.size / 2]++; it[it.size / 3]++ }) }
+        val other = File(app.packageManager.getApplicationInfo("com.android.settings", 0).sourceDir)
+        assertFalse(me.real(other, app.packageManager.getPackageInfo("com.android.settings", 0).longVersionCode.toInt()))
+        // One that says it's newer, but isn't what it says, never gets as far as Android's installer.
+        val updates = File(app.filesDir, "updates")
+        pc.on { offers(Itself("android", me.build + 5, { broken }, { _, _ -> true }, {})) }
+        until("it's offered") { s.update?.build == me.build + 5 }
+        main { update() }
+        until("thrown away") { s.notice?.contains("damaged") == true }
+        assertEquals(emptyList<String>(), updates.list()!!.toList())
+        assertEquals(null, s.update)
+        // A real one opens Android's own question.
+        me.install(File(updates, "android-${me.build + 1}.apk").also { own.copyTo(it, overwrite = true) })
+        until("Android asks") { "packageinstaller" in shell("dumpsys activity activities | grep -i resumedactivity").lowercase() }
+        shell("input keyevent BACK")
+        updates.listFiles()!!.forEach { it.delete() }
+        show()
+    }
+}

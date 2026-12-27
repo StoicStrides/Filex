@@ -83,6 +83,11 @@ class WindowPictures {
         },
         "r-into" to DeskState(link = ready, devices = listOf(phone), via = 1, folder = folder, places = places, peer = stage, speed = 48_000_000, progress = Progress(false, 70, 700_000_000, 31, 0, 310_000_000, parts = parts, now = 1)),
         "s-out" to DeskState(link = ready, devices = listOf(phone.copy(peer = "x")), via = 1, files = picked, spots = mapOf("x" to listOf(app.filex.core.Spot("", "Filex")) + places.map { it.spot }), speed = 48_000_000, progress = Progress(true, 70, 700_000_000, 31, 0, 310_000_000, parts = parts, now = 1)),
+        "u-update" to DeskState(link = ready, devices = listOf(phone, laptop), hasPc = true, update = app.filex.core.Update(56)),
+        "v-news" to DeskState(link = ready, devices = listOf(phone), news = app.filex.core.News.read(File("../shared/news/news.txt").readLines().asSequence(), computer = true).take(1)),
+        "w-next" to DeskState(link = ready, devices = listOf(phone, laptop), files = picked, progress = running, next = app.filex.Next(picked)),
+        "x-direct" to DeskState(link = ready, people = listOf(nick.copy(straight = true)), via = -1, peer = stage, progress = running.copy(sending = false), speed = 12_000_000),
+        "y-for all" to DeskState(link = ready, forAll = File("Filex-all.zip")),
         "p-idle" to DeskState(link = ready, devices = listOf(phone, laptop), hasPc = true, recent = recent),
         "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
     )

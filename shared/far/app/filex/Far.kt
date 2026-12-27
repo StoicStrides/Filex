@@ -13,6 +13,7 @@ import app.filex.core.Progress
 import app.filex.core.Protocol
 import app.filex.core.Radio
 import app.filex.core.Stage
+import app.filex.core.Straight
 import app.filex.core.Streams
 import app.filex.core.Trust
 import app.filex.core.marked
@@ -110,6 +111,9 @@ class Far(
     private val asks: (peer: String) -> Boolean = { true },
     /** Where files wait while Filex isn't running. */
     private val shelf: Shelf? = null,
+    /** The shorter way, and who the person allows that with. */
+    private val straight: Straight? = null,
+    private val goesStraight: (peer: String) -> Boolean = { false },
 ) {
     /**
      * One person, with a number below zero. Computers have the ones above. With a [code], it's someone who
@@ -203,6 +207,7 @@ class Far(
             disk(peer), this, NoWifi, main, now, watch, quietMs,
             direct = true, pairsByItself = false, free = { code == null && free(id) }, far = true,
             asks = { code != null || asks(peer) }, dial = if (answers || code != null) null else { lane -> node.dial(Onion.address(seed() ?: throw IOException("forgotten")), 30, lane) },
+            straight = straight.takeIf { code == null }, goesStraight = { goesStraight(peer) },
         )
         private var door: AutoCloseable? = null
         private var searching = false

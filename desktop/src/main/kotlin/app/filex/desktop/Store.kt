@@ -75,6 +75,9 @@ class Store(private val home: File) : Peers {
 
     private fun text(key: String): String? = p.getProperty(key)
 
+    /** Whether Filex was on this computer before. Versions up to 55 didn't say which one it was. */
+    private val before = text("id") != null
+
     override val myId: String = text("id") ?: Protocol.hex(Handshake.random(8)).also { save { setProperty("id", it) } }
     private val ownName: String = (System.getenv("COMPUTERNAME") ?: runCatching { InetAddress.getLocalHost().hostName }.getOrNull())
         .orEmpty().take(40).ifBlank { "Computer" }
@@ -89,6 +92,16 @@ class Store(private val home: File) : Peers {
     fun setName(id: String, name: String) = save { Place.name(name).let { if (it.isEmpty()) remove("nick:$id") else setProperty("nick:$id", it) } }
     override fun remember(id: String, secret: ByteArray) = save { setProperty("peer:$id", Protocol.hex(secret)) }
     override fun rename(id: String, name: String) = save { setProperty("name:$id", name) }
+    /** Whether pictures and files go across as well, and not only text. */
+    var sharesAll: Boolean
+        get() = text("sharesAll") == "true"
+        set(v) = save { setProperty("sharesAll", v.toString()) }
+
+    /** The latest version that the person has seen the changes of. Null when nothing was here before this one. */
+    var newsRead: Int?
+        get() = text("newsRead")?.toIntOrNull() ?: 55.takeIf { before }
+        set(v) = save { if (v == null) remove("newsRead") else setProperty("newsRead", "$v") }
+
     fun forgetAll() = save { stringPropertyNames().filter { k -> OTHERS.any(k::startsWith) || k == "address" }.forEach(::remove) }
 
     /** Everyone that this computer is paired with, and which of them are computers. */
@@ -106,7 +119,12 @@ class Store(private val home: File) : Peers {
         setProperty("far:$id", on.toString())
         // Has to be asked about again after that.
         if (!on) remove("noask:$id")
+        if (!on) remove("straight:$id")
     }
+
+    /** Who files may go straight to, without Tor. */
+    fun isStraight(id: String) = text("straight:$id") == "true"
+    fun setStraight(id: String, on: Boolean) = save { setProperty("straight:$id", on.toString()) }
 
     /** Whose files are saved without asking. */
     fun isNoAsk(id: String) = text("noask:$id") == "true"
@@ -194,7 +212,7 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "noclips:", "picks:", "spots:", "went:", "nick:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "straight:", "noclips:", "picks:", "spots:", "went:", "nick:")
     }
 }
 

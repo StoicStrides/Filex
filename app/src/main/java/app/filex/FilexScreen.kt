@@ -2,6 +2,7 @@ package app.filex
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -124,7 +125,9 @@ class Actions(
     val setFarMobile: (Boolean) -> Unit = {},
     val setFarAlways: (Boolean) -> Unit = {},
     val setNoAsk: (String, Boolean) -> Unit = { _, _ -> },
+    val setStraight: (String, Boolean) -> Unit = { _, _ -> },
     val setTakesClips: (Boolean) -> Unit = {},
+    val setSendsClips: (Boolean) -> Unit = {},
     val addClipTile: () -> Unit = {},
     val pairPc: () -> Unit = {},
     val stopPairingPc: () -> Unit = {},
@@ -151,6 +154,12 @@ class Actions(
     val openRecent: (Kept) -> String? = { null },
     val showRecent: (Kept) -> String? = { null },
     val clearRecent: () -> Unit = {},
+    /** Gets the newer version, or installs it. */
+    val update: () -> Unit = {},
+    val readNews: () -> Unit = {},
+    /** Whether a download for every device is for updating them, or just a file. */
+    val passOn: (Boolean) -> Unit = {},
+    val queue: QueueActions = QueueActions(),
     val feel: Feel = object : Feel {},
 )
 
@@ -178,6 +187,9 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     val scene = s.scene
     var settings by rememberSaveable { mutableStateOf(false) }
     var recent by rememberSaveable { mutableStateOf(false) }
+    var queue by rememberSaveable { mutableStateOf(false) }
+    val moving = scene == Scene.SENDING || scene == Scene.GETTING
+    LaunchedEffect(moving) { if (!moving) queue = false }
     val theirs = scene == Scene.PEER_ARMED || scene == Scene.ASKED || scene == Scene.GETTING || scene == Scene.GOT
     // The sender's colours flow into the phone that receives.
     val colors = if (theirs && s.peerGlow.size == 4) s.peerGlow.map { Color(it) } else s.look.colors
@@ -339,9 +351,9 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
                 Words(s, scene)
                 if (scene == Scene.GOT) Arrived(s, act)
-                if (scene == Scene.IDLE || scene == Scene.CHOSEN) Waiting(s, act)
+                if (scene == Scene.IDLE || scene == Scene.SEARCHING && s.queue.isNotEmpty() || scene == Scene.CHOSEN) Waiting(s, act)
                 Spacer(Modifier.height(22.dp))
-                Controls(s, scene, act) { launchFiles(-high) }
+                Controls(s, scene, act, { queue = true }) { launchFiles(-high) }
                 Spacer(Modifier.height(14.dp))
             }
             // Nobody nearby and no computer, so this phone keeps looking.
@@ -375,6 +387,25 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
     if (settings) Settings(s, act) { settings = false }
     if (s.asksFolder) Where(s, act)
+    val queues = queue && moving || s.next != null
+    BackHandler(queues) { if (s.next != null) act.queue.clear() else queue = false }
+    AnimatedVisibility(queues, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+        QueueSheet(s.queue, s.next, s.nextGoing, s.targets.filter { it.id != Target.SEVERAL }, { s.near(it) != null }, act.feel, act.queue, Modifier.safeDrawingPadding(), { queue = false }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { Big("Photos", act.feel, onClick = act.pickMedia) }
+                Box(Modifier.weight(1f)) { Big("Files", act.feel, main = false, onClick = act.pickFiles) }
+                Box(Modifier.weight(1f)) { Big("Folder", act.feel, main = false, onClick = act.pickFolder) }
+            }
+        }
+    }
+    if (s.forAll != null) {
+        BackHandler { act.passOn(false) }
+        ForAll(act.feel, Modifier.safeDrawingPadding(), act.passOn)
+    }
+    val news = remember { s.news }
+    val shown = s.news.isNotEmpty() && s.home
+    BackHandler(shown, act.readNews)
+    AnimatedVisibility(shown, enter = fadeIn(), exit = fadeOut()) { NewsSheet(news, "0.6", act.feel, Modifier.safeDrawingPadding(), act.readNews) }
     if (recent) Recents(s, act) { recent = false }
 }
 
@@ -458,6 +489,9 @@ private fun Arrived(s: UiState, act: Actions) {
 private fun Waiting(s: UiState, act: Actions) {
     val tone = LocalTone.current
     val rows = s.people.filter { it.waiting > 0 }
+    if (s.queue.isNotEmpty()) Column(Modifier.padding(top = 18.dp).heightIn(max = 150.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+        QueueRows(s.queue, { s.near(it) != null }, moving = false, act.feel, act.queue)
+    }
     if (rows.isEmpty()) return
     Column(
         Modifier.padding(top = 18.dp).fillMaxWidth().heightIn(max = 150.dp).clip(RoundedCornerShape(22.dp))
@@ -475,12 +509,13 @@ private fun Waiting(s: UiState, act: Actions) {
 }
 
 @Composable
-private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> Unit) {
+private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, launchFiles: () -> Unit) {
     val feel = act.feel
     // Goes back to how it was once something has been added.
     var adding by rememberSaveable(s.files.size) { mutableStateOf(false) }
     BackHandler(adding && s.choosing) { adding = false }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+        Newer(s.update.takeIf { s.home }, feel, act.update)
         when (scene) {
             Scene.PERMISSION -> Big("Allow", feel, onClick = act.allow)
             Scene.CODE -> {
@@ -508,7 +543,10 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 if (s.friends.any { it.progress != null && it.open }) Big("Try again", feel, onClick = act.shareAgain)
                 Big("Done", feel, main = s.friends.none { it.progress != null && it.open }, onClick = act.disperse)
             }
-            Scene.SENDING, Scene.GETTING, Scene.SHARING -> Big("Cancel", feel, main = false, onClick = act.cancel)
+            Scene.SENDING, Scene.GETTING, Scene.SHARING -> {
+                if (scene != Scene.SHARING) QueueButton(s.queue, feel, queue)
+                Big("Cancel", feel, main = false, onClick = act.cancel)
+            }
             Scene.GOT -> if (s.moving != null) Spacer(Modifier.height(58.dp)) else {
                 val m = s.moved
                 if (m == null) {

@@ -1,0 +1,12 @@
+# What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
+# the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[56]
+Your devices can update each other. When one has a newer Filex, the rest get an Update button, nearby or far away.
+PC: Drop the Filex-all download on Filex to update this PC and pass the right version on to your other devices.
+Phone: Pick the Filex-all download under Files to update this phone and pass the right version on to your other devices.
+Send something else while files are on their way. It waits in a queue and goes by itself.
+Far away can be much faster with Direct. It’s under Far away in Settings, and both of you have to turn it on.
+PC: Copy pictures and files to your other devices, not only text. Turn on “Send everything” in Settings.
+Phone: Pictures copied on your PC can be pasted here. What you copy here can go to your PC when you open Filex, if you turn that on in Settings.
+PC: Choose files now opens the normal Windows window.
+Colours, glow and theme are at the bottom of Settings.

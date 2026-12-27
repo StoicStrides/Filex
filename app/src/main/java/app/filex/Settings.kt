@@ -110,7 +110,6 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().imePadding(),
         Arrangement.spacedBy(12.dp),
     ) {
-        LookSettings(look, act.feel, haptics = true, act.setLook)
         Heading("Where to save")
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
             for (kind in Kind.entries) Row(
@@ -129,8 +128,8 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Heading("Far away")
         if (s.people.isNotEmpty()) {
-            FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk)
-            Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk, act.setStraight)
+            Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices. The same goes for Direct.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             if (s.people.any { it.on }) {
                 Choice(listOf("Wi-Fi only" to false, "Mobile data too" to true), s.farMobile, act.feel, act.setFarMobile)
                 Choice(listOf("While Filex is open" to false, "Always" to true), s.farAlways, act.feel, act.setFarAlways)
@@ -154,19 +153,26 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
                 "Staying connected lets your computers send files and copied text at any time. Android shows a notification while it does.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
-            Heading("Text copied on a computer")
-            Choice(listOf("Ignore" to false, "Copy it here too" to true), s.takesClips, act.feel, act.setTakesClips)
+            Heading("Copied on this phone")
+            Choice(listOf("Send with the tile" to false, "Also when Filex opens" to true), s.sendsClips, act.feel, act.setSendsClips)
             Text(
-                "This has to be on in Filex on the computer as well. To send text from here, copy it and tap the Send clipboard tile, or select it and choose Send to PC.",
+                "Android only lets Filex see what you copy while it's on the screen. For text there's also Send to PC, in the menu where Copy is.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
             Big("Add the Send clipboard tile", act.feel, main = false, onClick = act.addClipTile)
+            Heading("Copied on a computer")
+            Choice(listOf("Ignore" to false, "Copy it here too" to true), s.takesClips, act.feel, act.setTakesClips)
+            Text(
+                "This has to be on in Filex on the computer as well. Text and pictures can be pasted here. Files are saved.",
+                color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
+            )
         }
         Big(if (s.hasPc) "Pair another computer" else "Pair a computer", act.feel, main = false) { act.pairPc(); close() }
         Big("Add to Quick Settings", act.feel, main = false, onClick = act.addTile)
         Big("Pair another phone", act.feel, main = false) { act.pairNew(); close() }
         Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired phones", act.feel) { act.forgetAll(); close() } }
         if (s.hasPc) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all computers", act.feel) { act.forgetPcs(); close() } }
+        LookSettings(look, act.feel, haptics = true, act.setLook)
         Text(
             "Filex ${s.version}. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(bottom = 18.dp),
             color = tone.soft, fontSize = 13.sp, textAlign = TextAlign.Center,
