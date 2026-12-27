@@ -49,6 +49,7 @@ class WindowPictures {
     private val nick = Person("n", "Nick's S23 Ultra", -1, LinkState.Ready("Nick's S23 Ultra", true))
     private val mum = Person("m", "Mum", -2)
 
+    private val parts = listOf(app.filex.core.Part("0", "image", 12, 120_000_000, 12, 120_000_000), app.filex.core.Part("1", "", 40, 400_000_000, 19, 190_000_000), app.filex.core.Part("", "", 18, 180_000_000))
     private val recent = System.currentTimeMillis().let { now ->
         fun f(name: String, dir: String = "") = app.filex.core.Kept("/$name", name, dir = dir)
         listOf(
@@ -72,8 +73,16 @@ class WindowPictures {
         "k-didn't make it" to DeskState(link = ready, people = listOf(nick.copy(waiting = 1, stuck = running.copy(outcome = Outcome.DONE, failedFiles = 1))), via = -1, progress = running.copy(outcome = Outcome.DONE, doneFiles = 2, failedFiles = 1), farPossible = true, tor = 100),
         "l-stuck" to DeskState(link = ready, devices = listOf(phone), people = listOf(nick.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)), mum.copy(waiting = 2)), hasPc = true, farPossible = true, tor = 14, trouble = app.filex.Trouble.BLOCKED),
         "m-quitting" to DeskState(link = ready, files = picked, progress = running, speed = 48_000_000, quitting = true),
-        "n-places" to DeskState(link = ready, people = listOf(nick.copy(name = "Desktop", computer = true)), files = picked, to = -1, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100, spots = mapOf(nick.peer to places.map { it.spot }), spot = "1"),
+        "n-places" to DeskState(link = ready, people = listOf(nick.copy(name = "Desktop", computer = true)), files = picked, to = -1, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100, spots = mapOf(nick.peer to listOf(app.filex.core.Spot("", "Filex")) + places.map { it.spot }), settled = true, put = mapOf(picked[0].ref to "0")),
         "o-arrived" to DeskState(link = ready, devices = listOf(phone), via = 1, progress = Progress(false, 2, 9_000_000, 2, 0, 9_000_000, Outcome.DONE), received = listOf(Arrival(File("/home/me/Memories/beach.jpg")), Arrival(File("/home/me/Downloads/Filex/notes.pdf"))), places = places),
+        "q-where" to (listOf("a.jpg", "b.jpg", "c.dng", "film.mov", "essay.docx", "notes.pdf").map { app.filex.core.OutFile(File(it), it, "", 9_000_000) } to listOf(app.filex.core.Spot("", "Filex")) + places.map { it.spot }).let { (all, spots) ->
+            DeskState(link = ready, people = listOf(nick.copy(name = "Desktop", computer = true)), files = all, to = -1, farPossible = true, tor = 100, spots = mapOf(nick.peer to spots), went = mapOf(nick.peer to mapOf("ALL" to "0")))
+        },
+        "t-split" to (listOf("a.jpg", "b.jpg", "c.dng", "film.mov", "essay.docx", "notes.pdf").map { app.filex.core.OutFile(File(it), it, "", 9_000_000) } to listOf(app.filex.core.Spot("", "Filex")) + places.map { it.spot }).let { (all, spots) ->
+            DeskState(link = ready, people = listOf(nick.copy(name = "Desktop", computer = true)), files = all, to = -1, farPossible = true, tor = 100, spots = mapOf(nick.peer to spots), went = mapOf(nick.peer to mapOf("PHOTOS" to "0", "DOCUMENTS" to "1")))
+        },
+        "r-into" to DeskState(link = ready, devices = listOf(phone), via = 1, folder = folder, places = places, peer = stage, speed = 48_000_000, progress = Progress(false, 70, 700_000_000, 31, 0, 310_000_000, parts = parts, now = 1)),
+        "s-out" to DeskState(link = ready, devices = listOf(phone.copy(peer = "x")), via = 1, files = picked, spots = mapOf("x" to listOf(app.filex.core.Spot("", "Filex")) + places.map { it.spot }), speed = 48_000_000, progress = Progress(true, 70, 700_000_000, 31, 0, 310_000_000, parts = parts, now = 1)),
         "p-idle" to DeskState(link = ready, devices = listOf(phone, laptop), hasPc = true, recent = recent),
         "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
     )
@@ -105,7 +114,7 @@ class WindowPictures {
         }
         if ('9' !in which) return
         val scene = ImageComposeScene(480, 2350, Density(1f)) {
-            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, sorts = mapOf(Sort.PHOTOS to places[0].folder, Sort.VIDEOS to places[2].folder), places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
+            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, myName = "DESKTOP-4F2K", places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
         }
         for (t in 0..20) scene.render(t * 100_000_000L).close()
         File(out, "9-settings.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)

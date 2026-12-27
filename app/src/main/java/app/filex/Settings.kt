@@ -34,6 +34,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.filex.core.BumpDetector
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +68,22 @@ fun Settings(s: UiState, act: Actions, close: () -> Unit) {
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = tone.back) {
         SettingsContent(s, act, close)
     }
+}
+
+/** Which folder on the computer the files go to. Swiping it away goes with what it says. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Where(s: UiState, act: Actions) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    ModalBottomSheet({ act.settle(true) }, sheetState = sheet, containerColor = LocalTone.current.back) {
+        WhereContent(s, act) { scope.launch { sheet.hide() }.invokeOnCompletion { act.settle(true) } }
+    }
+}
+
+@Composable
+fun WhereContent(s: UiState, act: Actions, done: () -> Unit = { act.settle(true) }) = Box(Modifier.padding(horizontal = 24.dp).padding(bottom = 18.dp).navigationBarsPadding()) {
+    FolderChoice(s.other, s.files, s.going, act.feel, act.putIn, done, most = (LocalConfiguration.current.screenHeightDp * 0.5f).dp)
 }
 
 /** What arrived lately. */
@@ -87,7 +107,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
     val tone = LocalTone.current
     val look = s.look
     Column(
-        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding(),
+        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).navigationBarsPadding().imePadding(),
         Arrangement.spacedBy(12.dp),
     ) {
         LookSettings(look, act.feel, haptics = true, act.setLook)
@@ -117,6 +137,9 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
             }
         }
         Big("Pair far away", act.feel, main = false) { act.meet(); close() }
+        Heading("Names")
+        Names(s.myName, s.people, computer = false, act.call)
+        Text("Tap a name to change it.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Heading("How hard to bump")
         Choice(
             listOf("Gentle" to BumpDetector.GENTLE, "Normal" to BumpDetector.NORMAL, "Firm" to BumpDetector.FIRM),

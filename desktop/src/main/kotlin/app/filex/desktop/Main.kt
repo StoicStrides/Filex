@@ -231,15 +231,14 @@ private fun run(desk: Desk, show: File, quit: File, quiet: Boolean) = applicatio
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
-                sortInto = { sort, place -> desk.setFolderFor(sort, place?.folder) },
                 addPlace = { pickFolder(window, desk.state.folder, "Add a folder", "Use this folder")?.let(desk::addPlace) },
-                renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, pickSpot = desk::pickSpot,
+                renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, putIn = desk::putIn, settle = desk::settle, call = desk::call,
                 move = { to -> (to?.let { it.spot.name to it.folder } ?: pickFolder(window, desk.state.folder, "Move to", "Move here")?.let { it.name to it })?.let { (name, folder) -> desk.move(name, folder) } },
                 open = ::openFile,
                 openRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { openFile(File(k.ref)) } },
-                showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showInFolder(File(k.ref)) } },
+                showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showLike(File(k.ref)) } },
                 clearRecent = desk::clearRecent,
-                showFolder = { showInFolder(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
+                showFolder = { showLike(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }
         Box(Modifier.fillMaxSize().dragAndDropTarget({ e -> e.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }, drop)) {
@@ -273,16 +272,6 @@ private fun pickFolders(window: Frame, now: File, title: String, yes: String, ma
         dialogTitle = title
         isMultiSelectionEnabled = many
         if (showDialog(window, yes) != JFileChooser.APPROVE_OPTION) emptyList() else if (many) selectedFiles.toList() else listOf(selectedFile)
-    }
-}
-
-private fun showInFolder(f: File) {
-    runCatching {
-        if (System.getProperty("os.name").startsWith("Windows") && f.exists()) {
-            ProcessBuilder("explorer.exe", "/select,${f.absolutePath}").start()
-        } else {
-            Desktop.getDesktop().open(if (f.isDirectory) f else f.parentFile)
-        }
     }
 }
 

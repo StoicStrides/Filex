@@ -3,6 +3,9 @@ import pathlib
 import sys
 import xml.etree.ElementTree as ET
 
+# Windows can't write everything otherwise.
+sys.stdout.reconfigure(encoding="utf-8")
+
 ran = skipped = 0
 for path in pathlib.Path(sys.argv[1]).rglob("*.xml"):
     for case in ET.parse(path).getroot().iter("testcase"):

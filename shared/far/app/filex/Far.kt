@@ -504,6 +504,7 @@ class Far(
     fun person(peer: String) = people[peer]
 
     fun tellSpots() = people.values.forEach { it.link.tellSpots() }
+    fun tellName() = people.values.forEach { it.link.tellName() }
 
     /** Something else has ended, so what people agreed to can start. */
     fun go() = people.values.forEach { it.link.session?.go() }

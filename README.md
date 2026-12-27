@@ -31,6 +31,9 @@ it, so say yes when it asks the first time. In a folder that you picked yourself
 
 Your paired devices also show up by name in Android's share menu. Once files are on their way, Filex can be swiped away.
 
+Every device can have another name: in **Settings**, under **Names**, tap one to change it. The first one is what this
+device is called on the others.
+
 Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
 ## With a Windows PC
@@ -52,10 +55,10 @@ PC, Filex can start along with Windows.
 **From one PC to another:** in Settings, click **Pair another PC** on both, and check that both show the same code.
 If Windows asks, allow Filex. When there's more than one device around, pick who gets the files.
 
-**Where files go:** in Settings on the PC, add folders like "Memories" or "Uni work", and turn on whether photos, videos or
-music go there by themselves. Under **Who can pick a folder**, turn on the devices that may choose one of them when they send
-something, nearby or far away, even while the PC is off. That counts more than the type, and they only see the names. If a
-folder is on a drive that isn't there, the files go where everything else goes.
+**Where files go:** in Settings on the PC, add folders like "Memories" or "Uni work", and turn on who can pick one. When
+one of those devices picks this PC, nearby or far away and even while it's off, it asks which folder the files go to: all of
+them at once, or split up by type, by format or one by one. It starts with what was picked the last time, and only sees the
+names. If a folder is on a drive that isn't there, the files go to the usual one.
 
 **Copied text:** in Settings on the PC, choose **Send it to my devices**. Another PC needs that on too. Below it, turn off
 any device that shouldn't get it. From the phone it takes one tap,

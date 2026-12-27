@@ -27,6 +27,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -59,12 +64,14 @@ data class Target(val id: Int, val name: String, val words: String, val there: B
 }
 
 /** What a circle has in it. */
-internal enum class Mark { LETTER, SCREEN, SEVERAL }
+internal enum class Mark { LETTER, SCREEN, SEVERAL, FOLDER }
 
 /** A circle with a name below it. [share] is how far its files have come, while they're on their way. */
 internal class Spot(
     val name: String, val words: String, val mark: Mark = Mark.LETTER, val lit: Boolean = true, val quiet: Boolean = false,
     val share: Float? = null, val done: Boolean = false, val enabled: Boolean = true,
+    /** How many files have landed in it. It gives a little with each one. */
+    val landed: Int = 0,
 )
 
 /** Where the middle of each circle goes, for [n] of them: up to four in an arc, and as many rows as it takes. */
@@ -108,6 +115,15 @@ internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Fee
         size.animateTo(1.18f, tween(110))
         size.animateTo(1f, spring(0.35f, 420f))
     }
+    var bounced by remember { mutableStateOf(0L) }
+    LaunchedEffect(f.landed) {
+        // Lots of small ones at once would only make it shiver.
+        val now = System.nanoTime() / 1_000_000
+        if (f.landed == 0 || f.done || now - bounced < 260) return@LaunchedEffect
+        bounced = now
+        size.animateTo(1.1f, tween(80))
+        size.animateTo(1f, spring(0.4f, 500f))
+    }
     val float by rememberInfiniteTransition("float").animateFloat(0f, 1f, infiniteRepeatable(tween(3200 + 420 * index, easing = LinearEasing)), "float")
     val lit by animateFloatAsState(if (f.lit) 1f else 0.38f, tween(250), label = "lit")
     val full by animateFloatAsState(if (f.done) 1f else 0f, tween(320), label = "full")
@@ -132,7 +148,7 @@ internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Fee
                 if (full > 0) drawCircle(Brush.linearGradient(listOf(color, second)), r * full, alpha = full)
                 drawCircle(color.copy(alpha = if (f.share != null) 0.25f else 0.9f), r, style = Stroke(line))
                 if (f.share != null) drawArc(color, -90f, 360f * share, false, Offset(center.x - r, center.y - r), Size(2 * r, 2 * r), style = Stroke(line * 1.4f, cap = StrokeCap.Round))
-                if (full > 0) tick(full) else if (f.mark == Mark.SCREEN) screen(tone.ink) else if (f.mark == Mark.SEVERAL) several(colors)
+                if (full > 0) tick(full) else if (f.mark == Mark.SCREEN) screen(tone.ink) else if (f.mark == Mark.SEVERAL) several(colors) else if (f.mark == Mark.FOLDER) folder(tone.ink, color, second, share)
             }
             if (full < 0.5f && f.mark == Mark.LETTER) Text(f.name.take(1).uppercase(), color = tone.ink, fontSize = (big.value * 0.38f).sp, fontWeight = FontWeight.Bold)
         }
@@ -148,6 +164,31 @@ private fun DrawScope.screen(ink: Color) {
     val u = size.minDimension / 68f
     drawRoundRect(ink, center + Offset(-14f * u, -12f * u), Size(28f * u, 18f * u), CornerRadius(3.5f * u), style = Stroke(3f * u))
     drawLine(ink, center + Offset(-7f * u, 12f * u), center + Offset(7f * u, 12f * u), 3f * u, StrokeCap.Round)
+}
+
+/** A folder that fills up from the bottom, as far as [share] goes. */
+private fun DrawScope.folder(ink: Color, color: Color, second: Color, share: Float) {
+    val u = size.minDimension / 68f
+    val a = center + Offset(-15f * u, -12f * u)
+    val shape = Path().apply {
+        moveTo(a.x + 3f * u, a.y)
+        lineTo(a.x + 10f * u, a.y)
+        lineTo(a.x + 14f * u, a.y + 4.5f * u)
+        lineTo(a.x + 27f * u, a.y + 4.5f * u)
+        quadraticTo(a.x + 30f * u, a.y + 4.5f * u, a.x + 30f * u, a.y + 7.5f * u)
+        lineTo(a.x + 30f * u, a.y + 21f * u)
+        quadraticTo(a.x + 30f * u, a.y + 24f * u, a.x + 27f * u, a.y + 24f * u)
+        lineTo(a.x + 3f * u, a.y + 24f * u)
+        quadraticTo(a.x, a.y + 24f * u, a.x, a.y + 21f * u)
+        lineTo(a.x, a.y + 3f * u)
+        quadraticTo(a.x, a.y, a.x + 3f * u, a.y)
+        close()
+    }
+    if (share > 0) clipPath(shape) {
+        val top = a.y + 24f * u * (1 - share)
+        drawRect(Brush.linearGradient(listOf(second, color), Offset(a.x, a.y), Offset(a.x, a.y + 24f * u)), Offset(a.x, top), Size(30f * u, 24f * u * share))
+    }
+    drawPath(shape, ink, style = Stroke(2.8f * u, join = StrokeJoin.Round))
 }
 
 private fun DrawScope.several(colors: List<Color>) {

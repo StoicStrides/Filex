@@ -245,6 +245,10 @@ class Link(
     }
 
     /** Tells the other device about the places here, again when they've changed. */
+    fun tellName() {
+        conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.tellName()
+    }
+
     fun tellSpots() {
         conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.tellSpots()
     }
@@ -711,6 +715,8 @@ class Link(
                     NAME -> peerId?.let {
                         name = String(data).filterNot(Char::isISOControl).take(40).ifBlank { "Other phone" }
                         peers.rename(it, name)
+                        // The person here can have another name for it.
+                        peers.name(it)?.let { mine -> name = mine }
                         showReady()
                     }
                     SPOTS -> decodeSpots(data)?.let(events::onPeerSpots)
@@ -778,6 +784,13 @@ class Link(
                     if (!direct && wifi.wide) later(400, go) else main(go)
                 }
             }
+        }
+
+        /** This device has another name now, or the other one goes by another one here. */
+        fun tellName() {
+            control.post(NAME, peers.myName.toByteArray())
+            peerId?.let(peers::name)?.let { name = it }
+            showReady()
         }
 
         fun tellSpots() {

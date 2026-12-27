@@ -21,6 +21,7 @@ import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Peers
 import app.filex.core.Progress
+import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.Streams
 import org.junit.After
@@ -65,12 +66,17 @@ class SwipeTest {
         override fun secret(id: String) = secrets[id]
         override fun name(id: String): String? = null
         override fun remember(id: String, secret: ByteArray) { secrets[id] = secret }
-        override fun rename(id: String, name: String) = Unit
+        /** What the phone calls itself. */
+        @Volatile var phone: String? = null
+        override fun rename(id: String, name: String) { phone = name }
+        override fun spots(id: String) = listOf(Spot("", "Filex"), Spot("m", "Memories"))
+        val places = ConcurrentHashMap<String, String>()
         override val inbox = File(app.cacheDir, "desk")
         override val room = 10_000_000_000L
         override fun open(ref: Any): InputStream = (ref as ByteArray).inputStream()
         val saved = ConcurrentHashMap<String, ByteArray>()
         override fun save(file: File, meta: Msg.Meta): Boolean {
+            places[meta.name] = meta.place
             saved[meta.name] = file.readBytes()
             return file.length() == meta.size
         }
@@ -137,6 +143,14 @@ class SwipeTest {
         val menu = app.getSystemService(ShortcutManager::class.java)
         until("in the share menu") { menu.dynamicShortcuts.any { it.id == pc.myId && it.shortLabel == "Desk" } }
 
+        // Both can go by another name.
+        main { call(null, "Oppo") }
+        until("the computer hears about it") { pc.phone == "Oppo" }
+        main { call(pc.myId, "Big PC") }
+        until("another name here") { app.engine.state.value.computers.single().name == "Big PC" && menu.dynamicShortcuts.any { it.shortLabel == "Big PC" } }
+        main { call(null, ""); call(pc.myId, "") }
+        until("as it was") { app.engine.state.value.computers.single().name == "Desk" && pc.phone == app.engine.state.value.myName }
+
         // What it sends is in the list of recent ones, also once it's off the screen.
         pc.on { hub.ready.single().link.session!!.send(listOf("one", "two").map { OutFile(it.toByteArray(), "$it.txt", "text/plain", 3) }) }
         until("arrived") { app.engine.state.value.scene == Scene.GOT }
@@ -162,11 +176,15 @@ class SwipeTest {
         until("chosen") { app.engine.state.value.files.size == 1 }
         pc.on { hub.start() }
         until("ready to go to the computer") { app.engine.state.value.let { s -> s.armed && s.computers.any { it.id == s.via && it.peer == pc.myId } } }
+        // It asks which folder, and what's added later goes along.
+        until("it asks where") { app.engine.state.value.asksFolder }
+        main { putIn(state.value.files, "m"); settle(true) }
         photos.values.drop(1).forEach { share(it.first) }
         until("all chosen") { app.engine.state.value.files.size == 4 && !app.engine.state.value.adding }
 
         main { send() }
         until("on their way") { (app.engine.state.value.progress?.doneBytes ?: 0) > 1_000_000 }
+        assertEquals(listOf("Memories"), app.engine.state.value.stops.map { it.name })
         val task = app.getSystemService(ActivityManager::class.java).appTasks.single().taskInfo!!.taskId
         // The same as swiping it away.
         shell("am stack remove $task")
@@ -177,6 +195,7 @@ class SwipeTest {
         assertEquals(0, app.engine.state.value.progress?.failedFiles ?: 0)
         assertEquals(Outcome.DONE, app.engine.state.value.progress?.outcome ?: Outcome.DONE)
         for ((name, photo) in photos) assertArrayEquals(name, photo.second, pc.saved[name])
+        assertEquals(setOf("m"), photos.keys.map { pc.places[it] }.toSet())
         // Filex doesn't hold on to what it no longer needs.
         until("not readable any more") { uris.none { app.checkUriPermission(it, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED } }
     }

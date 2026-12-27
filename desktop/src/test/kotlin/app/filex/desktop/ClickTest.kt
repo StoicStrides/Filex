@@ -6,11 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -48,16 +48,22 @@ class ClickTest {
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { done += "clips $it" }, setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
-        showFolder = { done += "show" }, sortInto = { sort, place -> done += "$sort into ${place?.spot?.name}" }, addPlace = { done += "add place" },
+        showFolder = { done += "show" }, addPlace = { done += "add place" },
         renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" },
-        pickSpot = { done += "spot $it" }, move = { done += "move ${it?.spot?.name}" },
+        putIn = { some, spot -> done += "${some.size} into $spot" }, settle = { done += "settled $it" }, call = { who, name -> done += "call $who $name" }, move = { done += "move ${it?.spot?.name}" },
         openRecent = { done += "open ${it.name}"; app.filex.GONE.takeIf { _ -> it.name == "gone.pdf" } }, showRecent = { done += "show ${it.name}"; null }, clearRecent = { done += "clear recent" },
     )
+
+    /** What can be clicked, if the same words are in more than one place. */
+    private fun node(text: String) = rule.onAllNodesWithText(text).let { all ->
+        val n = all.fetchSemanticsNodes().map { it.config }
+        if (n.size < 2) rule.onNodeWithText(text) else all[n.indexOfLast { SemanticsActions.OnClick in it && SemanticsProperties.EditableText !in it }]
+    }
 
     /** Moves the mouse to where [text] is on the screen and clicks whatever is there. */
     private fun click(text: String) {
         rule.waitForIdle()
-        val at = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.center
+        val at = node(text).fetchSemanticsNode().boundsInRoot.center
         rule.onRoot().performMouseInput {
             moveTo(at)
             press()
@@ -154,7 +160,7 @@ class ClickTest {
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
         click("Settings")
         for ((text, what) in listOf(
-            "Ocean" to "Ocean", "Everything" to "folder", "Add a folder" to "add place", "Send it to my devices" to "clips true", "Start Filex" to "starts true",
+            "Ocean" to "Ocean", "Usual folder" to "folder", "Add a folder" to "add place", "Send it to my devices" to "clips true", "Start Filex" to "starts true",
             "Quit" to "stays false",
         )) {
             rule.onNodeWithText(text).performScrollTo()
@@ -169,31 +175,23 @@ class ClickTest {
         click("Settings")
         rule.onNodeWithText("Far away").assertDoesNotExist()
         state = state.copy(farPossible = true, people = listOf(Person("nick", "Nick")))
-        rule.onNodeWithText("Nick").performScrollTo()
+        node("Nick").performScrollTo()
         expect("far nick true", "Nick")
         rule.onNodeWithText("Don't ask").assertDoesNotExist()
         state = state.copy(people = listOf(Person("nick", "Nick", -1)))
         rule.onNodeWithText("Don't ask").performScrollTo()
         expect("no ask nick true", "Don't ask")
         state = DeskState(link = ready, sharesClips = true, people = listOf(Person("liv", "Liv")))
-        rule.onNodeWithText("Liv").performScrollTo()
+        node("Liv").performScrollTo()
         expect("copies liv false", "Liv")
     }
 
     @Test fun `places are added, named, picked and used`() {
         val places = listOf(Place(app.filex.core.Spot("1", "Memories"), File("m")), Place(app.filex.core.Spot("2", "Uni"), File("u")))
-        state = DeskState(link = ready, places = places, sorts = mapOf(Sort.VIDEOS to File("m")), people = listOf(Person("liv", "Liv")))
+        state = DeskState(link = ready, places = places, people = listOf(Person("liv", "Liv")))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
         click("Settings")
-        rule.onNodeWithText("Everything else").performScrollTo()
-        // Each folder says what goes there by itself. The first one is Memories, and the second one Uni.
-        rule.onAllNodesWithText("Videos")[0].assertIsOn()
-        rule.onAllNodesWithText("Videos")[1].assertIsOff()
-        done.clear()
-        rule.onAllNodesWithText("Videos")[0].performClick()
-        rule.onAllNodesWithText("Videos")[1].performClick()
-        assertEquals(listOf("VIDEOS into null", "VIDEOS into Uni"), done)
-        rule.onNodeWithText("Liv").performScrollTo()
+        node("Liv").performScrollTo()
         expect("picks liv true", "Liv")
         done.clear()
         rule.onNodeWithText("Uni").performScrollTo().performTextReplacement("Uni work")
@@ -212,11 +210,61 @@ class ClickTest {
         state = state.copy(movingTo = "Memories")
         rule.onNodeWithText("Moving").assertExists()
         rule.onNodeWithText("Move").assertDoesNotExist()
-        // And files for another computer to one of the places there.
-        state = DeskState(link = ready, people = listOf(Person("d", "Desktop", -1, computer = true)), files = listOf(file), to = -1, spots = mapOf("d" to places.map { it.spot }))
-        expect("spot 2", "Uni")
-        state = state.copy(spot = "2")
-        expect("spot null", "Sort by type")
+    }
+
+    @Test fun `picking a computer asks for a folder, for everything or split up`() {
+        fun f(name: String, mime: String) = OutFile(File(name), name, mime, 4_000)
+        val spots = listOf(app.filex.core.Spot("", "Filex"), app.filex.core.Spot("1", "Memories"), app.filex.core.Spot("2", "Uni"))
+        val desktop = DeskState(link = ready, people = listOf(Person("d", "Desktop", -1, computer = true)), files = listOf(f("a.jpg", "image/jpeg"), f("b.jpg", "image/jpeg"), f("c.dng", ""), f("e.pdf", "")), to = -1, spots = mapOf("d" to spots))
+        state = desktop
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.waitForIdle()
+        rule.onNodeWithText("Where on Desktop?").assertExists()
+        done.clear()
+        click("Memories")
+        assertEquals("one click for all of it", listOf("4 into 1", "settled true"), done)
+        // By kind, then by format, and then one by one.
+        click("Split them up")
+        done.clear()
+        click("e.pdf"); click("Uni")
+        click("Photos, 3"); click("Split by format")
+        click("JPG, 2"); click("Uni")
+        click("JPG, 2"); click("One by one")
+        click("b.jpg"); click("Memories")
+        assertEquals(listOf("1 into 2", "2 into 2", "1 into 1"), done)
+        expect("settled true", "Done")
+        // Afterwards it says where, and a click asks again.
+        state = desktop.copy(put = mapOf(File("e.pdf") to "2"), settled = true)
+        rule.mainClock.advanceTimeBy(1_000)
+        expect("settled false", "Goes to 2 folders")
+        // It starts with what was picked the last time, and asks nothing where there's nothing to choose.
+        state = desktop.copy(went = mapOf("d" to mapOf("ALL" to "2")))
+        rule.waitForIdle()
+        rule.onNodeWithText("Last time").assertExists()
+        state = desktop.copy(spots = mapOf("d" to spots.take(1)))
+        rule.mainClock.advanceTimeBy(1_000)
+        expect("send", "Send")
+    }
+
+    @Test fun `every device can have another name`() {
+        state = DeskState(link = ready, myName = "DESKTOP-4F2K", people = listOf(Person("liv", "Galaxy S25 FE")))
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        click("Settings")
+        done.clear()
+        fun type(who: String, name: String) {
+            rule.onNodeWithContentDescription("Name of $who").performScrollTo().performTextReplacement(name)
+            rule.mainClock.advanceTimeBy(1_000)
+            rule.waitForIdle()
+        }
+        type("this device", "Desktop")
+        assertEquals(listOf("call null Desktop"), done)
+        state = state.copy(myName = "Desktop")
+        done.clear()
+        type("Galaxy S25 FE", "")
+        assertEquals("not while it's being typed", emptyList<String>(), done)
+        rule.onNodeWithContentDescription("Name of this device").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals("left empty, it's called what it calls itself", listOf("call liv "), done)
     }
 
     @Test fun `pairing with someone far away`() {

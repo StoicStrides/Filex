@@ -4,6 +4,7 @@ import app.filex.Look
 import app.filex.Mode
 import app.filex.core.Disk
 import app.filex.core.Facts
+import app.filex.core.Going
 import app.filex.core.Handshake
 import app.filex.core.Kept
 import app.filex.core.Msg
@@ -75,11 +76,17 @@ class Store(private val home: File) : Peers {
     private fun text(key: String): String? = p.getProperty(key)
 
     override val myId: String = text("id") ?: Protocol.hex(Handshake.random(8)).also { save { setProperty("id", it) } }
-    override val myName: String = (System.getenv("COMPUTERNAME") ?: runCatching { InetAddress.getLocalHost().hostName }.getOrNull())
+    private val ownName: String = (System.getenv("COMPUTERNAME") ?: runCatching { InetAddress.getLocalHost().hostName }.getOrNull())
         .orEmpty().take(40).ifBlank { "Computer" }
+
+    /** What the others see. It goes by what Windows calls this computer until the person says something else. */
+    override val myName get() = text("myName") ?: ownName
+    fun setMyName(name: String) = save { Place.name(name).let { if (it.isEmpty()) remove("myName") else setProperty("myName", it) } }
     override val hasPeers get() = p.stringPropertyNames().any { it.startsWith("peer:") }
     override fun secret(id: String) = text("peer:$id")?.let(Protocol::unhex)
-    override fun name(id: String) = text("name:$id")
+    /** What the person here calls it, or else what it calls itself. */
+    override fun name(id: String) = text("nick:$id") ?: text("name:$id")
+    fun setName(id: String, name: String) = save { Place.name(name).let { if (it.isEmpty()) remove("nick:$id") else setProperty("nick:$id", it) } }
     override fun remember(id: String, secret: ByteArray) = save { setProperty("peer:$id", Protocol.hex(secret)) }
     override fun rename(id: String, name: String) = save { setProperty("name:$id", name) }
     fun forgetAll() = save { stringPropertyNames().filter { k -> OTHERS.any(k::startsWith) || k == "address" }.forEach(::remove) }
@@ -142,11 +149,6 @@ class Store(private val home: File) : Peers {
         get() = text("saidItStays") == "true"
         set(v) = save { setProperty("saidItStays", v.toString()) }
 
-    /** Which of the places a type of file goes to by itself, if not with everything else. */
-    fun folderFor(sort: Sort) = text("folder.$sort")?.let(::File)
-    val sorts get() = Sort.entries.mapNotNull { s -> folderFor(s)?.let { s to it } }.toMap()
-    fun setFolderFor(sort: Sort, folder: File?) = save { if (folder == null) remove("folder.$sort") else setProperty("folder.$sort", folder.path) }
-
     /** The person's own places, in the order that they were added. */
     var places: List<Place>
         get() = text("places").orEmpty().split(',').mapNotNull { id ->
@@ -163,15 +165,18 @@ class Store(private val home: File) : Peers {
         }
 
     init {
-        // The folder for a type didn't use to be one of the places.
-        val left = sorts.values.distinct().filter { f -> places.none { it.folder == f } }
+        // Types of files used to have folders. Those are places like any other now, and the sender picks.
+        val old = listOf("PHOTOS", "VIDEOS", "MUSIC").mapNotNull { text("folder.$it") }.distinct().map(::File)
+        val left = old.filter { f -> places.none { it.folder == f } }
         if (left.isNotEmpty()) places = places + left.map(Place::of)
+        if (old.isNotEmpty()) save { stringPropertyNames().filter { it.startsWith("folder.") }.forEach(::remove) }
     }
 
     /** Whether someone may pick one of the places here for what they send. A device of the person's own may, unless they say no. */
     fun mayPick(id: String) = text("picks:$id")?.toBoolean() ?: isNoAsk(id)
     fun setMayPick(id: String, may: Boolean) = save { setProperty("picks:$id", may.toString()) }
-    override fun spots(id: String) = if (mayPick(id)) places.map { it.spot } else emptyList()
+    /** With the usual folder first, so that the other device can show where everything else goes. That one has no number. */
+    override fun spots(id: String) = if (mayPick(id)) listOf(Spot("", folder.name.ifEmpty { folder.path })) + places.map { it.spot } else emptyList()
 
     /** The places on another computer, also for when it's off. */
     fun spotsOf(id: String) = text("spots:$id").orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 2).takeIf { it.size == 2 }?.let { Spot(it[0], it[1]) } }
@@ -179,31 +184,17 @@ class Store(private val home: File) : Peers {
         if (spots != spotsOf(id)) save { if (spots.isEmpty()) remove("spots:$id") else setProperty("spots:$id", spots.joinToString("\n") { "${it.id}\t${it.name}" }) }
     }
 
-    /** Where everything goes that has no place of its own. */
+    /** Which of them files went to the last time. */
+    fun wentOf(id: String) = Going.read(text("went:$id"))
+    fun setWentOf(id: String, went: Map<String, String>) = save { setProperty("went:$id", Going.write(went)) }
+
+    /** Where everything goes that nobody picked a place for. */
     var folder: File
         get() = text("folder")?.let(::File) ?: File(File(System.getProperty("user.home"), "Downloads"), "Filex")
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "noclips:", "picks:", "spots:")
-    }
-}
-
-/** Types of files that can have a folder of their own. */
-enum class Sort(val title: String) {
-    PHOTOS("Photos"), VIDEOS("Videos"), MUSIC("Music");
-
-    companion object {
-        /** A folder stays in one piece, so only an album has a type. */
-        fun of(meta: Msg.Meta): Sort? {
-            if (meta.dir.isNotEmpty()) return MUSIC.takeIf { meta.album }
-            return when ((meta.mime.takeIf { it != "application/octet-stream" } ?: Pictures.mime(File(meta.name))).substringBefore('/')) {
-                "image" -> PHOTOS
-                "video" -> VIDEOS
-                "audio" -> MUSIC
-                else -> null
-            }
-        }
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "noclips:", "picks:", "spots:", "went:", "nick:")
     }
 }
 
@@ -238,13 +229,13 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
     fun tidy() {
         // Not what's new, because another computer can be saving in the same place.
         val old = System.currentTimeMillis() - DAY / 24
-        for (folder in (listOf(store.folder) + store.sorts.values + store.places.map { it.folder }).distinct())
+        for (folder in (listOf(store.folder) + store.places.map { it.folder }).distinct())
             folder.listFiles { f -> f.name.startsWith(HALF) && f.name.endsWith(PART) && f.lastModified() < old }?.forEach { it.delete() }
     }
 
-    /** The place that the sender picked, or the one for its type. If that's on a drive that isn't there, nothing has to wait for it. */
+    /** The place that the sender picked. If that's on a drive that isn't there, nothing has to wait for it. */
     private fun root(meta: Msg.Meta): File =
-        (store.places.firstOrNull { it.spot.id == meta.place }?.folder ?: Sort.of(meta)?.let(store::folderFor))?.takeIf { it.isDirectory || it.mkdirs() } ?: store.folder
+        store.places.firstOrNull { it.spot.id == meta.place }?.folder?.takeIf { it.isDirectory || it.mkdirs() } ?: store.folder
 
     /** Goes around files that have the folder's name. */
     private fun inside(at: File, step: String) = (0..9_999).asSequence().map { File(at, if (it == 0) step else "$step ($it)") }.first { !it.exists() || it.isDirectory }

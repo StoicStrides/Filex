@@ -8,9 +8,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -24,6 +26,7 @@ import app.filex.core.Kept
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Part
 import app.filex.core.Progress
 import app.filex.core.Recent
 import app.filex.core.Spot
@@ -54,6 +57,10 @@ private val albumDone = Progress(false, 12, 412_000_000, 12, 0, 412_000_000, Out
 val family = listOf(Person("dad", "Dad", -2), Person("liv", "Galaxy S25 FE"), Person("mum", "Mum", -1, LinkState.Ready("Mum", true)))
 
 private val crew = listOf("Liv", "Nick", "Sam").mapIndexed { i, n -> Friend(n, n, i + 1, LinkState.Ready(n, true)) }
+private val toDesktop = UiState(
+    pcs = listOf(desks[0].copy(peer = "d")), hasPc = true, files = picked, armed = true, via = desks[0].id,
+    spots = mapOf("d" to listOf(Spot("", "Filex"), Spot("1", "Memories"), Spot("2", "Uni work"))), put = picked.associate { it.ref to "1" },
+)
 val states = mapOf(
     "01-permission" to UiState(allowed = false),
     "02-pairing" to UiState(link = LinkState.Searching, pairing = true),
@@ -97,7 +104,12 @@ val states = mapOf(
         link = ready, nearby = "liv", trouble = Trouble.CLOCK, tor = 40,
         people = family.map { if (it.peer == "mum") it.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)) else if (it.peer == "dad") it.copy(waiting = 2) else it },
     ),
-    "29-places" to UiState(pcs = listOf(desks[0].copy(peer = "d")), hasPc = true, files = picked, armed = true, via = desks[0].id, spots = mapOf("d" to listOf(Spot("1", "Memories"), Spot("2", "Uni work"))), spot = "1"),
+    "29-places" to toDesktop,
+    "31-into-folders" to toDesktop.copy(armed = false, settled = true, speed = 41_000_000, progress = Progress(true, 3, 30_000_000, 2, doneBytes = 24_000_000, parts = listOf(Part("1", "image", 2, 20_000_000, 2, 20_000_000), Part("", "", 1, 10_000_000, 0, 4_000_000)), now = 1)),
+    "32-from-folders" to UiState(
+        pcs = listOf(desks[0]), hasPc = true, via = desks[0].id, peer = stage, places = mapOf(Kind.MUSIC to "Music/Albums"), speed = 41_000_000,
+        progress = Progress(false, 5, 50_000_000, 4, doneBytes = 38_000_000, parts = listOf(Part("", "audio", 3, 30_000_000, 3, 30_000_000), Part("", "image", 2, 20_000_000, 1, 8_000_000)), now = 1),
+    ),
     "30-recent" to UiState(link = ready, pcs = listOf(desks[0]), hasPc = true, recent = listOf(
         Recent("Desktop", 1_000, listOf(Kept("content://a", "Filex-0.6.60.apk"))), Recent("Liv", 500, List(3) { Kept("content://$it", "$it.flac", "audio/flac", "Holocene", "Music/Filex") }),
     )),
@@ -244,17 +256,42 @@ class ScreenTest {
         assertEquals(listOf("open Filex-0.6.60.apk", "show 0.flac", "open 1.flac", "clear"), done)
     }
 
-    @Test fun `files for a computer can go to one of its places`() {
-        val done = ArrayList<String?>()
-        var state by mutableStateOf(states.getValue("29-places"))
-        rule.setContent { FilexScreen(state, Actions(pickSpot = { done += it })) }
-        rule.onNodeWithText("Memories").assertIsSelected()
+    @Test fun `picking a computer asks which folder the files go to`() {
+        val done = ArrayList<String>()
+        var state by mutableStateOf(toDesktop)
+        rule.setContent { FilexScreen(state, Actions(putIn = { some, spot -> done += "${some.size} into $spot" }, settle = { done += "settled $it"; state = state.copy(settled = it) })) }
+        rule.onNodeWithText("Where on Desktop?").assertExists()
         rule.onNodeWithText("Uni work").performClick()
-        rule.onNodeWithText("Sort by type").performClick()
-        assertEquals(listOf("2", null), done)
+        rule.waitForIdle()
+        assertEquals(listOf("${picked.size} into 2", "settled true"), done)
+        rule.onNodeWithText("Where on Desktop?").assertDoesNotExist()
+        rule.onNodeWithText("Goes to Memories").performClick()
+        rule.onNodeWithText("Where on Desktop?").assertExists()
         // Nothing to choose where none are offered.
-        state = state.copy(spots = emptyMap())
-        rule.onNodeWithText("Sort by type").assertDoesNotExist()
+        state = state.copy(spots = mapOf("d" to listOf(Spot("", "Filex"))), settled = false)
+        rule.waitForIdle()
+        rule.onNodeWithText("Where on Desktop?").assertDoesNotExist()
+        rule.onNodeWithText("Goes to", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun `it shows which folders the files are going into`() {
+        var state by mutableStateOf(states.getValue("31-into-folders"))
+        rule.setContent { FilexScreen(state, Actions()) }
+        for (text in listOf("Memories", "2 files", "Filex", "0 of 1")) rule.onNodeWithText(text).assertExists()
+        assertEquals("Desktop has all 3 files, in Memories and Filex.", state.copy(progress = state.progress!!.copy(outcome = Outcome.DONE, doneFiles = 3)).words().second)
+        // What arrives here goes by what it is.
+        state = states.getValue("32-from-folders")
+        rule.waitForIdle()
+        for (text in listOf("Pictures", "Albums", "1 of 2", "3 files")) rule.onNodeWithText(text).assertExists()
+    }
+
+    @Test fun `devices can be given another name`() {
+        val done = ArrayList<String>()
+        rule.setContent { SettingsContent(UiState(myName = "PMA110", people = family.take(1)), Actions(call = { who, name -> done += "$who is $name" })) }
+        rule.onNodeWithContentDescription("Name of this device").performScrollTo().performTextReplacement("Oppo")
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.waitForIdle()
+        assertEquals(listOf("null is Oppo"), done)
     }
 
     @Test fun `what didn't get to someone far away goes again when that's wanted`() {
@@ -288,9 +325,9 @@ class ScreenTest {
         rule.onNodeWithText("Pair far away").performScrollTo().performClick()
         state = UiState(people = family.map { it.copy(id = 0) })
         rule.onNodeWithText("Mobile data too").assertDoesNotExist()
-        rule.onNodeWithText("Mum").performScrollTo().performClick()
+        rule.onNode(hasText("Mum") and isToggleable()).performScrollTo().performClick()
         state = UiState(people = family)
-        rule.onNodeWithText("Mum").performScrollTo().performClick()
+        rule.onNode(hasText("Mum") and isToggleable()).performScrollTo().performClick()
         rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
         rule.onNodeWithText("Always").performScrollTo().performClick()
         assertEquals(listOf("meet", "mum true", "mum false", "mobile true", "always true"), done)

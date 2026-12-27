@@ -80,9 +80,54 @@ data class Progress(
     val again: Boolean = false,
     /** How many of the [failedFiles] couldn't be read on this side. */
     val unread: Int = 0,
+    /** The same by where they go, and which of those the file goes to that's on its way right now. */
+    val parts: List<Part> = emptyList(),
+    val now: Int = -1,
 ) {
     val finished get() = outcome != Outcome.RUNNING
     val share get() = if (totalBytes > 0) (doneBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * What goes to the same folder. [place] is the one that the sender picked, and [kind] what the files are, as some
+ * devices go by that. [files] and [bytes] are 0 while that isn't known.
+ */
+data class Part(val place: String, val kind: String, val files: Int = 0, val bytes: Long = 0, val doneFiles: Int = 0, val doneBytes: Long = 0) {
+    companion object {
+        /** Goes by the same things that decide where a phone saves something. */
+        fun kind(mime: String, dir: String, album: Boolean) =
+            if (dir.isNotEmpty()) (if (album) "audio" else "folder") else mime.substringBefore('/').takeIf { it == "image" || it == "video" || it == "audio" }.orEmpty()
+    }
+}
+
+/** Keeps count of how far each [Part] is. */
+private class Tally(plan: List<Part>) {
+    val parts = ArrayList(plan)
+    private val whose = HashMap<Long, Int>()
+    private val bytes = HashMap<Long, Long>()
+    private val done = HashSet<Long>()
+    var now = -1
+        private set
+
+    /** File [id] is one of those. */
+    fun file(id: Long, place: String, kind: String) {
+        if (id in whose) return
+        val i = parts.indexOfFirst { it.place == place && it.kind == kind }.takeIf { it >= 0 } ?: parts.size.also { parts += Part(place, kind) }
+        whose[id] = i
+        bytes.remove(id)?.let { got(id, it) }
+    }
+
+    fun got(id: Long, all: Long) {
+        val before = bytes.put(id, all) ?: 0
+        val i = whose[id] ?: return
+        now = i
+        parts[i] = parts[i].let { it.copy(doneBytes = it.doneBytes + all - before) }
+    }
+
+    fun done(id: Long) {
+        val i = whose[id] ?: return
+        if (done.add(id)) parts[i] = parts[i].let { it.copy(doneFiles = it.doneFiles + 1) }
+    }
 }
 
 /** One connection between two phones, from checking who it is through to the last file. */
@@ -128,12 +173,19 @@ class Session(
         val total = files.sumOf { it.size.coerceAtLeast(0) }
         var next = 0
         val sentBytes = HashMap<Long, Long>()
+        fun sent(id: Long, bytes: Long) {
+            sentBytes[id] = bytes
+            tally.got(id, bytes)
+        }
         val saved = HashSet<Long>()
         val failed = HashSet<Long>()
         var unread = 0
+        val plan = files.groupBy { it.place to Part.kind(it.mime, it.dir, it.album) }.map { (to, all) -> Part(to.first, to.second, all.size, all.sumOf { it.size.coerceAtLeast(0) }) }
+        val tally = Tally(plan).apply { files.forEachIndexed { i, f -> file(first + i, f.place, Part.kind(f.mime, f.dir, f.album)) } }
     }
 
-    private class Incoming(val first: Long, var progress: Progress) {
+    private class Incoming(val first: Long, var progress: Progress, plan: List<Part>) {
+        val tally = Tally(plan)
         val ids = first until first + progress.count
         val bytes = HashMap<Long, Long>()
         val metas = HashMap<Long, Msg.Meta>()
@@ -231,6 +283,7 @@ class Session(
             is Msg.Offer -> onOffer(msg)
             is Msg.Meta -> {
                 val i = accepting(msg.id) ?: return
+                i.tally.file(msg.id, msg.place, Part.kind(msg.mime, msg.dir, msg.album))
                 if (msg.tag != 0L && transport.had(msg.tag)) return onKnown(msg.id, msg.size.coerceAtLeast(0))
                 i.metas[msg.id] = msg
                 saveIfReady(i, msg.id)
@@ -245,7 +298,8 @@ class Session(
                 if (msg.ok) {
                     o.saved += msg.id
                     // From far away, this can come before the last parts have been confirmed.
-                    o.files[(msg.id - o.first).toInt()].size.takeIf { it >= 0 }?.let { o.sentBytes[msg.id] = it }
+                    o.files[(msg.id - o.first).toInt()].size.takeIf { it >= 0 }?.let { o.sent(msg.id, it) }
+                    o.tally.done(msg.id)
                 } else {
                     o.failed += msg.id
                 }
@@ -272,7 +326,7 @@ class Session(
         val o = Outgoing(lastId + 1, files.map(OutFile::marked), parcel)
         lastId += files.size
         outgoing = o
-        tx(Msg.Offer(o.first, files.size, o.total, files.maxOf { it.size }.coerceAtLeast(0), parcel))
+        tx(Msg.Offer(o.first, files.size, o.total, files.maxOf { it.size }.coerceAtLeast(0), parcel, o.plan))
         if (o.going) reportSending(o)
         return true
     }
@@ -306,12 +360,12 @@ class Session(
 
     fun onSentBytes(id: Long, bytes: Long) {
         val o = outgoing?.takeIf { id in it.ids && id !in it.saved } ?: return
-        o.sentBytes[id] = bytes
+        o.sent(id, bytes)
         reportSending(o)
     }
 
     private fun Outgoing.progress(outcome: Outcome = Outcome.RUNNING, needed: Long = 0) =
-        Progress(true, files.size, total, saved.size, failed.size, sentBytes.values.sum(), outcome, needed, unread = unread)
+        Progress(true, files.size, total, saved.size, failed.size, sentBytes.values.sum(), outcome, needed, unread = unread, parts = tally.parts.toList(), now = tally.now)
 
     private fun reportSending(o: Outgoing) {
         if (o.saved.size + o.failed.size >= o.files.size) endSending(o, Outcome.DONE) else listener.onProgress(o.progress())
@@ -358,7 +412,7 @@ class Session(
         val room = transport.room()
         if (room == Transport.BUSY) return tx(Msg.Refuse(o.first, Transport.BUSY))
         transport.agreed(o.parcel)
-        val i = Incoming(o.first, Progress(false, o.count, o.bytes, again = again))
+        val i = Incoming(o.first, Progress(false, o.count, o.bytes, again = again, parts = o.parts), o.parts)
         incoming = i
         // Each file is held while it arrives and then moved, so the biggest one briefly exists twice.
         val needed = o.bytes + o.largest + SPARE
@@ -378,6 +432,7 @@ class Session(
     fun onReceivedBytes(id: Long, bytes: Long) {
         val i = accepting(id) ?: return
         i.bytes[id] = bytes
+        i.tally.got(id, bytes)
         report(i)
     }
 
@@ -397,6 +452,7 @@ class Session(
     fun onKnown(id: Long, bytes: Long) {
         val i = accepting(id) ?: return
         i.bytes[id] = bytes
+        i.tally.got(id, bytes)
         i.metas -= id
         tx(Msg.Saved(id, true))
         settle(i, id, true)
@@ -417,6 +473,7 @@ class Session(
 
     private fun settle(i: Incoming, id: Long, ok: Boolean) {
         i.settled += id
+        if (ok) i.tally.done(id)
         val p = i.progress
         i.progress = if (ok) p.copy(doneFiles = p.doneFiles + 1) else p.copy(failedFiles = p.failedFiles + 1)
         report(i)
@@ -425,7 +482,7 @@ class Session(
     private fun report(i: Incoming) {
         val p = i.progress
         val done = p.doneFiles + p.failedFiles >= p.count
-        i.progress = p.copy(doneBytes = i.bytes.values.sum(), outcome = if (done) Outcome.DONE else p.outcome)
+        i.progress = p.copy(doneBytes = i.bytes.values.sum(), parts = i.tally.parts.toList(), now = i.tally.now, outcome = if (done) Outcome.DONE else p.outcome)
         listener.onProgress(i.progress)
     }
 

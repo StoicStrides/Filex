@@ -908,35 +908,46 @@ class PhoneAndPcTest {
 
     private fun File.all() = walkTopDown().filter(File::isFile).map { it.relativeTo(this).path.replace('\\', '/') }.sorted().toList()
 
-    @Test fun `each type of file goes to its own folder, and an album stays together`() {
+    @Test fun `each file goes to the folder that was picked for it, and an album stays together`() {
         val (phone, pc) = paired()
         val at = tmp.newFolder("elsewhere")
-        pc.on { setFolderFor(Sort.PHOTOS, File(at, "Pictures")); setFolderFor(Sort.MUSIC, File(at, "Songs")) }
         // A film's folder is on a drive that isn't there.
         val drive = File(at, "drive").apply { writeText("not a folder") }
-        pc.on { setFolderFor(Sort.VIDEOS, File(drive, "Films")) }
-        fun f(name: String, mime: String, dir: String = "", album: Boolean = false) = OutFile(name.toByteArray(), name, mime, name.length.toLong(), dir, album)
+        pc.on { for (f in listOf(File(at, "Pictures"), File(at, "Songs"), File(drive, "Films"))) addPlace(f); setMayPick(phone.myId, true) }
+        val (pictures, songs, films) = pc.state.places.map { it.spot.id }
+        fun f(name: String, place: String = "", dir: String = "", album: Boolean = false) = OutFile(name.toByteArray(), name, "", name.length.toLong(), dir, album, place = place)
         val all = listOf(
-            f("a.jpg", "image/jpeg"), f("b.heic", "application/octet-stream"), f("film.mkv", "video/x-matroska"), f("c.txt", "text/plain"),
-            f("1.flac", "audio/flac", "Holocene/Disc 1", true), f("cover.jpg", "image/jpeg", "Holocene", true), f("d.jpg", "image/jpeg", "Trip", false),
+            f("a.jpg", pictures), f("b.heic", pictures), f("film.mkv", films), f("c.txt"), f("1.flac", songs, "Holocene/Disc 1", true), f("cover.jpg", songs, "Holocene", true),
+            f("d.jpg", dir = "Trip"), f("e.jpg", "nonsense"),
         )
         phone.on { assertTrue(link.session!!.send(all)) }
         until("all there") { pc.state.scene == Scene.GOT && pc.state.received.size == all.size }
         assertEquals(listOf("Pictures/a.jpg", "Pictures/b.heic", "Songs/Holocene/Disc 1/1.flac", "Songs/Holocene/cover.jpg", "drive"), at.all())
-        assertEquals(listOf("Trip/d.jpg", "c.txt", "film.mkv"), pc.store.folder.all())
+        assertEquals(listOf("Trip/d.jpg", "c.txt", "e.jpg", "film.mkv"), pc.store.folder.all())
         assertEquals("Saved in Pictures, Filex and Songs.", pc.state.words().second)
-        // A folder that the sender picks counts more than the type.
-        val pictures = pc.state.places.first { it.folder.name == "Pictures" }
-        assertEquals("they're all folders to pick, too", listOf("Pictures", "Songs", "Films"), pc.state.places.map { it.spot.name })
-        pc.on { finish(); setMayPick(phone.myId, true) }
-        phone.on { assertTrue(link.session!!.send(listOf(f("tune.flac", "audio/flac").copy(place = pictures.spot.id)))) }
-        until("where it was sent") { File(at, "Pictures/tune.flac").exists() }
-        // Without its folder, a type goes with everything else again.
-        until("done") { pc.state.progress?.finished == true }
-        pc.on { finish(); removePlace(pictures.spot.id) }
-        assertEquals(setOf(Sort.VIDEOS, Sort.MUSIC), pc.state.sorts.keys)
-        phone.on { assertTrue(link.session!!.send(listOf(f("e.jpg", "image/jpeg")))) }
-        until("with the rest") { pc.got("e.jpg") != null }
+        val parts = pc.state.progress!!.parts.groupBy({ it.place }, { it.doneFiles }).mapValues { it.value.sum() }
+        assertEquals(mapOf(pictures to 2, films to 1, "" to 2, songs to 2, "nonsense" to 1), parts)
+        // One that may not pick gets the usual folder.
+        pc.on { finish(); setMayPick(phone.myId, false) }
+        phone.on { assertTrue(link.session!!.send(listOf(f("z.jpg", pictures)))) }
+        until("with the rest") { pc.got("z.jpg") != null }
+    }
+
+    @Test fun `a device goes by the name that it was given, here and on the others`() {
+        val (phone, pc) = paired()
+        pc.on { call(phone.myId, "Oppo") }
+        until("another name for the phone") { pc.state.names == listOf("Oppo") && pc.state.people.single().name == "Oppo" }
+        pc.on { call(null, "Desktop") }
+        until("the phone hears about it") { (phone.state as? LinkState.Ready)?.name == "Desktop" }
+        // The phone has another name now, but the person here has their own for it.
+        phone.on { link.tellName() }
+        Thread.sleep(300)
+        assertEquals(listOf("Oppo"), pc.state.names)
+        val s = Store(pc.home)
+        assertEquals(listOf("Oppo", "Desktop"), listOf(s.name(phone.myId), s.myName))
+        pc.on { call(phone.myId, "  "); call(null, "") }
+        until("as they were") { pc.state.people.single().name == "Find X9 Ultra" && (phone.state as? LinkState.Ready)?.name != "Desktop" }
+        assertTrue(pc.state.myName.isNotBlank())
     }
 
     @Test fun `the laptop picks a place on the desktop, but only if it may, and also while that's off`() {
@@ -945,25 +956,25 @@ class PhoneAndPcTest {
         val at = tmp.newFolder("desktop")
         val memories = File(at, "Memories")
         desk.on { addPlace(memories); addPlace(File(at, "Uni")) }
-        until("the laptop hears about them") { laptop.state.spots.values.singleOrNull()?.map { it.name } == listOf("Memories", "Uni") }
+        until("the laptop hears about them") { laptop.state.spots.values.singleOrNull()?.map { it.name } == listOf("Filex", "Memories", "Uni") }
         assertTrue("only the names", laptop.store.home().none { "desktop" in it })
-        fun send(name: String, place: String?): ByteArray {
+        fun send(name: String, place: String): ByteArray {
             until("done with the one before") { !laptop.on { moving } }
             val data = laptop.choose(name, 60_000)
-            laptop.on { aim(state.people.single().id); pickSpot(state.offered.firstOrNull { it.name == place }?.id); send() }
+            laptop.on { aim(state.people.single().id); assertTrue(state.asksFolder); putIn(state.files, state.going.offered.first { it.name == place }.id); settle(true); send() }
             return data
         }
         val photo = send("photo.jpg", "Memories")
         until("in its place") { File(memories, "photo.jpg").exists() }
         assertArrayEquals(photo, File(memories, "photo.jpg").readBytes())
-        assertEquals("the next one starts afresh", null, laptop.state.spot)
-        send("other.jpg", null)
+        assertEquals("the next one starts with the same folder", setOf("Memories"), laptop.state.went.values.single().values.map { id -> laptop.state.spots.values.single().first { it.id == id }.name }.toSet())
+        send("other.jpg", "Filex")
         until("with the rest") { desk.got("other.jpg") != null }
 
         // While the desktop is off, the laptop still knows the places, and the choice waits with the files.
         desk.on { stop() }
         until("gone", 40) { laptop.state.people.single().link !is LinkState.Ready }
-        assertEquals(listOf("Memories", "Uni"), laptop.on { aim(state.people.single().id); state.spots.values.single().map { it.name } })
+        assertEquals(listOf("Filex", "Memories", "Uni"), laptop.on { aim(state.people.single().id); state.spots.values.single().map { it.name } })
         send("essay.docx", "Uni")
         until("it waits") { laptop.state.people.single().waiting == 1 }
         desk.on { start() }
@@ -971,14 +982,14 @@ class PhoneAndPcTest {
 
         // A new name goes across. A place that's gone doesn't hold anything up, and neither does one that's no longer allowed.
         desk.on { renamePlace(state.places[0].spot.id, "Our memories"); removePlace(state.places[1].spot.id) }
-        until("renamed") { laptop.state.spots.values.single().map { it.name } == listOf("Our memories") }
+        until("renamed") { laptop.state.spots.values.single().map { it.name } == listOf("Filex", "Our memories") }
         val id = desk.state.places.single().spot.id
         desk.on { setMayPick(laptop.store.myId, false) }
         until("no longer offered") { laptop.state.spots.values.single().isEmpty() }
         laptop.on { theirs(id) }
         until("done with the last one") { !laptop.on { moving } }
         val sneaky = laptop.choose("sneaky.jpg", 500)
-        laptop.on { aim(state.people.single().id); pickSpot(id); send() }
+        laptop.on { aim(state.people.single().id); putIn(state.files, id); send() }
         until("not where it wanted") { desk.got("sneaky.jpg") != null }
         assertArrayEquals(sneaky, desk.got("sneaky.jpg"))
         assertEquals(listOf("photo.jpg"), memories.all())
@@ -1024,16 +1035,15 @@ class PhoneAndPcTest {
         Store(home).apply {
             remember(a, ByteArray(32))
             places = listOf(Place(app.filex.core.Spot("01", "Mémoires, 2026 = \u2728"), File("/x/y=z, w")), Place(app.filex.core.Spot("02", "Uni"), File("/u")))
-            setFolderFor(Sort.MUSIC, File("/m"))
             setMayPick(a, true)
             setSpotsOf(a, listOf(app.filex.core.Spot("9", "There")))
         }
+        // As it was when a type of file could have a folder of its own.
+        File(home, "settings.properties").appendText("folder.MUSIC=/m\n")
         val s = Store(home)
-        // The folder for music was set before those were places as well.
         assertEquals(listOf("Mémoires, 2026 = \u2728" to File("/x/y=z, w"), "Uni" to File("/u"), "m" to File("/m")), s.places.map { it.spot.name to it.folder })
         assertEquals("only once", s.places, Store(home).places)
-        assertEquals(File("/m"), s.folderFor(Sort.MUSIC))
-        assertEquals(listOf("Mémoires, 2026 = \u2728", "Uni", "m"), s.spots(a).map { it.name })
+        assertEquals(listOf("Filex", "Mémoires, 2026 = \u2728", "Uni", "m"), s.spots(a).map { it.name })
         assertEquals("nobody else", emptyList<Any>(), s.spots("b".repeat(16)))
         assertEquals("There", s.spotsOf(a).single().name)
         s.forgetAll()
