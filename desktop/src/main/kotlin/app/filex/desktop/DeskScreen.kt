@@ -232,7 +232,8 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
                 Quitting(s, act)
             }
             val hello = remember(s.hello != null) { s.hello }
-            AnimatedVisibility(s.hello != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { (s.hello ?: hello)?.let { HelloSheet(it, Still, onAnswer = act.answerHello) } }
+            // Not on top of anything that's going on.
+            AnimatedVisibility(s.hello != null && (s.scene == Scene.IDLE || s.scene == Scene.SEARCHING || s.scene == Scene.CHOSEN), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { (s.hello ?: hello)?.let { HelloSheet(it, Still, onAnswer = act.answerHello) } }
             AnimatedVisibility(s.forAll != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { ForAll(Still, onAnswer = act.passOn) }
             val news = remember { s.news }
             AnimatedVisibility(s.news.isNotEmpty() && (s.scene == Scene.IDLE || s.scene == Scene.SEARCHING), enter = fadeIn(), exit = fadeOut()) { NewsSheet(news, "0.5", Still, onDone = act.readNews) }

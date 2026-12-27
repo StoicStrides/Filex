@@ -408,7 +408,8 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         ForAll(act.feel, Modifier.safeDrawingPadding(), act.passOn)
     }
     val hello = remember(s.hello != null) { s.hello }
-    AnimatedVisibility(s.hello != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+    // Not on top of anything that's going on.
+    AnimatedVisibility(s.hello != null && (scene == Scene.IDLE || scene == Scene.SEARCHING || scene == Scene.CHOSEN), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
         (s.hello ?: hello)?.let { HelloSheet(it, act.feel, Modifier.safeDrawingPadding(), act.answerHello) }
     }
     val news = remember { s.news }
