@@ -9,6 +9,7 @@ import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
+import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.bundles
 
@@ -107,6 +108,9 @@ data class UiState(
     /** How many of them have been moved to another folder so far, while that goes on. */
     val moving: Int? = null,
     val moved: Moved? = null,
+    /** The places on computers, by who they belong to, and the one that was picked for the chosen files. */
+    val spots: Map<String, List<Spot>> = emptyMap(),
+    val spot: String? = null,
     /** The folders that the person picked for saving things in. */
     val places: Map<Kind, String> = emptyMap(),
     /** Goes up by one with every bump, to set off the glow. */
@@ -170,6 +174,10 @@ data class UiState(
                 away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer) } +
                 Target(Target.SEVERAL, "Several phones", "Nearby")
         }
+
+    /** The places that the chosen files can go to on the computer that they're for. */
+    val offered get() = (if (via > 0) pcs.firstOrNull { it.id == via }?.peer else people.firstOrNull { it.id == via }?.peer)?.let { spots[it] }.orEmpty()
+    val picked get() = spot?.takeIf { id -> offered.any { it.id == id } }
 
     /** Who's still to get what didn't make it, when that's on the screen. */
     val retry get() = people.firstOrNull { it.id == via && it.stuck != null }?.takeIf { scene == Scene.TROUBLE }

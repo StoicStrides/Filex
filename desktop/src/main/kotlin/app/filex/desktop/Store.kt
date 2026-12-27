@@ -8,6 +8,7 @@ import app.filex.core.Handshake
 import app.filex.core.Msg
 import app.filex.core.Peers
 import app.filex.core.Protocol
+import app.filex.core.Spot
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -137,14 +138,67 @@ class Store(private val home: File) : Peers {
         get() = text("saidItStays") == "true"
         set(v) = save { setProperty("saidItStays", v.toString()) }
 
+    /** Where a type of file goes, if not with everything else. */
+    fun folderFor(sort: Sort) = text("folder.$sort")?.let(::File)
+    val sorts get() = Sort.entries.mapNotNull { s -> folderFor(s)?.let { s to it } }.toMap()
+    fun setFolderFor(sort: Sort, folder: File?) = save { if (folder == null) remove("folder.$sort") else setProperty("folder.$sort", folder.path) }
+
+    /** The person's own places, in the order that they were added. */
+    var places: List<Place>
+        get() = text("places").orEmpty().split(',').mapNotNull { id ->
+            Place(Spot(id, text("place.name:$id") ?: return@mapNotNull null), File(text("place:$id") ?: return@mapNotNull null))
+        }
+        set(v) = save {
+            stringPropertyNames().filter { it.startsWith("place") }.forEach(::remove)
+            if (v.isEmpty()) return@save
+            setProperty("places", v.joinToString(",") { it.spot.id })
+            for (it in v) {
+                setProperty("place.name:${it.spot.id}", it.spot.name)
+                setProperty("place:${it.spot.id}", it.folder.path)
+            }
+        }
+
+    /** Whether someone may pick one of the places here for what they send. A device of the person's own may, unless they say no. */
+    fun mayPick(id: String) = text("picks:$id")?.toBoolean() ?: isNoAsk(id)
+    fun setMayPick(id: String, may: Boolean) = save { setProperty("picks:$id", may.toString()) }
+    override fun spots(id: String) = if (mayPick(id)) places.map { it.spot } else emptyList()
+
+    /** The places on another computer, also for when it's off. */
+    fun spotsOf(id: String) = text("spots:$id").orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 2).takeIf { it.size == 2 }?.let { Spot(it[0], it[1]) } }
+    fun setSpotsOf(id: String, spots: List<Spot>) {
+        if (spots != spotsOf(id)) save { if (spots.isEmpty()) remove("spots:$id") else setProperty("spots:$id", spots.joinToString("\n") { "${it.id}\t${it.name}" }) }
+    }
+
+    /** Where everything goes that has no place of its own. */
     var folder: File
         get() = text("folder")?.let(::File) ?: File(File(System.getProperty("user.home"), "Downloads"), "Filex")
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "noclips:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "noclips:", "picks:", "spots:")
     }
 }
+
+/** Types of files that can have a folder of their own. */
+enum class Sort(val title: String) {
+    PHOTOS("Photos"), VIDEOS("Videos"), MUSIC("Music");
+
+    companion object {
+        /** A folder stays in one piece, so only an album has a type. */
+        fun of(meta: Msg.Meta): Sort? {
+            if (meta.dir.isNotEmpty()) return MUSIC.takeIf { meta.album }
+            return when ((meta.mime.takeIf { it != "application/octet-stream" } ?: Pictures.mime(File(meta.name))).substringBefore('/')) {
+                "image" -> PHOTOS
+                "video" -> VIDEOS
+                "audio" -> MUSIC
+                else -> null
+            }
+        }
+    }
+}
+
+/** A folder on this computer with a name, for the person's other devices to pick. */
+data class Place(val spot: Spot, val folder: File)
 
 /** A file that arrived, and the folder that it came in, if any. */
 data class Arrival(val file: File, val folder: File? = null)
@@ -167,14 +221,20 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
     fun tidy() {
         // Not what's new, because another computer can be saving in the same place.
         val old = System.currentTimeMillis() - DAY / 24
-        store.folder.listFiles { f -> f.name.startsWith(HALF) && f.name.endsWith(PART) && f.lastModified() < old }?.forEach { it.delete() }
+        for (folder in (listOf(store.folder) + store.sorts.values + store.places.map { it.folder }).distinct())
+            folder.listFiles { f -> f.name.startsWith(HALF) && f.name.endsWith(PART) && f.lastModified() < old }?.forEach { it.delete() }
     }
+
+    /** The place that the sender picked, or the one for its type. If that's on a drive that isn't there, nothing has to wait for it. */
+    private fun root(meta: Msg.Meta): File =
+        (store.places.firstOrNull { it.spot.id == meta.place }?.folder ?: Sort.of(meta)?.let(store::folderFor))?.takeIf { it.isDirectory || it.mkdirs() } ?: store.folder
+
+    /** Goes around files that have the folder's name. */
+    private fun inside(at: File, step: String) = (0..9_999).asSequence().map { File(at, if (it == 0) step else "$step ($it)") }.first { !it.exists() || it.isDirectory }
 
     override fun save(file: File, meta: Msg.Meta): Boolean {
         if (meta.size >= 0 && file.length() != meta.size) return false
-        val root = store.folder
-        // Goes around files that have the folder's name.
-        fun inside(at: File, step: String) = (0..9_999).asSequence().map { File(at, if (it == 0) step else "$step ($it)") }.first { !it.exists() || it.isDirectory }
+        val root = root(meta)
         val steps = meta.dir.split('/').filter(String::isNotEmpty).map(::windowsName)
         val top = steps.firstOrNull()?.let { inside(root, it) }
         val folder = steps.drop(1).fold(top ?: root) { at, step -> inside(at, step) }.apply { mkdirs() }
@@ -190,7 +250,42 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
             half.delete()
             return false
         }
-        return name(half, folder, windowsName(meta.name))?.let { onReceived(Arrival(it, top)) } != null
+        val named = name(half, folder, windowsName(meta.name)) ?: return false.also { half.delete() }
+        onReceived(Arrival(named, top))
+        return true
+    }
+
+    /** Moves what has arrived to another folder. What can't be moved stays where it is. */
+    fun move(all: List<Arrival>, to: File): List<Arrival> {
+        if (!to.isDirectory && !to.mkdirs()) return all
+        val left = HashSet<File>()
+        return all.map { a ->
+            val from = a.file.parentFile
+            val steps = a.folder?.let { from.relativeTo(it.parentFile).path.split(File.separatorChar) }.orEmpty()
+            val half = File(to, "$HALF$RUN-${count.incrementAndGet()}$PART")
+            try {
+                if ((a.folder?.parentFile ?: from).canonicalFile == to.canonicalFile) return@map a
+                val top = steps.firstOrNull()?.let { inside(to, it) }
+                val folder = steps.drop(1).fold(top ?: to) { at, step -> inside(at, step) }.apply { mkdirs() }
+                val named = if (runCatching { Files.getFileStore(from.toPath()) == Files.getFileStore(folder.toPath()) }.getOrDefault(false)) {
+                    name(a.file, folder, a.file.name)
+                } else {
+                    // To another drive. It's only deleted here once all of it is there, whatever happens in between.
+                    Files.copy(a.file.toPath(), half.toPath(), StandardCopyOption.COPY_ATTRIBUTES)
+                    if (half.length() != a.file.length()) throw IOException("cut short")
+                    name(half, folder, a.file.name)?.also { a.file.delete() }
+                }
+                if (named == null) throw IOException("no place for it")
+                a.folder?.let(left::add)
+                Arrival(named, top)
+            } catch (_: IOException) {
+                half.delete()
+                a
+            }
+        }.also {
+            // Leaves no empty folders behind. Deleting one only works when there's nothing in it.
+            left.forEach { top -> top.walkBottomUp().filter(File::isDirectory).forEach { it.delete() } }
+        }
     }
 
     /** Gives a file that's all there its own name, never that of one that's there already. Null when that isn't possible. */
@@ -209,7 +304,6 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
                 break
             }
         }
-        half.delete()
         return null
     }
 

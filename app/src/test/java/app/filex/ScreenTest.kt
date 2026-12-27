@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -22,6 +23,7 @@ import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
+import app.filex.core.Spot
 import app.filex.core.Stage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -92,6 +94,7 @@ val states = mapOf(
         link = ready, nearby = "liv", trouble = Trouble.CLOCK, tor = 40,
         people = family.map { if (it.peer == "mum") it.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)) else if (it.peer == "dad") it.copy(waiting = 2) else it },
     ),
+    "29-places" to UiState(pcs = listOf(desks[0].copy(peer = "d")), hasPc = true, files = picked, armed = true, via = desks[0].id, spots = mapOf("d" to listOf(Spot("1", "Memories"), Spot("2", "Uni work"))), spot = "1"),
     "22-connecting-wifi" to UiState(link = LinkState.Ready("Galaxy S25 FE", fast = false, joining = true), files = picked, progress = running.copy(doneFiles = 0, doneBytes = 0)),
 )
 
@@ -219,6 +222,19 @@ class ScreenTest {
         state = state.copy(files = album, people = state.people.filter { it.peer != "dad" })
         rule.onNodeWithText("Mum").performClick()
         assertEquals(listOf("to -1", "to -2", "back -1", "to -1"), done)
+    }
+
+    @Test fun `files for a computer can go to one of its places`() {
+        val done = ArrayList<String?>()
+        var state by mutableStateOf(states.getValue("29-places"))
+        rule.setContent { FilexScreen(state, Actions(pickSpot = { done += it })) }
+        rule.onNodeWithText("Memories").assertIsSelected()
+        rule.onNodeWithText("Uni work").performClick()
+        rule.onNodeWithText("Sort by type").performClick()
+        assertEquals(listOf("2", null), done)
+        // Nothing to choose where none are offered.
+        state = state.copy(spots = emptyMap())
+        rule.onNodeWithText("Sort by type").assertDoesNotExist()
     }
 
     @Test fun `what didn't get to someone far away goes again when that's wanted`() {

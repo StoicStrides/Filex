@@ -26,6 +26,8 @@ sealed interface Msg {
         val dir: String = "", val album: Boolean = false,
         /** When it was last changed, in milliseconds since 1970, and what marks this one sending of it. The same goes for these. */
         val time: Long = 0, val tag: Long = 0,
+        /** The [Spot] that the sender picked for it, if any. */
+        val place: String = "",
     ) : Msg
     data class Saved(val id: Long, val ok: Boolean) : Msg
 }
@@ -52,6 +54,7 @@ object Protocol {
                     if (msg.dir.isNotEmpty()) put("d", msg.dir).put("al", msg.album)
                     if (msg.time > 0) put("mt", msg.time)
                     if (msg.tag != 0L) put("tg", msg.tag)
+                    if (msg.place.isNotEmpty()) put("pl", msg.place)
                 }
             is Msg.Saved -> j.put("t", "saved").put("id", msg.id).put("ok", msg.ok)
         }
@@ -71,7 +74,7 @@ object Protocol {
             "accept" -> Msg.Accept(j.getLong("f"))
             "refuse" -> Msg.Refuse(j.getLong("f"), j.getLong("n"))
             "cancel" -> Msg.Cancel(j.getLong("f"), j.getBoolean("s"))
-            "meta" -> Msg.Meta(j.getLong("id"), j.getString("n"), j.getString("m"), j.getLong("z"), j.optString("d"), j.optBoolean("al"), j.optLong("mt"), j.optLong("tg"))
+            "meta" -> Msg.Meta(j.getLong("id"), j.getString("n"), j.getString("m"), j.getLong("z"), j.optString("d"), j.optBoolean("al"), j.optLong("mt"), j.optLong("tg"), j.optString("pl"))
             "saved" -> Msg.Saved(j.getLong("id"), j.getBoolean("ok"))
             else -> null
         }

@@ -15,12 +15,14 @@ data class OutFile(
     val album: Boolean = false,
     /** Marks this one sending of the file, so that it doesn't arrive twice when a connection drops at a bad moment. */
     val tag: Long = 0,
+    /** Where the other device should put it, if that's one of the places that it offers. */
+    val place: String = "",
 )
 
 /** Marks files that haven't been sent before. */
 fun OutFile.marked() = if (tag != 0L) this else copy(tag = ByteBuffer.wrap(Handshake.random(8)).long or 1)
 
-internal fun OutFile.meta(id: Long, time: Long = 0) = Msg.Meta(id, Protocol.safeName(name), mime, size, dir, album, time, tag)
+internal fun OutFile.meta(id: Long, time: Long = 0) = Msg.Meta(id, Protocol.safeName(name), mime, size, dir, album, time, tag, place)
 
 /** Files that someone far away would like to send. [again] is when the same question came before, on a connection that dropped. */
 data class Ask(val count: Int, val bytes: Long, val again: Boolean = false)

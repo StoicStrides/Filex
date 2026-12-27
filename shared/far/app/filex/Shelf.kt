@@ -123,7 +123,7 @@ class Shelf(private val dir: File, private val refs: Refs, private val room: () 
         val files = p.files.map { f ->
             // A copy goes by its place in here, because the folder itself could move.
             val ref = if (inHere(f.ref)) "$COPY${p.id}/${(f.ref as File).name}" else refs.write(f.ref)
-            JSONObject().put("r", ref).put("n", f.name).put("m", f.mime).put("z", f.size).put("d", f.dir).put("al", f.album).put("t", f.tag)
+            JSONObject().put("r", ref).put("n", f.name).put("m", f.mime).put("z", f.size).put("d", f.dir).put("al", f.album).put("t", f.tag).apply { if (f.place.isNotEmpty()) put("pl", f.place) }
         }
         return JSONObject().put("id", p.id).put("stage", stage).put("files", JSONArray(files))
     }
@@ -135,7 +135,7 @@ class Shelf(private val dir: File, private val refs: Refs, private val room: () 
         val files = j.getJSONArray("files").objects().map { f ->
             val r = f.getString("r")
             val ref = if (r.startsWith(COPY)) File(box(id), r.substringAfterLast('/')) else refs.read(r)
-            OutFile(ref, f.getString("n"), f.getString("m"), f.getLong("z"), f.getString("d"), f.getBoolean("al"), f.getLong("t"))
+            OutFile(ref, f.getString("n"), f.getString("m"), f.getLong("z"), f.getString("d"), f.getBoolean("al"), f.getLong("t"), f.optString("pl"))
         }
         val s = j.getJSONObject("stage")
         val stage = Stage(

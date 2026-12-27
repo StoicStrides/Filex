@@ -7,6 +7,7 @@ import androidx.core.content.edit
 import app.filex.core.BumpDetector
 import app.filex.core.Peers
 import app.filex.core.Protocol
+import app.filex.core.Spot
 import java.security.SecureRandom
 
 /** This phone's identity, what it is paired with, and settings. [computers] is a separate address book. */
@@ -51,8 +52,14 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     override fun rename(id: String, name: String) = p.edit { putString(names + id, name) }
 
     fun forgetAll() = p.edit {
+        everyone.forEach { remove("spots:$it") }
         p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove)
     }
+
+    /** The places on a computer, also for when it's off. */
+    fun spotsOf(id: String): List<Spot> =
+        p.getString("spots:$id", null).orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 2).takeIf { it.size == 2 }?.let { Spot(it[0], it[1]) } }
+    fun setSpotsOf(id: String, spots: List<Spot>) = p.edit { putString("spots:$id", spots.joinToString("\n") { "${it.id}\t${it.name}" }.ifEmpty { null }) }
 
     /** Everyone that this phone is paired with. */
     val everyone: List<String> get() = p.all.keys.filter { it.startsWith(peer) }.map { it.removePrefix(peer) }

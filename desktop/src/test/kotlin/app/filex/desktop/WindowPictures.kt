@@ -49,6 +49,8 @@ class WindowPictures {
     private val nick = Person("n", "Nick's S23 Ultra", -1, LinkState.Ready("Nick's S23 Ultra", true))
     private val mum = Person("m", "Mum", -2)
 
+    private val places = listOf("Memories" to "D:\\Photos\\Memories", "Uni work" to "C:\\Users\\me\\Documents\\Uni", "Films" to "E:\\Films").mapIndexed { i, (n, f) -> Place(app.filex.core.Spot("$i", n), File(f)) }
+
     /** Letters, because more than nine. */
     private val more = linkedMapOf(
         "a-pairing pc" to DeskState(pairingPc = true, hasPc = true),
@@ -63,6 +65,8 @@ class WindowPictures {
         "k-didn't make it" to DeskState(link = ready, people = listOf(nick.copy(waiting = 1, stuck = running.copy(outcome = Outcome.DONE, failedFiles = 1))), via = -1, progress = running.copy(outcome = Outcome.DONE, doneFiles = 2, failedFiles = 1), farPossible = true, tor = 100),
         "l-stuck" to DeskState(link = ready, devices = listOf(phone), people = listOf(nick.copy(waiting = 1, stuck = running.copy(outcome = Outcome.NO_ROOM)), mum.copy(waiting = 2)), hasPc = true, farPossible = true, tor = 14, trouble = app.filex.Trouble.BLOCKED),
         "m-quitting" to DeskState(link = ready, files = picked, progress = running, speed = 48_000_000, quitting = true),
+        "n-places" to DeskState(link = ready, people = listOf(nick.copy(name = "Desktop", computer = true)), files = picked, to = -1, images = mapOf(picked[0].ref to icon), farPossible = true, tor = 100, spots = mapOf(nick.peer to places.map { it.spot }), spot = "1"),
+        "o-arrived" to DeskState(link = ready, devices = listOf(phone), via = 1, progress = Progress(false, 2, 9_000_000, 2, 0, 9_000_000, Outcome.DONE), received = listOf(Arrival(File("/home/me/Memories/beach.jpg")), Arrival(File("/home/me/Downloads/Filex/notes.pdf"))), places = places),
         "f-only far" to DeskState(people = listOf(mum), hasPc = true, farPossible = true, tor = 40),
     )
 
@@ -76,7 +80,7 @@ class WindowPictures {
         val out = File("build/screens").apply { mkdirs() }
         assertEquals(Scene.PEER_ARMED, states.getValue("5-peer").scene)
         for ((name, s) in states + more) for (mode in listOf(Mode.DARK, Mode.LIGHT)) {
-            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348ceg") continue
+            if (name[0] !in which || mode == Mode.LIGHT && name[0] !in "348cegn") continue
             val scene = ImageComposeScene(480, 840, Density(1f)) {
                 DeskScreen(s.copy(look = Look(mode = mode)), DeskActions()) { if (name == "5-peer") -150f else 1000f }
             }
@@ -85,8 +89,8 @@ class WindowPictures {
             scene.close()
         }
         if ('9' !in which) return
-        val scene = ImageComposeScene(480, 1500, Density(1f)) {
-            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
+        val scene = ImageComposeScene(480, 2350, Density(1f)) {
+            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, sorts = mapOf(Sort.PHOTOS to File("D:\\Photos")), places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
         }
         for (t in 0..20) scene.render(t * 100_000_000L).close()
         File(out, "9-settings.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)

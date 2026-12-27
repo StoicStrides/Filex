@@ -905,4 +905,123 @@ class PhoneAndPcTest {
         pc.clips.copy("x".repeat(1_000_000))
         until("said so") { pc.state.notice == "That's too much text to copy across" }
     }
+
+    private fun File.all() = walkTopDown().filter(File::isFile).map { it.relativeTo(this).path.replace('\\', '/') }.sorted().toList()
+
+    @Test fun `each type of file goes to its own folder, and an album stays together`() {
+        val (phone, pc) = paired()
+        val at = tmp.newFolder("elsewhere")
+        pc.on { setFolderFor(Sort.PHOTOS, File(at, "Pictures")); setFolderFor(Sort.MUSIC, File(at, "Songs")) }
+        // A film's folder is on a drive that isn't there.
+        val drive = File(at, "drive").apply { writeText("not a folder") }
+        pc.on { setFolderFor(Sort.VIDEOS, File(drive, "Films")) }
+        fun f(name: String, mime: String, dir: String = "", album: Boolean = false) = OutFile(name.toByteArray(), name, mime, name.length.toLong(), dir, album)
+        val all = listOf(
+            f("a.jpg", "image/jpeg"), f("b.heic", "application/octet-stream"), f("film.mkv", "video/x-matroska"), f("c.txt", "text/plain"),
+            f("1.flac", "audio/flac", "Holocene/Disc 1", true), f("cover.jpg", "image/jpeg", "Holocene", true), f("d.jpg", "image/jpeg", "Trip", false),
+        )
+        phone.on { assertTrue(link.session!!.send(all)) }
+        until("all there") { pc.state.scene == Scene.GOT && pc.state.received.size == all.size }
+        assertEquals(listOf("Pictures/a.jpg", "Pictures/b.heic", "Songs/Holocene/Disc 1/1.flac", "Songs/Holocene/cover.jpg", "drive"), at.all())
+        assertEquals(listOf("Trip/d.jpg", "c.txt", "film.mkv"), pc.store.folder.all())
+        assertEquals("Saved in Pictures, Filex and Songs.", pc.state.words().second)
+        // As it was.
+        pc.on { finish(); setFolderFor(Sort.PHOTOS, null) }
+        phone.on { assertTrue(link.session!!.send(listOf(f("e.jpg", "image/jpeg")))) }
+        until("with the rest") { pc.got("e.jpg") != null }
+    }
+
+    @Test fun `the laptop picks a place on the desktop, but only if it may, and also while that's off`() {
+        val net = Internet()
+        val (laptop, desk) = twoPcs(deafA = true, deafB = true) { net.Way() }.farAway(noAsk = true)
+        val at = tmp.newFolder("desktop")
+        val memories = File(at, "Memories")
+        desk.on { addPlace(memories); addPlace(File(at, "Uni")) }
+        until("the laptop hears about them") { laptop.state.spots.values.singleOrNull()?.map { it.name } == listOf("Memories", "Uni") }
+        assertTrue("only the names", laptop.store.home().none { "desktop" in it })
+        fun send(name: String, place: String?): ByteArray {
+            until("done with the one before") { !laptop.on { moving } }
+            val data = laptop.choose(name, 60_000)
+            laptop.on { aim(state.people.single().id); pickSpot(state.offered.firstOrNull { it.name == place }?.id); send() }
+            return data
+        }
+        val photo = send("photo.jpg", "Memories")
+        until("in its place") { File(memories, "photo.jpg").exists() }
+        assertArrayEquals(photo, File(memories, "photo.jpg").readBytes())
+        assertEquals("the next one starts afresh", null, laptop.state.spot)
+        send("other.jpg", null)
+        until("with the rest") { desk.got("other.jpg") != null }
+
+        // While the desktop is off, the laptop still knows the places, and the choice waits with the files.
+        desk.on { stop() }
+        until("gone", 40) { laptop.state.people.single().link !is LinkState.Ready }
+        assertEquals(listOf("Memories", "Uni"), laptop.on { aim(state.people.single().id); state.spots.values.single().map { it.name } })
+        send("essay.docx", "Uni")
+        until("it waits") { laptop.state.people.single().waiting == 1 }
+        desk.on { start() }
+        until("there after all", 40) { File(at, "Uni/essay.docx").exists() }
+
+        // A new name goes across. A place that's gone doesn't hold anything up, and neither does one that's no longer allowed.
+        desk.on { renamePlace(state.places[0].spot.id, "Our memories"); removePlace(state.places[1].spot.id) }
+        until("renamed") { laptop.state.spots.values.single().map { it.name } == listOf("Our memories") }
+        val id = desk.state.places.single().spot.id
+        desk.on { setMayPick(laptop.store.myId, false) }
+        until("no longer offered") { laptop.state.spots.values.single().isEmpty() }
+        laptop.on { theirs(id) }
+        until("done with the last one") { !laptop.on { moving } }
+        val sneaky = laptop.choose("sneaky.jpg", 500)
+        laptop.on { aim(state.people.single().id); pickSpot(id); send() }
+        until("not where it wanted") { desk.got("sneaky.jpg") != null }
+        assertArrayEquals(sneaky, desk.got("sneaky.jpg"))
+        assertEquals(listOf("photo.jpg"), memories.all())
+    }
+
+    /** What's in the settings, line by line. */
+    private fun Store.home() = File(folder.parentFile.parentFile, "settings.properties").readLines()
+    /** Pretends that a place is still offered, like a device that isn't honest would. */
+    private fun Desk.theirs(id: String) = Desk::class.java.getDeclaredMethod("onSpots", String::class.java, List::class.java).apply { isAccessible = true }
+        .invoke(this, state.people.single().peer, listOf(app.filex.core.Spot(id, "Mine now")))
+
+    @Test fun `what has arrived can be moved, and nothing is lost or replaced`() {
+        val (phone, pc) = paired()
+        val to = tmp.newFolder("Memories")
+        File(to, "a.jpg").writeText("was here already")
+        File(to, "Trip").apply { mkdirs() }.let { File(it, "1.jpg").writeText("this too") }
+        fun f(name: String, dir: String = "") = OutFile("$dir $name".toByteArray(), name, "image/jpeg", "$dir $name".length.toLong(), dir)
+        phone.on { assertTrue(link.session!!.send(listOf(f("a.jpg"), f("1.jpg", "Trip"), f("2.jpg", "Trip/Day 2")))) }
+        until("arrived") { pc.state.scene == Scene.GOT && pc.state.received.size == 3 }
+        pc.on { addPlace(to); move("Memories", to) }
+        until("moved") { pc.state.movingTo == null && pc.state.received.all { it.file.startsWith(to) } }
+        assertEquals(listOf("Trip/1 (1).jpg", "Trip/1.jpg", "Trip/Day 2/2.jpg", "a (1).jpg", "a.jpg"), to.all())
+        assertEquals("was here already", File(to, "a.jpg").readText())
+        assertEquals("Trip/Day 2 2.jpg", File(to, "Trip/Day 2/2.jpg").readText())
+        assertEquals("nothing left behind", emptyList<String>(), pc.store.folder.walkTopDown().drop(1).map { it.name }.toList())
+        assertEquals("Saved in the Memories folder in ${to.parentFile.name}.", pc.state.words().second)
+        // To a drive that isn't there: they stay.
+        val blocked = File(to, "a.jpg/no")
+        pc.on { move("no", blocked) }
+        until("tried") { pc.state.movingTo == null && pc.state.notice != null }
+        assertEquals(5, to.all().size)
+        assertTrue(pc.state.received.all { it.file.isFile })
+    }
+
+    @Test fun `places are kept`() {
+        val home = tmp.newFolder()
+        val a = "a".repeat(16)
+        Store(home).apply {
+            remember(a, ByteArray(32))
+            places = listOf(Place(app.filex.core.Spot("01", "Mémoires, 2026 = \u2728"), File("/x/y=z, w")), Place(app.filex.core.Spot("02", "Uni"), File("/u")))
+            setFolderFor(Sort.MUSIC, File("/m"))
+            setMayPick(a, true)
+            setSpotsOf(a, listOf(app.filex.core.Spot("9", "There")))
+        }
+        val s = Store(home)
+        assertEquals(listOf("Mémoires, 2026 = \u2728" to File("/x/y=z, w"), "Uni" to File("/u")), s.places.map { it.spot.name to it.folder })
+        assertEquals(File("/m"), s.folderFor(Sort.MUSIC))
+        assertEquals(listOf("01", "02"), s.spots(a).map { it.id })
+        assertEquals("nobody else", emptyList<Any>(), s.spots("b".repeat(16)))
+        assertEquals("There", s.spotsOf(a).single().name)
+        s.forgetAll()
+        assertEquals("the places stay, and who could pick them doesn't", listOf(2, 0, 0), listOf(s.places.size, s.spots(a).size, s.spotsOf(a).size))
+    }
 }

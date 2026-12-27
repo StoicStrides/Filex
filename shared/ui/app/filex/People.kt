@@ -22,6 +22,8 @@ data class Person(
     val stuck: Progress? = null,
     /** Whether what's copied on this computer goes there too. */
     val getsClips: Boolean = true,
+    /** Whether they can pick one of the places on this computer for what they send. */
+    val mayPick: Boolean = false,
 ) {
     val on get() = id != 0
 

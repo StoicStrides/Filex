@@ -95,6 +95,8 @@ class Actions(
     /** Saves the same kind of thing there from now on. */
     val alwaysThere: () -> Unit = {},
     val pickPlace: (Kind) -> Unit = {},
+    /** Picks a place on the computer for the chosen files. */
+    val pickSpot: (String?) -> Unit = {},
     val resetPlace: (Kind) -> Unit = {},
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
@@ -464,6 +466,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, launchFiles: () -> 
                 Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
+                if (s.offered.isNotEmpty()) Spots(s.offered, s.picked, feel, pick = act.pickSpot)
                 SwipeHint(feel, launchFiles)
                 Quiet("Not now", feel, act.disarm)
             }

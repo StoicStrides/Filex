@@ -532,7 +532,7 @@ class FarTest {
         val dir = tmp.newFolder()
         val (a, b) = waiting(dir)
         val one = file("one.flac", 400_000).copy(dir = "Album/Disc 1", album = true)
-        val two = file("two é 🎵.jpg", 200_000)
+        val two = file("two é 🎵.jpg", 200_000).copy(place = "01")
         val later = file("later.txt", 10)
         a.on { far.person(b.myId)!!.run { send(Parcel(listOf(one, two), Stage(2, 600_000, listOf(Stage.Item("Album", "audio/flac", 1), Stage.Item("two", "image/jpeg")), listOf(-1, 5, 9, 2)), mapOf(1 to ByteArray(500) { 7 }))); send(Parcel(listOf(later), Stage(1, 10, emptyList()))) } }
         until("written down") { File(dir, "${b.myId}.json").exists() && a.waiting.size == 2 }

@@ -45,6 +45,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +63,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +89,9 @@ import app.filex.LocalTone
 import app.filex.Look
 import app.filex.LookSettings
 import app.filex.MeetPanel
+import app.filex.Pills
+import app.filex.PlacePeople
+import app.filex.Spots
 import app.filex.Mode
 import app.filex.Quiet
 import app.filex.Scene
@@ -94,9 +100,11 @@ import app.filex.Stream
 import app.filex.Targets
 import app.filex.Tick
 import app.filex.core.LinkState
+import app.filex.core.Spot
 import app.filex.files
 import app.filex.list
 import java.io.File
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class DeskActions(
@@ -132,6 +140,17 @@ class DeskActions(
     val forgetAll: () -> Unit = {},
     val setLook: (Look) -> Unit = {},
     val pickFolder: () -> Unit = {},
+    /** Asks for a folder for one type of file, or puts that type with everything else again. */
+    val pickFolderFor: (Sort) -> Unit = {},
+    val resetFolderFor: (Sort) -> Unit = {},
+    val addPlace: () -> Unit = {},
+    val renamePlace: (id: String, name: String) -> Unit = { _, _ -> },
+    val removePlace: (id: String) -> Unit = {},
+    val setMayPick: (String, Boolean) -> Unit = { _, _ -> },
+    /** Picks a place on the other computer for the chosen files. */
+    val pickSpot: (String?) -> Unit = {},
+    /** Moves what has arrived to a place, or to a folder that it asks for. */
+    val move: (Place?) -> Unit = {},
     val setStaysOpen: (Boolean) -> Unit = {},
     val setSharesClips: (Boolean) -> Unit = {},
     val setStartsWithWindows: (Boolean) -> Unit = {},
@@ -348,6 +367,7 @@ private fun Arrived(s: DeskState, act: DeskActions) {
 
 @Composable
 private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: () -> Unit) {
+    var moving by remember(s.received.size) { mutableStateOf(false) }
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
         when (scene) {
             Scene.CODE -> {
@@ -356,6 +376,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
                 Big(if (waiting) "Cancel" else "No", Still, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
+                if (s.offered.isNotEmpty()) Spots(s.offered, s.picked, Still, wraps = true, pick = act.pickSpot)
                 Big("Send", Still, onClick = launchFiles)
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Quiet("Clear", Still, act.clear)
@@ -373,9 +394,15 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, launchFiles: 
             Scene.PEER_ARMED, Scene.PROBLEM -> Spacer(Modifier.height(48.dp))
             Scene.SENDING, Scene.GETTING -> Big("Cancel", Still, main = false, onClick = act.cancel)
             Scene.SENT -> Big("Done", Still, onClick = act.finish)
-            Scene.GOT -> {
+            Scene.GOT -> if (s.movingTo != null) Spacer(Modifier.height(58.dp)) else if (moving) {
+                Pills<Place?>(s.places.map { it.spot.name to it } + ("Another folder" to null), Place(Spot("", ""), s.folder), Still, wraps = true) { moving = false; act.move(it) }
+                Quiet("Back", Still) { moving = false }
+            } else {
                 Big("Show in folder", Still, onClick = act.showFolder)
-                Quiet("Done", Still, act.finish)
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+                    if (s.received.isNotEmpty()) Quiet("Move", Still) { if (s.places.isEmpty()) act.move(null) else moving = true }
+                    Quiet("Done", Still, act.finish)
+                }
             }
             Scene.TROUBLE -> if (s.retry != null) {
                 Big("Try again", Still) { act.again(s.retry!!.id) }
@@ -464,6 +491,45 @@ private fun Address(act: DeskActions) {
 }
 
 @Composable
+private fun FolderRow(title: String, path: String, reset: (() -> Unit)?, change: () -> Unit) {
+    val tone = LocalTone.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Pick a folder", role = Role.Button, onClick = change).padding(start = 18.dp, end = if (reset == null) 18.dp else 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        }
+        if (reset != null) Quiet("Reset", Still, reset) else Text("Change", Modifier.padding(start = 14.dp), color = tone.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** One of the person's own places. Its name can be typed over. */
+@Composable
+private fun PlaceRow(p: Place, act: DeskActions) {
+    val tone = LocalTone.current
+    var name by remember { mutableStateOf(p.spot.name) }
+    val now by rememberUpdatedState(name)
+    // Once the typing stops, or when the settings close.
+    LaunchedEffect(name) {
+        delay(700)
+        if (name != p.spot.name) act.renamePlace(p.spot.id, name)
+    }
+    DisposableEffect(Unit) { onDispose { act.renamePlace(p.spot.id, now) } }
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            BasicTextField(
+                name, { name = it.take(40) }, Modifier.fillMaxWidth().semantics { contentDescription = "Name of this place" }, singleLine = true,
+                textStyle = TextStyle(color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium), cursorBrush = SolidColor(tone.ink),
+            )
+            Text(p.folder.path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        }
+        Quiet("Remove", Still) { act.removePlace(p.spot.id) }
+    }
+}
+
+@Composable
 fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> Unit) {
     val tone = LocalTone.current
     Column(
@@ -477,9 +543,21 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 Quiet("Done", Still, close)
             }
             LookSettings(s.look, Still, haptics = false, act.setLook)
-            Heading("Save files in")
-            Text(s.folder.path, color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-            Big("Change folder", Still, main = false, onClick = act.pickFolder)
+            Heading("Where files go")
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+                for (sort in Sort.entries) FolderRow(sort.title, s.sorts[sort]?.path ?: "With everything else", if (sort in s.sorts) ({ act.resetFolderFor(sort) }) else null) { act.pickFolderFor(sort) }
+                FolderRow("Everything else", s.folder.path, null, act.pickFolder)
+            }
+            Heading("Your places")
+            Text("Pick one of these when you send something here from another device. It only gets to see the name.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            if (s.places.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+                for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
+            }
+            Big("Add a place", Still, main = false, onClick = act.addPlace)
+            if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
+                Heading("Who can pick a place")
+                PlacePeople(s.people, Still, act.setMayPick)
+            }
             Heading("When you copy something here")
             Choice(listOf("Keep it here" to false, "Send it to my devices" to true), s.sharesClips, Still, act.setSharesClips)
             if (s.sharesClips && s.people.isNotEmpty()) ClipPeople(s.people, Still, act.setGetsClips)

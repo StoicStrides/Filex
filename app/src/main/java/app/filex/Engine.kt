@@ -36,6 +36,7 @@ import app.filex.core.Outcome
 import app.filex.core.Peers
 import app.filex.core.Progress
 import app.filex.core.Radio
+import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Wifi
@@ -390,7 +391,7 @@ class Engine(
         if (busy) return
         disarm()
         previews.clear()
-        _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null) }
+        _state.update { it.copy(files = emptyList(), images = emptyMap(), progress = null, spot = null) }
         // Something that's waiting for someone may still need it.
         if (_state.value.people.none { it.waiting > 0 }) scope.launch(Dispatchers.IO) { storage.clearOutbox() }
     }
@@ -530,7 +531,7 @@ class Engine(
         val s = _state.value
         if (busy || if (to == PHONE) s.phoneName == null else if (to < 0) s.people.none { it.id == to } else s.computers.none { it.id == to }) return
         haptics.launch()
-        _state.update { it.copy(bumps = it.bumps + 1, via = to) }
+        _state.update { it.copy(bumps = it.bumps + 1, via = to, spot = it.spot.takeIf { _ -> it.via == to }) }
         show()
     }
 
@@ -576,7 +577,7 @@ class Engine(
         tidy?.cancel()
         if (_state.value.via < 0) return sendFar()
         batch = files
-        val going = active?.session?.send(files) == true
+        val going = active?.session?.send(files.map { it.copy(place = _state.value.picked.orEmpty()) }) == true
         if (!going) active?.stage(null)
         _state.update { it.copy(armed = false, notice = if (going) null else "The connection dropped. Try again in a moment.") }
     }
@@ -586,9 +587,18 @@ class Engine(
         val s = _state.value
         if (s.files.isEmpty()) return
         val pictures = s.bundles.take(Link.MAX_ITEMS).mapIndexedNotNull { i, b -> previews[b.face.ref]?.let { i to it } }.toMap()
-        far[s.via]?.send(Parcel(s.files, s.stage(), pictures))
+        far[s.via]?.send(Parcel(s.files.map { it.copy(place = s.picked.orEmpty()) }, s.stage(), pictures))
         previews.clear()
-        _state.update { it.copy(armed = false, files = emptyList(), images = emptyMap(), progress = null, notice = null) }
+        _state.update { it.copy(armed = false, files = emptyList(), images = emptyMap(), progress = null, notice = null, spot = null) }
+    }
+
+    /** Picks a place on the computer for the chosen files, or null to have them sorted by type. */
+    fun pickSpot(id: String?) = _state.update { it.copy(spot = id) }
+
+    private fun onSpots(peer: String?, spots: List<Spot>) {
+        if (peer == null) return
+        prefs.setSpotsOf(peer, spots)
+        _state.update { it.copy(spots = it.spots + (peer to spots)) }
     }
 
     val waits get() = far.waits
@@ -686,7 +696,7 @@ class Engine(
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
                 (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk)
-            }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null })
+            }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null }, spots = everyone.associateWith(prefs::spotsOf).filterValues { it.isNotEmpty() })
         }
         // Whatever is waiting for someone goes, even if Filex is closed.
         val waits = far.waits
@@ -923,6 +933,10 @@ class Engine(
             }
         }
 
+        override fun onPeerSpots(spots: List<Spot>) {
+            if (pc) onSpots(hub[id]?.peerId, spots)
+        }
+
         override fun onPeerClip(text: String) {
             if (!pc || !prefs.takesClips) return
             app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("From your computer", text))
@@ -971,6 +985,8 @@ class Engine(
 
     /** The same from someone far away. */
     private inner class Away(private val id: Int) : FarEvents {
+        override fun onPeerSpots(spots: List<Spot>) = onSpots(far[id]?.peer, spots)
+
         private val mine get() = _state.value.via == id
         private val getting get() = mine && _state.value.progress?.let { !it.sending && !it.finished } == true
 
@@ -1060,7 +1076,7 @@ class Engine(
         val gone = batch.toHashSet()
         val files = unsent + s.files.filter { it !in gone }
         val kept = files.mapTo(HashSet(), OutFile::ref)
-        s.copy(files = files, images = s.images.filterKeys { it in kept })
+        s.copy(files = files, images = s.images.filterKeys { it in kept }, spot = s.spot.takeIf { files.isNotEmpty() })
     }
 
     private val pace = ArrayDeque<Pair<Long, Long>>()

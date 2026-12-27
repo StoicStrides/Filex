@@ -97,4 +97,33 @@ class WindowsTest {
         send(Ending.OVER, 1)
         assertEquals(1, over)
     }
+
+    @Test fun `the window for picking folders opens where it should, and says what was picked`() {
+        assumeTrue(onWindows)
+        val user = Native("user32")
+        val find = user.numbers("FindWindowW", 'L', "LL")
+        val post = user.numbers("PostMessageW", 'I', "LILL")
+        val at = java.nio.file.Files.createTempDirectory("Fötos 💡 ").toFile()
+        java.io.File(at, "inside").mkdirs()
+        for ((answer, want) in listOf(1 to listOf(at), 2 to emptyList())) for (many in listOf(false, true)) {
+            val title = "Filex test $answer $many"
+            val name = user.address(user.text(title))
+            var got: Result<List<java.io.File>>? = null
+            val asked = kotlin.concurrent.thread { got = runCatching { Folders().pick(0L, title, "Use this folder", at, many) } }
+            var window = 0L
+            for (n in 0 until 150) {
+                window = find.invokeWithArguments(0L, name) as Long
+                if (window != 0L || !asked.isAlive) break
+                Thread.sleep(100)
+            }
+            // OK or Cancel, once it has had a moment to look around in there.
+            for (n in 0 until 20) if (asked.isAlive) {
+                Thread.sleep(1_500)
+                post.invokeWithArguments(window, 0x111, answer.toLong(), 0L)
+                asked.join(1_000)
+            }
+            assertEquals("$answer $many, window $window, ${got?.exceptionOrNull()}", want.map { it.canonicalPath }, got?.getOrNull()?.map { it.canonicalPath })
+        }
+        at.deleteRecursively()
+    }
 }
