@@ -33,6 +33,11 @@ arrives it can be moved to another folder, and **Settings** has a place to save 
 Photos keep their location too. When you share them from another app, Android takes it out unless you allow Filex to have
 it, so say yes when it asks the first time. In a folder that you picked yourself, Android gives files today's date.
 
+**Already there?** Files with the same name both stay, and the new one gets a number. In **Settings**, under **When a file is
+already there**, choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
+again. It goes by the name, the size and the date, and looks inside when only the date is different. It's up to the device that
+gets the files.
+
 **Recent**, at the top, has what arrived lately, to open it or find its folder. The list stays on that device.
 
 **Send something else** while files are on their way, to the same device or another one. It waits in a queue and goes by
@@ -63,6 +68,11 @@ PC, Filex can start along with Windows.
 
 **From one PC to another:** in Settings, click **Pair another PC** on both, and check that both show the same code.
 If Windows asks, allow Filex. When there's more than one device around, pick who gets the files.
+
+**Copy connections:** once your phone is paired with everyone, your PC doesn't have to be paired with them one by one. In
+Settings, on either, choose **Copy connections**, the device that gets them, and who it should be connected with. Each of them
+is asked once. Whoever isn't there is asked the next time. The device in between passes on what the two need to agree on a
+secret, but can't work it out.
 
 **Where files go:** in Settings on the PC, add folders like "Memories" or "Uni work", and turn on who can pick one. When
 one of those devices picks this PC, nearby or far away and even while it's off, it asks which folder the files go to: all of
@@ -153,6 +163,7 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
   went the same way. It's one more set of routes for `Lanes`, so when it breaks, the others go on.
 - `Updates` passes new versions on. The phone's is an APK, which Android checks. A Windows installer has a signature at its
   end (`Seal`), made with the same key by `.github/Seal.java`. Windows keeps the installer it was given, so every PC has one.
+- `Introducer` pairs two devices that a third one is paired with. Each sends the other half of a key, and both have to say yes.
 - `Carrier` takes pictures and files from one clipboard to the other.
 - `Shelf` writes down what waits for whom, so that it survives a restart. Picked files are only pointed to. What another app
   shared can't be opened again later, so that's copied until it has arrived.
