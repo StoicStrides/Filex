@@ -13,7 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -37,6 +42,8 @@ class TouchTest {
     private val list = LazyListState()
     private val clicked = CopyOnWriteArrayList<String>()
     @Volatile private var pulled = 0f
+    private var typed by mutableStateOf("")
+    @Volatile private var focused = false
     private lateinit var window: ComposeWindow
     private lateinit var canvas: Component
     private val heard = CopyOnWriteArrayList<String>()
@@ -57,11 +64,11 @@ class TouchTest {
 
     private fun all(c: Component): List<Component> = listOf(c) + if (c is Container) c.components.flatMap(::all) else emptyList()
 
-    /** From the top: a column that scrolls, a list, and something to pull. Each is 200 high. */
+    /** From the top: a column that scrolls, a list, and something to pull. Each is 200 high. Then there's a field to type in. */
     private fun show() {
         window = onScreen {
             ComposeWindow().apply {
-                setSize(400, 660)
+                setSize(400, 700)
                 setLocation(80, 40)
                 isAlwaysOnTop = true
                 setContent {
@@ -73,6 +80,7 @@ class TouchTest {
                             items(100) { n -> Box(Modifier.fillMaxWidth().height(40.dp).clickable { clicked += "item $n" }) }
                         }
                         Box(Modifier.fillMaxWidth().height(200.dp).draggable(rememberDraggableState { pulled += it }, Orientation.Vertical))
+                        BasicTextField(typed, { typed = it }, Modifier.fillMaxWidth().height(40.dp).onFocusChanged { focused = it.isFocused })
                     }
                 }
                 isVisible = true
@@ -88,8 +96,9 @@ class TouchTest {
     }
 
     private fun tryAll(finger: Finger) {
-        // The first one may only wake the window up.
         finger.swipe(100 to 180, 100 to 60)
+        // The ARM machine that this runs on asks how it should be set up, all over the screen.
+        if (onWindows && System.getProperty("os.arch") == "aarch64") assumeFalse("something else is in front", heard.isEmpty())
         wait("a swipe scrolls") { scroll.value > 80 }
         wait("and then it stops") { !scroll.isScrollInProgress }
         assertEquals("without a click on what's under it", emptyList<String>(), clicked)
@@ -110,6 +119,8 @@ class TouchTest {
         finger.swipe(100 to 100, 100 to 100)
         wait("a tap is a click") { clicked.isNotEmpty() }
         assertEquals(listOf("row $row"), clicked)
+        finger.swipe(100 to 615, 100 to 615)
+        wait("a field can be typed in") { focused }
     }
 
     private fun interface Finger { fun swipe(from: Pair<Int, Int>, to: Pair<Int, Int>) }
@@ -123,10 +134,13 @@ class TouchTest {
                 val insides = Class.forName("sun.awt.AWTAccessor").getMethod("getMouseEventAccessor").invoke(null)
                 val mark = Class.forName("sun.awt.AWTAccessor\$MouseEventAccessor").getMethod("setCausedByTouchEvent", MouseEvent::class.java, Boolean::class.java)
                 fun send(id: Int, x: Int, y: Int, touch: Boolean) = SwingUtilities.invokeAndWait {
-                    val e = MouseEvent(canvas, id, System.currentTimeMillis(), if (id == MouseEvent.MOUSE_RELEASED) 0 else InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, if (id == MouseEvent.MOUSE_DRAGGED) 0 else MouseEvent.BUTTON1)
+                    val e = MouseEvent(canvas, id, System.currentTimeMillis(), if (id == MouseEvent.MOUSE_PRESSED || id == MouseEvent.MOUSE_DRAGGED) InputEvent.BUTTON1_DOWN_MASK else 0, x, y, 1, false, if (id == MouseEvent.MOUSE_PRESSED || id == MouseEvent.MOUSE_RELEASED) MouseEvent.BUTTON1 else 0)
                     mark.invoke(insides, e, touch)
                     canvas.dispatchEvent(e)
                 }
+                // Windows brings the mouse along first.
+                send(MouseEvent.MOUSE_ENTERED, from.first, from.second, false)
+                send(MouseEvent.MOUSE_MOVED, from.first, from.second, false)
                 send(MouseEvent.MOUSE_PRESSED, from.first, from.second, true)
                 for (n in 1..12) {
                     Thread.sleep(8)
@@ -134,7 +148,6 @@ class TouchTest {
                 }
                 send(MouseEvent.MOUSE_RELEASED, to.first, to.second, true)
             })
-            println("S1 heard ${heard.take(60)}")
             aMouseIsStillAMouse()
         } finally {
             onScreen { window.dispose() }

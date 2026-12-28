@@ -1,9 +1,11 @@
 package app.filex
 
 import app.filex.core.FOLDER
+import app.filex.core.Fresh
 import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Stage
+import app.filex.core.asFiles
 import app.filex.core.asFolder
 import app.filex.core.bundles
 import org.junit.Assert.assertEquals
@@ -153,5 +155,60 @@ class PlacesTest {
         val place = Place(docs, dir.path)
         repeat(2) { assertNotNull(place.put("c.txt", "", "c")) }
         assertEquals(listOf("Trip/film.mp4", "b.txt", "c (1).txt", "c.txt"), tree(dir))
+    }
+
+    @Test fun `a new file takes the place of the old one, or both stay`() {
+        val dir = tmp.newFolder()
+        val docs = Real()
+        fun all() = tree(dir).associateWith { File(dir, it).readText() }
+        fun Place.over(name: String, text: String, batch: Fresh, size: Int = text.length) = put(name, "Trip", size.toLong(), over = batch) { text.byteInputStream() }
+        File(dir, "Trip").mkdirs()
+        File(dir, "Trip/a.jpg").writeText("old")
+        val place = Place(docs, dir.path)
+        val batch = Fresh().apply { begins("") }
+        assertEquals("a.jpg", place.over("a.jpg", "new", batch)!!.name)
+        assertEquals(mapOf("Trip/a.jpg" to "new"), all())
+        // This one came along with the last one, so it's another picture.
+        assertEquals("a (1).jpg", place.over("a.jpg", "other", batch)!!.name)
+        assertEquals(mapOf("Trip/a.jpg" to "new", "Trip/a (1).jpg" to "other"), all())
+        batch.begins("")
+        assertNull("the old one stays when the new one isn't all there", place.over("a.jpg", "half", batch, 9))
+        assertEquals("new", all()["Trip/a.jpg"])
+        assertEquals("A.JPG", place.over("A.JPG", "newest", batch)!!.name)
+        assertEquals(mapOf("Trip/A.JPG" to "newest", "Trip/a (1).jpg" to "other"), all())
+        // The same file under a number doesn't count when it should replace the one with its name.
+        assertEquals(1 to 0, Place(docs, dir.path).run { find("a (1).jpg", "Trip", 5).size to find("a.jpg", "Trip", 5, exact = true).size })
+
+        // Whatever goes wrong halfway, nothing is lost.
+        for (step in 0..2) {
+            batch.begins("")
+            var n = 0
+            val shaky = object : Docs by docs {
+                // First the old one steps aside, then the new one gets the name, and only if that fails the old one goes back.
+                override fun rename(doc: Doc, name: String) = if (n++ == step) throw IOException("no") else docs.rename(doc, name)
+            }
+            File(dir, "Trip").listFiles()!!.forEach { it.delete() }
+            File(dir, "Trip/b.txt").writeText("old")
+            val saved = Place(shaky, dir.path).over("b.txt", "new", batch)!!
+            assertEquals("new", File(saved.id).readText())
+            assertEquals("step $step", if (step == 2) mapOf("Trip/b.txt" to "new") else mapOf("Trip/b.txt" to "old", "Trip/b (1).txt" to "new"), all())
+        }
+        // Where nothing can be renamed, both stay.
+        docs.renames = false
+        File(dir, "Trip/b (1).txt").delete()
+        batch.begins("")
+        Place(docs, dir.path).over("b.txt", "newer", batch)
+        assertEquals(2, all().size)
+        docs.renames = true
+        // A folder isn't a file.
+        File(dir, "Trip/c.txt").mkdirs()
+        assertEquals("c (1).txt", Place(docs, dir.path).over("c.txt", "file", batch)!!.name)
+    }
+
+    @Test fun `two files with the same name go out under different ones`() {
+        val all = listOf(out("a.jpg", "image/jpeg", "").copy(ref = 1), out("A.jpg", "image/jpeg", "").copy(ref = 2), out("a.jpg", "image/jpeg", "").copy(ref = 1), out("noend", "", "").copy(ref = 3), out("noend", "", "").copy(ref = 4))
+        assertEquals(listOf("a.jpg", "A (1).jpg", "noend", "noend (1)"), all.asFiles(emptyList()).map { it.name })
+        assertEquals(listOf("a (1).jpg"), listOf(all[0]).asFiles(listOf(all[1])).map { it.name })
+        assertEquals("the one in a folder is somewhere else", listOf("a.jpg"), listOf(all[0]).asFiles(listOf(out("a.jpg", "image/jpeg", "Trip"))).map { it.name })
     }
 }

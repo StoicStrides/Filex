@@ -131,6 +131,28 @@ class StorageTest {
         assertEquals("1.flac", app.contentResolver.openInputStream(moved[0].uri)!!.reader().readText())
     }
 
+    @Test fun `a newer file replaces the old one in a picked folder, and moving never replaces anything`() {
+        file("Docs/plan.txt")
+        File(FakeStorage.home, "SD").mkdirs()
+        file("SD/plan.txt")
+        places[Kind.FILES] = tree("Docs")
+        fun save(what: String) = assertTrue(storage.save(tmp.newFile().apply { writeText(what) }, Msg.Meta(1, "plan.txt", "text/plain", what.length.toLong())))
+        val prefs = Prefs(app)
+        prefs.twice = app.filex.core.Twice.REPLACE
+        try {
+            storage.begins("")
+            save("new")
+            assertEquals(log(), listOf("plan.txt"), all("Docs"))
+            assertEquals("new", File(FakeStorage.home, "Docs/plan.txt").readText())
+            storage.move(received, tree("SD")) {}
+            assertEquals(emptyList<String>(), all("Docs"))
+            assertEquals(listOf("plan (1).txt", "plan.txt"), all("SD"))
+            assertEquals("new", File(FakeStorage.home, "SD/plan (1).txt").readText())
+        } finally {
+            prefs.twice = app.filex.core.Twice.BOTH
+        }
+    }
+
     @Test fun `what can't be moved stays where it was`() {
         places[Kind.MUSIC] = tree("Music")
         File(FakeStorage.home, "Music").mkdirs()

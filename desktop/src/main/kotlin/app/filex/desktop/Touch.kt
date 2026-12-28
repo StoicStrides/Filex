@@ -64,6 +64,8 @@ private class Fingers(
     override fun mousePressed(e: MouseEvent) {
         if (e.button != MouseEvent.BUTTON1 || !touches(e)) return clicks.mousePressed(e)
         lost()
+        // Windows brings the mouse along to where the finger is. While that's over something, Compose doesn't look at fingers.
+        clicks.mouseExited(MouseEvent(e.component, MouseEvent.MOUSE_EXITED, e.`when`, 0, e.x, e.y, 0, false))
         finger = ++last
         tell(PointerEventType.Press, e, true)
     }
