@@ -46,7 +46,7 @@ class ClickTest {
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, paste = { done += "paste" }, copyText = { done += "copy ${it.name}"; true }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
-        forgetAll = { done += "forget" }, setLook = { done += it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
+        forgetAll = { done += "forget" }, setLook = { done += if (it.glow == state.look.glow) "glass ${it.glass}" else it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setSkips = { done += "skips $it" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
         queue = app.filex.QueueActions(pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" }, addPlace = { done += "add place" },
@@ -81,7 +81,7 @@ class ClickTest {
     }
 
     @Test fun `every button does its job, in every state`() {
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         val everywhere = listOf(
             DeskState(link = LinkState.Searching, pairing = true),
             DeskState(link = ready),
@@ -125,7 +125,7 @@ class ClickTest {
 
     @Test fun `every file that arrived can be opened, however many there are`() {
         var size by mutableStateOf(DpSize(480.dp, 760.dp))
-        rule.setContent { Box(Modifier.requiredSize(size)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(size)) { DeskScreen(state, act, version = "test", glass = false) } }
         for (s in listOf(DpSize(400.dp, 560.dp), DpSize(480.dp, 760.dp), DpSize(1000.dp, 700.dp))) for (n in listOf(1, 3, 8)) {
             size = s
             state = DeskState(link = ready, received = List(n) { Arrival(File("$it.msi")) }, progress = Progress(false, n, 4_000, n, outcome = Outcome.DONE))
@@ -140,7 +140,7 @@ class ClickTest {
             app.filex.core.Recent("Oppo", now, listOf(app.filex.core.Kept("/s", "Setup.msi"))), app.filex.core.Recent("Liv", now - 1, album),
             app.filex.core.Recent("Nick", now - 2, listOf(app.filex.core.Kept("/g", "gone.pdf"))),
         )
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         state = DeskState(link = ready)
         rule.onNodeWithText("Recent").assertDoesNotExist()
         state = DeskState(link = ready, recent = recent)
@@ -161,7 +161,7 @@ class ClickTest {
 
     @Test fun `every setting can be changed`() {
         state = DeskState(link = ready, startsWithWindows = false)
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         for ((text, what) in listOf(
             "Ocean" to "Ocean", "Usual folder" to "folder", "Add a folder" to "add place", "Send text" to "clips true false", "Send everything" to "clips true true", "Start Filex" to "starts true",
@@ -193,7 +193,7 @@ class ClickTest {
     }
 
     @Test fun `a newer version, what's new and the download for everything`() {
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         state = DeskState(link = ready)
         for (nothing in listOf("Update Filex", "Install the update", "What’s new")) rule.onNodeWithText(nothing).assertDoesNotExist()
         for (link in listOf(ready, LinkState.Searching)) {
@@ -215,7 +215,7 @@ class ClickTest {
 
     @Test fun `what's new waits for its button`() {
         state = DeskState(link = ready, news = listOf(app.filex.core.News(56, listOf("One thing", "Another")), app.filex.core.News(55, List(60) { "Line $it" })))
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 560.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 560.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         rule.onNodeWithText("Version 0.5.56").assertExists()
         done.clear()
         rule.onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(4f, 4f)); press(); release() }
@@ -231,7 +231,7 @@ class ClickTest {
     @Test fun `something else can be picked while files are on their way`() {
         val desk = Device(1, ready, "laptop", computer = true)
         state = DeskState(link = ready, devices = listOf(desk), files = listOf(file), progress = Progress(true, 1, 4_000))
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         expect("choose", "Send something else", "Choose files")
         click("Done")
         state = state.copy(next = app.filex.Next(listOf(file, file)))
@@ -261,7 +261,7 @@ class ClickTest {
     @Test fun `connections are copied to one device, and anyone can say no to that`() {
         val people = listOf(Person("desk", "Desktop", computer = true), Person("liv", "Liv"), Person("nick", "Nick"))
         state = DeskState(link = ready, people = people.take(1))
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         rule.onNodeWithText("Skip it").performScrollTo()
         expect("skips true", "Skip it")
@@ -296,7 +296,7 @@ class ClickTest {
     @Test fun `places are added, named, picked and used`() {
         val places = listOf(Place(app.filex.core.Spot("1", "Memories"), File("m")), Place(app.filex.core.Spot("2", "Uni"), File("u")))
         state = DeskState(link = ready, places = places, people = listOf(Person("liv", "Liv")))
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         node("Liv").performScrollTo()
         expect("picks liv true", "Liv")
@@ -324,7 +324,7 @@ class ClickTest {
         val spots = listOf(app.filex.core.Spot("", "Filex"), app.filex.core.Spot("1", "Memories"), app.filex.core.Spot("2", "Uni"))
         val desktop = DeskState(link = ready, people = listOf(Person("d", "Desktop", -1, computer = true)), files = listOf(f("a.jpg", "image/jpeg"), f("b.jpg", "image/jpeg"), f("c.dng", ""), f("e.pdf", "")), to = -1, spots = mapOf("d" to spots))
         state = desktop
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         rule.waitForIdle()
         rule.onNodeWithText("Where on Desktop?").assertExists()
         done.clear()
@@ -355,7 +355,7 @@ class ClickTest {
 
     @Test fun `every device can have another name`() {
         state = DeskState(link = ready, myName = "DESKTOP-4F2K", people = listOf(Person("liv", "Galaxy S25 FE")))
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         done.clear()
         fun type(who: String, name: String) {
@@ -376,7 +376,7 @@ class ClickTest {
 
     @Test fun `pairing with someone far away`() {
         state = DeskState(farPossible = true)
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         rule.onNodeWithText("Pair far away").performScrollTo()
         expect("meet", "Pair far away")
@@ -400,7 +400,7 @@ class ClickTest {
         val nick = Person("nick", "Nick", -1, LinkState.Ready("Nick", true))
         val laptop = Device(2, LinkState.Ready("Laptop", true), "laptop", computer = true)
         state = DeskState(link = laptop.link, devices = listOf(laptop), people = listOf(nick), files = listOf(file))
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         expect("aim -1", "Nick")
         expect("aim 2", "Laptop")
         state = state.copy(to = -1)
@@ -422,7 +422,7 @@ class ClickTest {
         val left = Progress(true, 3, 9_000_000, 2, 1, 9_000_000, Outcome.DONE)
         val nick = Person("nick", "Nick", -1, LinkState.Ready("Nick", true), waiting = 1, stuck = left)
         state = DeskState(people = listOf(nick), via = -1, progress = left)
-        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test") } }
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         rule.onNodeWithText("Try again and only that one goes.").assertExists()
         expect("again -1", "Try again")
         expect("finish", "Not now")
@@ -436,5 +436,20 @@ class ClickTest {
         expect("quit", "Quit anyway")
         state = state.copy(quitting = false)
         expect("cancel", "Cancel")
+    }
+
+    @Test fun `glass is as easy to click, and can be turned off`() {
+        state = DeskState(link = ready)
+        rule.setContent { Box(Modifier.requiredSize(320.dp, 520.dp)) { DeskScreen(state, act, version = "test") } }
+        expect("choose", "Choose files")
+        click("Settings")
+        rule.onNodeWithText("Solid").performScrollTo()
+        expect("glass false", "Solid")
+        click("Glass")
+        assertEquals("glass true", done.last())
+        rule.onNodeWithText("Done").performScrollTo()
+        click("Done")
+        state = DeskState(link = ready, files = listOf(file), flashes = 1)
+        expect("send", "Send")
     }
 }

@@ -2,12 +2,7 @@ package app.filex
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -115,10 +111,11 @@ fun BoxScope.Stack(
     jump: Float = 500f,
 ) {
     val tone = LocalTone.current
-    val sway by rememberInfiniteTransition("sway").animateFloat(
-        0f, 2 * PI.toFloat(), infiniteRepeatable(tween(4200, easing = LinearEasing)), "sway",
-    )
+    val turn by rememberLoop(4_200)
     val centre = (cards.size - 1) / 2f
+    // With glass on, the light runs along their edges as well.
+    val glassy = LocalGlassy.current
+    val rim = remember(tone, glassy) { if (glassy) rimLight(tone) else SolidColor(tone.ink.copy(alpha = 0.10f)) }
     // The first file goes on top, so draw it last.
     for (i in cards.indices.reversed()) key(i) {
         val card = cards[i]
@@ -134,16 +131,16 @@ fun BoxScope.Stack(
         Box(
             Modifier.align(Alignment.TopCenter).size(CardWidth, CardHeight).graphicsLayer {
                 val s = scale() * (0.55f + 0.45f * shown.value)
-                translationY = y.floatValue - size.height / 2 + sin(sway + i) * 3.dp.toPx() * scale()
+                translationY = y.floatValue - size.height / 2 + sin(turn * 2 * PI.toFloat() + i) * 3.dp.toPx() * scale()
                 translationX = place * 40.dp.toPx() * s
-                rotationZ = place * 7.5f + sin(sway * 1f + i * 1.7f) * 0.9f
+                rotationZ = place * 7.5f + sin(turn * 2 * PI.toFloat() + i * 1.7f) * 0.9f
                 scaleX = s * (1f - 0.035f * i)
                 scaleY = s * (1f - 0.035f * i)
                 alpha = (shown.value * 2f).coerceIn(0f, 1f) * (scale() * 5f).coerceIn(0f, 1f)
                 shadowElevation = 14.dp.toPx() * scale()
                 shape = RoundedCornerShape(26.dp)
                 clip = true
-            }.background(tone.card).border(1.dp, tone.ink.copy(alpha = 0.10f), RoundedCornerShape(26.dp)),
+            }.background(tone.card).border(1.dp, rim, RoundedCornerShape(26.dp)),
         ) { Face(card, colors[i % colors.size]) }
     }
     val y = follow(1300f, 0.72f, jump, middle)

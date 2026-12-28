@@ -1,5 +1,9 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[61]
+A new look: buttons, cards and sheets are glass that bends the light behind them. If you prefer the old one, choose Solid in Settings, under Buttons and cards.
+When you bump, a pulse runs around the edge and the glass cracks behind it, differently every time. It mends as the files go across.
+The screen comes to rest when nobody touches it, so Filex stays cool and uses less battery.
 [60]
 Phone: Photos opens your photos again. Tap to pick, or hold and drag over several. They keep their names and location.
 Phone: Copy something and tap Paste to send it. Text and links work too.

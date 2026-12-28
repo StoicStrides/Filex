@@ -1,6 +1,5 @@
 package app.filex
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,7 +15,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -49,7 +46,7 @@ fun CopyConnections(people: List<Person>, copying: List<Copying>, feel: Feel, co
             Text("Connects one of your devices with the others.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         } else if (target == null) {
             Text("Which device gets them?", color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+            Column(Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(vertical = 4.dp)) {
                 for (p in people) Text(
                     p.name, Modifier.fillMaxWidth().clickable { feel.press(); to = p.peer }.padding(18.dp, 13.dp),
                     color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
@@ -59,7 +56,7 @@ fun CopyConnections(people: List<Person>, copying: List<Copying>, feel: Feel, co
         } else {
             Text("Connect ${target.name} with", color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             val others = people.filter { it.peer != target.peer }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+            Column(Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(vertical = 4.dp)) {
                 for (p in others) Toggle(p.name, null, p.peer !in without) { on -> feel.press(); without = if (on) without - p.peer else without + p.peer }
             }
             Text("Each of them is asked once.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
@@ -74,8 +71,8 @@ fun CopyConnections(people: List<Person>, copying: List<Copying>, feel: Feel, co
 @Composable
 fun HelloSheet(hello: Hello, feel: Feel, modifier: Modifier = Modifier, onAnswer: (Boolean) -> Unit) {
     val tone = LocalTone.current
-    Column(
-        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.then(modifier).padding(30.dp),
+    Cover { Column(
+        Modifier.fillMaxSize().then(modifier).padding(30.dp),
         Arrangement.spacedBy(10.dp, Alignment.Bottom), Alignment.CenterHorizontally,
     ) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -92,5 +89,5 @@ fun HelloSheet(hello: Hello, feel: Feel, modifier: Modifier = Modifier, onAnswer
             Big("Connect", feel) { onAnswer(true) }
             Big("No thanks", feel, main = false) { onAnswer(false) }
         }
-    }
+    } }
 }

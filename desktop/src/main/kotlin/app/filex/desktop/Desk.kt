@@ -55,8 +55,6 @@ import app.filex.core.NOT_WORTH_SENDING
 import app.filex.core.OutFile
 import app.filex.core.Outcome
 import app.filex.core.Progress
-import app.filex.core.Handshake
-import app.filex.core.Protocol
 import app.filex.core.Recent
 import app.filex.core.Recents
 import app.filex.core.Spot

@@ -42,6 +42,11 @@ already there**, choose **Skip it** to leave out the ones that are exactly the s
 again. It goes by the name, the size and the date, and looks inside when only the date is different. It's up to the device that
 gets the files.
 
+**Glass:** buttons, cards and sheets are drawn like glass that bends the light behind them. When you bump, a pulse runs around
+the edge and the glass cracks behind it, differently every time. It mends again as the files go across. **Settings**, under
+**Buttons and cards**, has **Solid** for those who'd rather not. A phone that's saving its battery or getting warm draws simpler
+glass, and a PC without a graphics chip none at all.
+
 **Recent**, at the top, has what arrived lately, to open it or find its folder. The list stays on that device.
 
 **Send something else** while files are on their way, to the same device or another one. It waits in a queue and goes by
@@ -163,6 +168,10 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
   within 0.3 seconds, allowing for their clocks being different.
 - `Session` checks that the other phone is the one you paired with, checks that there's room, sends the
   files, and knows which ones still need another try.
+- `Glass` is what buttons and cards are made of. Over photos and files, it blurs and bends a picture of what's behind it. In
+  sheets there's only soft light, so it works that out by itself, which is a lot less work. `Cracks` makes up a new web of
+  cracks for every bump. `Clock` keeps time for everything that moves by itself, and stops it when nobody has touched the
+  screen for half a minute. `GlassTest` checks that nothing is drawn after that.
 - `Glow` draws the light around the screen with a shader. `Stack` is the pile of cards, and while you
   swipe it, its position goes to the other phone so that the two screens move as one.
 - `LanCaller` on the PC calls out to the home network, `LanDoor` on the phone answers, and the PC connects.

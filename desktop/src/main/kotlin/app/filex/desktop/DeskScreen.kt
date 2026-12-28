@@ -2,7 +2,6 @@ package app.filex.desktop
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,7 +12,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -45,8 +43,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -56,12 +52,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +70,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.filex.Big
+import app.filex.surface
+import app.filex.stirs
+import app.filex.rememberClock
+import app.filex.Room
+import app.filex.LocalLight
+import app.filex.LocalGlassy
+import app.filex.LocalClock
+import app.filex.Cover
+import app.filex.Corner
+import app.filex.Cracks
 import app.filex.CopyText
 import app.filex.CardHeight
 import app.filex.Choice
@@ -122,7 +128,6 @@ import app.filex.files
 import app.filex.list
 import app.filex.words
 import java.io.File
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class DeskActions(
@@ -203,7 +208,7 @@ private val Still = object : Feel {}
  * the phone come up through it, and files for the phone leave through it.
  */
 @Composable
-fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", peerDrag: () -> Float = { 1000f }) {
+fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", glass: Boolean = true, peerDrag: () -> Float = { 1000f }) {
     val dark = when (s.look.mode) {
         Mode.AUTO -> isSystemInDarkTheme()
         Mode.LIGHT -> false
@@ -217,7 +222,8 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     val moving = s.scene == Scene.SENDING || s.scene == Scene.GETTING
     LaunchedEffect(moving) { if (!moving) queue = false }
     MaterialTheme(scheme) {
-        CompositionLocalProvider(LocalTone provides tone) {
+        val clock = rememberClock(moving || s.scene == Scene.PEER_ARMED, s, LocalWindowInfo.current.isWindowFocused)
+        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides (glass && s.look.glass), LocalLight provides s.look.colors) { Box(Modifier.fillMaxSize().stirs(clock)) {
             Place(s, act, over, peerDrag, { recent = true }, { queue = true }) { settings = true }
             AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskRecent(s, act) { recent = false }
@@ -242,7 +248,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
             AnimatedVisibility(s.forAll != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { ForAll(Still, onAnswer = act.passOn) }
             val news = remember { s.news }
             AnimatedVisibility(s.news.isNotEmpty() && (s.scene == Scene.IDLE || s.scene == Scene.SEARCHING), enter = fadeIn(), exit = fadeOut()) { NewsSheet(news, "0.5", Still, onDone = act.readNews) }
-        }
+        } }
     }
 }
 
@@ -254,9 +260,10 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
     val scene = s.scene
     val glow = s.theirGlow
     val colors = if (s.theirs && glow.size == 4) glow.map { Color(it) } else s.look.colors
-    val back by animateColorAsState(tone.back)
+    // The light moves on a bit whenever something else is on the screen.
+    val drift = animateFloatAsState(scene.ordinal * 0.31f, spring(1f, 6f))
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(back)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.5f, 1.1f)
@@ -327,61 +334,67 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             }
         }
 
-        Glow(
-            if (over) Scene.ARMED else scene, s.flashes, s.progress?.share ?: 0f, colors, s.look.thickness, 0f, tone.dark,
-            // Drawn for a phone that touches at the top, so turn it over.
-            Modifier.fillMaxSize().graphicsLayer { scaleY = -1f },
-            lift = { if (scene == Scene.ARMED) ((y.value - rest) / (off - rest)).coerceIn(0f, 1f) else 0f },
-        )
-        if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
-            Stream(
-                scene == Scene.SENDING, colors,
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(tall * if (stops.isEmpty()) 0.75f else 0.5f).graphicsLayer { scaleY = -1f; alpha = 0.7f },
+        Room(colors, Modifier.fillMaxSize(), drift = { drift.value }, under = {
+            Glow(
+                if (over) Scene.ARMED else scene, s.flashes, s.progress?.share ?: 0f, colors, s.look.thickness, 0f, tone.dark,
+                // Drawn for a phone that touches at the top, so turn it over.
+                Modifier.fillMaxSize().graphicsLayer { scaleY = -1f },
+                pulses = LocalGlassy.current,
+                lift = { if (scene == Scene.ARMED) ((y.value - rest) / (off - rest)).coerceIn(0f, 1f) else 0f },
             )
-        }
-        Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text(if (scene == Scene.CHOSEN || s.names.isEmpty()) "Filex" else s.names.list(), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Quiet("Recent", Still, recent)
-                Quiet("Settings", Still, settings)
-            }
-            Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
-            Words(s, scene)
-            if (scene == Scene.GOT) Arrived(s, act)
-            Spacer(Modifier.height(22.dp))
-            Controls(s, scene, act, queue) { launchFiles(500f) }
-            Spacer(Modifier.height(28.dp))
-        }
-        // Only while there's something to pull: anything here gets the clicks instead of what's underneath.
-        if (scene == Scene.ARMED) Box(
-            Modifier.padding(top = 72.dp).fillMaxWidth().height(tall * 0.62f - 72.dp).draggable(
-                rememberDraggableState { dy ->
-                    val pull = if (dy < 0 && y.value <= rest) dy * 0.25f else dy
-                    val to = y.value + pull
-                    scope.launch { y.snapTo(to) }
-                },
-                Orientation.Vertical,
-                onDragStopped = { speed ->
-                    if (y.value - rest > high * 0.17f || speed > high * 1.1f) launchFiles(speed) else y.animateTo(rest, spring(0.5f, 300f), speed)
-                },
-            ),
-        )
-        IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, rest / high, 0.185f)
-        val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.37f - 165.dp).size(300.dp, 330.dp)
-        // Smaller, and further up, when there's a lot to say below it.
-        val small by animateFloatAsState(minOf(fit, (room - 24f) / 330f), spring(0.8f, 260f))
-        val higher by animateFloatAsState(minOf(0f, 60f + room / 2 - tall.value * 0.37f).takeIf { small < fit - 0.01f || 60f + room - tall.value * 0.37f < 165f * fit } ?: 0f, spring(0.8f, 260f))
-        when {
-            scene == Scene.SENT -> Tick(colors, art)
-            s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
-                if (small > 0.25f) Hero(
-                    scene != Scene.SEARCHING && scene != Scene.PAIR_PC && scene != Scene.MEET, if (scene == Scene.PAIR_PC || scene == Scene.MEET) Duo.COMPUTERS else Duo.COMPUTER, colors,
-                    art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density },
+            if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
+                Stream(
+                    scene == Scene.SENDING, colors,
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(tall * if (stops.isEmpty()) 0.75f else 0.5f).graphicsLayer { scaleY = -1f; alpha = 0.7f },
                 )
-        }
-        if (names.isNotEmpty()) Targets(names, colors, Still) { act.aim(it) }
-        if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
-            Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
+            }
+            IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, rest / high, 0.185f)
+            val art = Modifier.align(Alignment.TopCenter).offset(y = tall * 0.37f - 165.dp).size(300.dp, 330.dp)
+            // Smaller, and further up, when there's a lot to say below it.
+            val small by animateFloatAsState(minOf(fit, (room - 24f) / 330f), spring(0.8f, 260f))
+            val higher by animateFloatAsState(minOf(0f, 60f + room / 2 - tall.value * 0.37f).takeIf { small < fit - 0.01f || 60f + room - tall.value * 0.37f < 165f * fit } ?: 0f, spring(0.8f, 260f))
+            when {
+                scene == Scene.SENT -> Tick(colors, art)
+                s.cards.isEmpty() && scene in listOf(Scene.SEARCHING, Scene.IDLE, Scene.PEER_ARMED, Scene.PAIR_PC, Scene.MEET) ->
+                    if (small > 0.25f) Hero(
+                        scene != Scene.SEARCHING && scene != Scene.PAIR_PC && scene != Scene.MEET, if (scene == Scene.PAIR_PC || scene == Scene.MEET) Duo.COMPUTERS else Duo.COMPUTER, colors,
+                        art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density },
+                    )
+            }
+            if (names.isNotEmpty()) Targets(names, colors, Still) { act.aim(it) }
+            if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
+                Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
+            }
+            // Over everything but the buttons, and turned over like the glow.
+            if (LocalGlassy.current) Cracks(scene, s.flashes, s.progress?.share ?: 0f, colors, Still, Modifier.fillMaxSize().graphicsLayer { scaleY = -1f })
+        }) {
+            Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                    Text(if (scene == Scene.CHOSEN || s.names.isEmpty()) "Filex" else s.names.list(), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Corner("Recent", Still, recent)
+                    Corner("Settings", Still, settings)
+                }
+                Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
+                Words(s, scene)
+                if (scene == Scene.GOT) Arrived(s, act)
+                Spacer(Modifier.height(22.dp))
+                Controls(s, scene, act, queue) { launchFiles(500f) }
+                Spacer(Modifier.height(28.dp))
+            }
+            // Only while there's something to pull: anything here gets the clicks instead of what's underneath.
+            if (scene == Scene.ARMED) Box(
+                Modifier.padding(top = 72.dp).fillMaxWidth().height(tall * 0.62f - 72.dp).draggable(
+                    rememberDraggableState { dy ->
+                        val pull = if (dy < 0 && y.value <= rest) dy * 0.25f else dy
+                        val to = y.value + pull
+                        scope.launch { y.snapTo(to) }
+                    },
+                    Orientation.Vertical,
+                    onDragStopped = { speed ->
+                        if (y.value - rest > high * 0.17f || speed > high * 1.1f) launchFiles(speed) else y.animateTo(rest, spring(0.5f, 300f), speed)
+                    },
+                ),
+            )
         }
     }
 }
@@ -420,8 +433,7 @@ private fun Words(s: DeskState, scene: Scene) {
 private fun Arrived(s: DeskState, act: DeskActions) {
     val tone = LocalTone.current
     Column(
-        Modifier.padding(top = 18.dp).widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 160.dp).clip(RoundedCornerShape(22.dp))
-            .background(tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+        Modifier.padding(top = 18.dp).widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 160.dp).surface(22.dp, tone.card).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
     ) {
         s.received.groupBy { it.folder ?: it.file }.forEach { (f, inside) ->
             Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { act.open(f) }.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -503,9 +515,8 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> 
 @Composable
 private fun Quitting(s: DeskState, act: DeskActions) {
     val tone = LocalTone.current
-    Column(
-        // Takes the clicks, so that nothing underneath gets them.
-        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.padding(30.dp),
+    Cover { Column(
+        Modifier.fillMaxSize().padding(30.dp),
         Arrangement.spacedBy(10.dp, Alignment.Bottom), Alignment.CenterHorizontally,
     ) {
         Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -522,7 +533,7 @@ private fun Quitting(s: DeskState, act: DeskActions) {
             Big("Keep going", Still, onClick = act.keepGoing)
             Big("Quit anyway", Still, main = false, onClick = act.quit)
         }
-    }
+    } }
 }
 
 /** Files that will go to someone far away, once they're there and say yes. */
@@ -532,7 +543,7 @@ private fun Waiting(s: DeskState, act: DeskActions) {
     val waiting = s.people.filter { it.waiting > 0 }
     if (waiting.isNotEmpty()) Column(Modifier.heightIn(max = 170.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
         for (p in waiting) Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -559,7 +570,7 @@ private fun Address(act: DeskActions) {
     Text(said, color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
     BasicTextField(
         text, { text = it.filter { c -> c.isDigit() || c == '.' }.take(15) },
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(tone.card).border(1.dp, tone.soft.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().surface(18.dp, tone.card).border(1.dp, tone.soft.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
             .padding(horizontal = 18.dp, vertical = 16.dp).semantics { contentDescription = "The number on your phone" },
         singleLine = true, textStyle = TextStyle(color = tone.ink, fontSize = 18.sp, textAlign = TextAlign.Center), cursorBrush = SolidColor(tone.ink),
     )
@@ -596,49 +607,46 @@ private fun PlaceRow(p: Place, act: DeskActions) {
 
 /** Which folder on the other computer the files go to. */
 @Composable
-private fun Where(s: DeskState, act: DeskActions) = BoxWithConstraints(
-    // Takes the clicks, so that nothing underneath gets them.
-    Modifier.fillMaxSize().background(LocalTone.current.back).clickable(enabled = false) {}.padding(30.dp), Alignment.Center,
+private fun Where(s: DeskState, act: DeskActions) = Cover { BoxWithConstraints(
+    Modifier.fillMaxSize().padding(30.dp), Alignment.Center,
 ) {
     val most = (maxHeight - 190.dp).coerceIn(120.dp, 420.dp)
     Box(Modifier.widthIn(max = 480.dp)) { FolderChoice(s.aim?.name ?: "the other one", s.files, s.going, Still, act.putIn, { act.settle(true) }, most) }
-}
+} }
 
 /** What arrived lately. */
 @Composable
 fun DeskRecent(s: DeskState, act: DeskActions, close: () -> Unit) {
     val tone = LocalTone.current
-    Column(
-        // Takes the clicks, so that nothing underneath gets them.
-        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
+    Cover { Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("Recent", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Quiet("Done", Still, close)
+                Corner("Done", Still, close)
             }
             RecentList(s.recent, Still, act.openRecent, act.showRecent)
             Box(Modifier.fillMaxWidth().padding(bottom = 24.dp), Alignment.Center) { Quiet("Clear this list", Still) { act.clearRecent(); close() } }
         }
-    }
+    } }
 }
 
 @Composable
 fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> Unit) {
     val tone = LocalTone.current
-    Column(
-        // Takes the clicks, so that nothing underneath gets them.
-        Modifier.fillMaxSize().background(tone.back).clickable(enabled = false) {}.verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
+    Cover { Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("Settings", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Quiet("Done", Still, close)
+                Corner("Done", Still, close)
             }
             Heading("Where files go")
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(tone.card).padding(vertical = 4.dp)) {
+            Column(Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(vertical = 4.dp)) {
                 for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
                 FolderRow(USUAL, s.folder.path, act.pickFolder)
             }
@@ -687,5 +695,5 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 fontSize = 13.sp, textAlign = TextAlign.Center,
             )
         }
-    }
+    } }
 }

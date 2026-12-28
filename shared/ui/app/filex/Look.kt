@@ -16,6 +16,8 @@ data class Look(
     /** 0 is off, 1 is soft and 2 is strong. */
     val haptics: Int = 2,
     val mode: Mode = Mode.AUTO,
+    /** Whether buttons and cards are glass. */
+    val glass: Boolean = true,
 ) {
     val colors: List<Color>
         get() = if (glow == OWN) own(hue) else Glows[glow] ?: Glows.getValue("Ember")

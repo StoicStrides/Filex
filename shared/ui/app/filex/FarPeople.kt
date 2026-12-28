@@ -1,20 +1,17 @@
 package app.filex
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -23,7 +20,7 @@ import androidx.compose.ui.unit.sp
 /** Who can be reached from far away, and whose files are saved without asking. */
 @Composable
 fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, setFar: (String, Boolean) -> Unit, setNoAsk: (String, Boolean) -> Unit, setStraight: (String, Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
         for (p in people) {
             Toggle(p.name, if (p.on) standing(p) else null, p.on) { feel.press(); setFar(p.peer, it) }
             AnimatedVisibility(p.on) {
@@ -39,7 +36,7 @@ fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, se
 /** Which devices get what's copied here. */
 @Composable
 fun ClipPeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
         for (p in people) Toggle(p.name, null, p.getsClips) { feel.press(); set(p.peer, it) }
     }
 }
@@ -47,7 +44,7 @@ fun ClipPeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit)
 /** Which devices can pick where their files go here. */
 @Composable
 fun PlacePeople(people: List<Person>, feel: Feel, set: (String, Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LocalTone.current.card).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
         for (p in people) Toggle(p.name, null, p.mayPick) { feel.press(); set(p.peer, it) }
     }
 }

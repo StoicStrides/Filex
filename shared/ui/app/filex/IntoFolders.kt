@@ -2,12 +2,8 @@ package app.filex
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -103,7 +99,7 @@ private const val MOST = 8
 @Composable
 internal fun Beam(color: Color, second: Color, from: () -> Dp, to: () -> Pair<Dp, Dp>, big: Dp, flowing: Boolean, below: Boolean = false, idle: Float = 0.35f) {
     val sparks = remember { Random(color.value.toLong()).let { r -> List(16) { floatArrayOf(r.nextFloat(), r.nextFloat() - 0.5f, r.nextFloat()) } } }
-    val t by rememberInfiniteTransition("beam").animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), "beam")
+    val t by rememberLoop(2_400)
     val lead = remember { Animatable(0f) }
     LaunchedEffect(Unit) { lead.animateTo(1f, tween(720)) }
     val strong by animateFloatAsState(if (flowing) 1f else idle, tween(400), label = "strong")

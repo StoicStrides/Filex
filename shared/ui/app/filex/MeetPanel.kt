@@ -1,6 +1,5 @@
 package app.filex
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,7 +53,7 @@ fun MeetPanel(m: Meet, tor: Int, trouble: Trouble?, feel: Feel, copy: (String) -
         if (m.over) Big("New code", feel, onClick = again)
         else {
             if (!m.calling) Row(
-                Modifier.fillMaxWidth().clip(shape).background(tone.card).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(m.code, Modifier.weight(1f), color = tone.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)

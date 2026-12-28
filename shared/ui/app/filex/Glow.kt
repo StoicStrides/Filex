@@ -5,13 +5,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -20,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.coroutineScope
@@ -35,11 +33,12 @@ import kotlin.math.sin
 private const val SHADER = """
 uniform float2 size;
 uniform float radius;
-uniform float time;
+uniform float3 turn;   // How far the waves and the colours have come.
 uniform float thick;
 uniform float front;   // How far around the light reaches.
 uniform float power;
 uniform float head;    // Extra light where it is still travelling.
+uniform float2 tail;   // How fast that fades ahead of it, and behind it.
 uniform float burst;   // The flash at the point of contact.
 uniform float dark;
 layout(color) uniform half4 c0;
@@ -74,12 +73,12 @@ half4 main(float2 p) {
     float s = arc(p);
     // Makes the two sides a little different, but not where they meet.
     float side = sign(p.x - size.x * 0.5) * sin(s * 3.14159) * 0.5;
-    float wave = 1.0 + 0.20 * sin(s * 19.0 - time * 3.1 + side * 2.0) + 0.14 * sin(s * 8.0 + time * 2.3 - side);
+    float wave = 1.0 + 0.20 * sin(s * 19.0 - turn.x + side * 2.0) + 0.14 * sin(s * 8.0 + turn.y - side);
     float t = thick * wave;
     float core = exp(-pow(d / (t * 0.34), 2.0));
     float halo = exp(-d / (t * 0.95));
     float lit = 1.0 - smoothstep(front - 0.05, front + 0.05, s);
-    float tip = exp(-abs(s - front) * 22.0) * head;
+    float tip = exp(-(s > front ? (s - front) * tail.x : (front - s) * tail.y)) * head;
     float a = (core * 0.85 + halo * 0.62) * lit * power + (core * 0.6 + halo * 0.9) * tip;
     float2 c = (p - float2(size.x * 0.5, 0.0)) / size.x;
     float flash = exp(-dot(c, c) * mix(26.0, 5.0, burst)) * burst * 0.95;
@@ -88,13 +87,15 @@ half4 main(float2 p) {
     // A little noise, so that the fade doesn't show steps.
     a += (fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012 * min(a * 8.0, 1.0);
     a = clamp(a, 0.0, 1.0);
-    half3 colour = paint(s * 0.85 - time * 0.07 + side * 0.08);
+    half3 colour = paint(s * 0.85 - turn.z + side * 0.08);
     // The flash has its own colours, spreading out from the point of contact.
-    colour = mix(colour, paint(length(c) * 0.45 - time * 0.07), half(flash / (flash + edges + 0.001)));
+    colour = mix(colour, paint(length(c) * 0.45 - turn.z), half(flash / (flash + edges + 0.001)));
     colour = mix(colour, half3(1.0), half(core * mix(0.12, 0.45, dark) * min(power, 1.0) * lit + tip * core * 0.4));
     return half4(colour * half(a), half(a));
 }
 """
+
+private const val TURN = 6.2831855f
 
 /** Runs a shader. Android and Windows each have their own way: see GlowPaint.kt in both apps. */
 interface GlowPaint {
@@ -115,6 +116,8 @@ fun Glow(
     dark: Boolean,
     modifier: Modifier = Modifier,
     base: Dp = 30.dp,
+    /** A bump sends one pulse around, and leaves it to the cracks in the glass to follow. Otherwise it all lights up. */
+    pulses: Boolean = false,
     lift: () -> Float = { 0f },
 ) {
     val shader = remember { glowPaint(SHADER) }
@@ -123,22 +126,29 @@ fun Glow(
     val head = remember { Animatable(0f) }
     val burst = remember { Animatable(0f) }
     var seen by remember { mutableIntStateOf(0) }
+    var pulsed by remember { mutableStateOf(false) }
     val paint = List(4) { animateColorAsState(colors[it], tween(500), label = "glow") }
     val live by rememberUpdatedState(share)
 
-    var time by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        var from = 0L
-        while (true) withInfiniteAnimationFrameNanos {
-            if (from == 0L) from = it
-            time = (it - from) / 1e9f
-        }
-    }
+    val clock = LocalClock.current
 
     LaunchedEffect(scene, bumps) {
         if (bumps > seen) {
             seen = bumps
-            coroutineScope {
+            pulsed = pulses
+            if (pulses) coroutineScope {
+                launch {
+                    burst.snapTo(0.8f)
+                    burst.animateTo(0f, tween(480))
+                }
+                power.snapTo(0f)
+                head.snapTo(1.5f)
+                front.snapTo(0f)
+                launch { head.animateTo(1.1f, tween(950)) }
+                front.animateTo(1.12f, tween(950, easing = CubicBezierEasing(0.25f, 0.55f, 0.35f, 1f)))
+                head.snapTo(0f)
+                front.snapTo(0f)
+            } else coroutineScope {
                 launch {
                     burst.snapTo(1f)
                     burst.animateTo(0f, tween(900))
@@ -157,12 +167,14 @@ fun Glow(
             Scene.SEARCHING, Scene.PAIR_PC, Scene.MEET -> 0.10f to 0.35f
             Scene.CODE -> 0.16f to 0.6f
             Scene.IDLE, Scene.CHOSEN, Scene.TROUBLE -> 0.13f to 0.8f
-            Scene.ARMED -> 1.1f to 0.8f
+            // Broken glass catches enough light by itself.
+            Scene.ARMED -> (if (pulsed) 0.13f else 1.1f) to 0.8f
             Scene.PEER_ARMED, Scene.ASKED, Scene.GATHERING -> 0.30f to 0.9f
             Scene.SENDING, Scene.SHARING -> (1f - live) to 1f
             Scene.GETTING -> live to 1f
             Scene.SENT, Scene.GOT, Scene.SHARED -> 1.1f to 1.1f
         }
+        if (scene == Scene.IDLE || scene == Scene.CHOSEN) pulsed = false
         coroutineScope {
             launch { power.animateTo(strength, tween(450)) }
             when (scene) {
@@ -189,22 +201,26 @@ fun Glow(
     Canvas(modifier) {
         // Shaders like this one only work on the graphics chip. Anything else goes without the glow.
         if (!canGlow()) return@Canvas
-        if (power.value < 0.01f && burst.value < 0.01f) return@Canvas
+        if (power.value < 0.01f && burst.value < 0.01f && head.value < 0.01f) return@Canvas
         val up = lift()
-        val breath = if (front.value < 0.35f) 0.018f * sin(time * 2.2f) else 0f
+        val breath = if (front.value < 0.35f) 0.018f * sin(clock.turn(2_856) * TURN) else 0f
         val reach = (front.value + breath) * (1f - 0.8f * up)
         shader.set("size", size.width, size.height)
         shader.set("radius", radius)
-        shader.set("time", time)
+        // Each goes around by itself, so it's just as exact after a day.
+        shader.set("turn", clock.turn(2_027) * TURN, clock.turn(2_732) * TURN, clock.turn(14_286))
         shader.set("thick", base.toPx() * thickness * (1f + 0.55f * burst.value + 0.5f * up))
         shader.set("front", reach)
         shader.set("power", power.value + 0.5f * up)
         shader.set("head", head.value)
+        // The pulse has a sharp front and a long tail.
+        val pulse = pulsed && power.value < 0.01f
+        shader.set("tail", if (pulse) 60f else 22f, if (pulse) 11f else 22f)
         shader.set("burst", burst.value)
         shader.set("dark", if (dark) 1f else 0f)
         paint.forEachIndexed { i, c -> shader.colour("c$i", c.value) }
         // When only the top is lit, there's no need to work out the rest of the screen.
-        val lit = if (reach < 0.2f && burst.value < 0.01f) minOf(size.height, size.width) else size.height
+        val lit = if (reach < 0.2f && burst.value < 0.01f && head.value < 0.01f) minOf(size.height, size.width) else size.height
         drawRect(shader.brush(), size = Size(size.width, lit))
     }
 }
