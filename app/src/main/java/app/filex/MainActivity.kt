@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
                     update = vm::update,
                     readNews = vm::readNews,
                     passOn = vm::passOn,
-                    setSkips = vm::setSkips,
+                    setTwice = vm::setTwice,
                     copyTo = vm.connections::copy,
                     stopCopying = vm.connections::cancel,
                     answerHello = vm.connections::answer,

@@ -7,6 +7,8 @@ import java.nio.ByteBuffer
 import java.util.BitSet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
+import java.nio.file.StandardCopyOption
+import java.nio.file.Files
 import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
@@ -223,8 +225,14 @@ internal class Basket(private val file: File, private val from: Long, private va
         // In case Android stops Filex without a warning. The file itself can have holes at that moment.
         if (marks && front - marked > MARK_EVERY) {
             marked = front
-            mark.writeText("$front")
+            note(front)
         }
+    }
+
+    /** In one step, or it would say nothing for a moment. If Filex was stopped right then, everything would start over. */
+    private fun note(at: Long) = runCatching {
+        val next = File(mark.path + NEXT).apply { writeText("$at") }
+        Files.move(next.toPath(), mark.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
     /** Ends it. What's cut short keeps only the part without holes. */
@@ -235,10 +243,12 @@ internal class Basket(private val file: File, private val from: Long, private va
         runCatching { if (!complete) out.setLength(front) }
         runCatching { out.close() }
         mark.delete()
+        File(mark.path + NEXT).delete()
     }
 
     companion object {
         private const val MARK = ".at"
+        private const val NEXT = "~"
         private const val MARK_EVERY = 2_000_000L
 
         /** How much of a file that was cut short can be relied on. */

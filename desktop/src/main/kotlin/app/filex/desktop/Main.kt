@@ -209,7 +209,10 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
             (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V).also { if (it) desk.paste() }
         },
     ) {
-        LaunchedEffect(Unit) { window.minimumSize = Dimension(400, 560) }
+        LaunchedEffect(Unit) {
+            window.minimumSize = Dimension(400, 560)
+            window.feelFingers()
+        }
         LaunchedEffect(wanted) {
             if (wanted == 0) return@LaunchedEffect
             window.toFront()
@@ -259,7 +262,7 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
                 open = ::openFile,
                 openRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { openFile(File(k.ref)) } },
                 showRecent = { k -> GONE.takeIf { !File(k.ref).exists() } ?: null.also { showLike(File(k.ref)) } },
-                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn, setSkips = desk::setSkips, copyTo = desk.connections::copy, stopCopying = desk.connections::cancel, answerHello = desk.connections::answer, queue = desk.queue,
+                clearRecent = desk::clearRecent, update = desk::update, readNews = desk::readNews, passOn = desk::passOn, setTwice = desk::setTwice, copyTo = desk.connections::copy, stopCopying = desk.connections::cancel, answerHello = desk.connections::answer, queue = desk.queue,
                 showFolder = { showLike(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }
@@ -326,6 +329,7 @@ fun check(): Int = runCatching {
     check(mine == code && mine.length == 6)
     check(picture("filex.png").width == 256)
     if (onWindows) check(WindowsClips().number() >= 0)
+    if (onWindows) SwingUtilities.invokeAndWait(::checkFingers)
     // Once it's installed, this version can be passed on. Builds without the key can't be.
     if (System.getenv("FILEX_SEALED") == "yes") check(itself(build!!, File(".")).own() != null) { "Can't pass this version on: ${installer()}" }
     // On the same thread as in real life: drawing from another one can lock up.
@@ -405,6 +409,18 @@ private fun meetOverTor(say: (String) -> Unit) {
         say("3 MB from one to the other")
     } finally {
         sides.forEach { s -> runCatching { s.on { stop() } } }
+    }
+}
+
+/** Only works as long as Java and Compose look the same on the inside. */
+internal fun checkFingers() {
+    val window = ComposeWindow()
+    try {
+        window.setContent {}
+        window.pack()
+        check(window.feelFingers()) { "A touchscreen would be a mouse" }
+    } finally {
+        window.dispose()
     }
 }
 

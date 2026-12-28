@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.test.platform.app.InstrumentationRegistry
 import app.filex.core.Msg
+import app.filex.core.Twice
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,6 +39,46 @@ class KeepingTest {
             } finally {
                 app.contentResolver.delete(uri, null, null)
             }
+        }
+    }
+
+    @Test fun aNewFileTakesThePlaceOfTheOldOne() {
+        val prefs = Prefs(app)
+        val before = prefs.twice
+        val got = ArrayList<Received>()
+        val storage = Storage(app, { null }) { got += it }
+        storage.inbox.mkdirs()
+        val mark = System.nanoTime()
+        try {
+            for ((end, mime) in listOf("jpg" to "image/jpeg", "flac" to "audio/flac", "mp4" to "video/mp4", "txt" to "text/plain")) {
+                val name = "again$mark.$end"
+                fun save(what: String): Received {
+                    assertTrue("$name $what", storage.save(File(storage.inbox, "1.part").apply { writeText(what) }, Msg.Meta(1, name, mime, what.length.toLong(), time = 1_560_000_000_000)))
+                    return got.last()
+                }
+                fun all() = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY).let { files ->
+                    app.contentResolver.query(files, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA), "_display_name LIKE 'again$mark%.$end'", null, null)!!
+                        .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to File(c.getString(1)).readText() else null }.toMap() }
+                }
+                fun number(n: Int) = "again$mark ($n).$end"
+                prefs.twice = Twice.BOTH
+                storage.begins("")
+                save("one"); save("two")
+                assertEquals(mapOf(name to "one", number(1) to "two"), all())
+                prefs.twice = Twice.REPLACE
+                storage.begins("")
+                val new = save("three")
+                assertEquals("replaced", mapOf(name to "three", number(1) to "two"), all())
+                assertEquals("three", storage.open(new.uri)!!.reader().use { it.readText() })
+                save("four")
+                assertEquals("came along with it", mapOf(name to "three", number(1) to "two", number(2) to "four"), all())
+                storage.begins("")
+                save("five")
+                assertEquals(mapOf(name to "five", number(1) to "two", number(2) to "four"), all())
+            }
+        } finally {
+            prefs.twice = before
+            got.forEach { runCatching { app.contentResolver.delete(it.uri, null, null) } }
         }
     }
 

@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import app.filex.core.Twice
 
 /** Everything about the look that can be changed. */
 @Composable
@@ -187,6 +188,18 @@ fun <T> Choice(options: List<Pair<String, T>>, selected: T, feel: Feel, onPick: 
             ) { Text(label, color = if (on) tone.back else tone.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium) }
         }
     }
+}
+
+/** What to do with a file when there's one with its name already. */
+@Composable
+fun AlreadyThere(twice: Twice, feel: Feel, onPick: (Twice) -> Unit) {
+    Choice(listOf("Keep both" to Twice.BOTH, "Replace it" to Twice.REPLACE, "Skip it" to Twice.SKIP), twice, feel, onPick)
+    val what = when (twice) {
+        Twice.BOTH -> "The new one gets a number."
+        Twice.REPLACE -> "The new one takes its place, and the old one is gone."
+        Twice.SKIP -> "It only skips a file that's exactly the same."
+    }
+    Text(what, color = LocalTone.current.soft, fontSize = 14.sp, lineHeight = 20.sp)
 }
 
 /** Light gathers under the finger. */

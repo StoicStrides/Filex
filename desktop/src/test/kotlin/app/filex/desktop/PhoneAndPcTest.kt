@@ -23,6 +23,7 @@ import app.filex.core.Progress
 import app.filex.core.Protocol
 import app.filex.core.Stage
 import app.filex.core.Streams
+import app.filex.core.Twice
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -839,7 +840,7 @@ class PhoneAndPcTest {
         until("$what: chosen") { state.files.isNotEmpty() && !state.adding }
         until("$what: ready") { state.aim != null }
         on { if (state.picks) settle(true); send() }
-        until(what, 40) { done(state) }
+        until(what, 90) { done(state) }
     }
 
     @Test fun `files that are there already are left out, but only if they're the same`() {
@@ -855,7 +856,7 @@ class PhoneAndPcTest {
         assertEquals(900, there.contents().size)
         there.deleteRecursively()
         a.sends(listOf(at), "again")
-        b.on { setSkips(true) }
+        b.on { setTwice(app.filex.core.Twice.SKIP) }
         Thread.sleep(500)
         a.sends(listOf(at), "all there")
         assertEquals(Triple(0, 450, Outcome.DONE), a.state.progress!!.run { Triple(count, already, outcome) })
@@ -888,7 +889,7 @@ class PhoneAndPcTest {
         b.store.folder.mkdirs()
         // Another date, so both have to read all of it.
         big.copyTo(File(b.store.folder, "big.bin")).setLastModified(1_000_000_000_000)
-        b.on { setSkips(true) }
+        b.on { setTwice(app.filex.core.Twice.SKIP) }
         Thread.sleep(500)
         for (how in listOf(Outcome.CANCELLED, Outcome.LOST)) {
             a.on { finish(); clear(); add(listOf(big)) }
@@ -1559,6 +1560,118 @@ class PhoneAndPcTest {
         val new = File(store.folder, ".filex-11111111-1.part").apply { writeText("half") }
         disk.tidy()
         assertTrue(!old.exists() && new.exists())
+    }
+
+    @Test fun `a new file takes the place of the old one, but never of one that came along with it`() {
+        val home = tmp.newFolder()
+        val store = Store(home).apply { folder = File(home, "save") }
+        val got = ArrayList<Arrival>()
+        val disk = FolderDisk(store, home) { got += it }
+        disk.inbox.mkdirs()
+        fun save(name: String, what: String, dir: String = "", said: Long = what.length.toLong()) =
+            disk.save(File(disk.inbox, "x").apply { writeText(what) }, Msg.Meta(1, name, "", said, dir))
+        fun there() = store.folder.walkTopDown().filter { it.isFile }.associate { it.relativeTo(store.folder).invariantSeparatorsPath to it.readText() }
+        assertEquals("nothing gets replaced unless someone wants that", Twice.BOTH, store.twice)
+        assertTrue(save("a.txt", "one") && save("a.txt", "two"))
+        assertEquals(mapOf("a.txt" to "one", "a (1).txt" to "two"), there())
+        store.twice = Twice.REPLACE
+        assertEquals(Twice.REPLACE, Store(home).twice)
+        disk.begins("")
+        // The second one came along with the first one, so it isn't a newer version of it.
+        assertTrue(save("a.txt", "three") && save("a.txt", "four") && save("b.txt", "new", "Trip"))
+        assertEquals(mapOf("a.txt" to "three", "a (1).txt" to "two", "a (2).txt" to "four", "Trip/b.txt" to "new"), there())
+        assertEquals(File(store.folder, "a.txt"), got[2].file)
+        // Cut short and going on: still the same transfer.
+        disk.begins("far"); assertTrue(save("c.txt", "one")); disk.begins("far"); assertTrue(save("c.txt", "two"))
+        assertEquals("one" to "two", there().let { it["c.txt"]!! to it["c (1).txt"]!! })
+        disk.begins("")
+        assertFalse("the old one stays when the new one isn't all there", save("a.txt", "half", said = 9))
+        assertEquals("three", there()["a.txt"])
+        // What isn't a file is never replaced, not even an empty folder.
+        File(store.folder, "d.txt").mkdirs()
+        assertTrue(save("d.txt", "file"))
+        assertTrue(File(store.folder, "d.txt").isDirectory)
+        assertEquals("file", there()["d (1).txt"])
+        if (onWindows) {
+            // Something else has it open, and Windows doesn't let go of it. So both are kept.
+            java.io.FileOutputStream(File(store.folder, "b.txt")).use { it.write("open".toByteArray()); assertTrue(save("b.txt", "closed")) }
+            File(store.folder, "e.txt").apply { writeText("mine"); setReadOnly() }
+            assertTrue(save("e.txt", "yours"))
+            assertEquals(listOf("open", "closed", "mine", "yours"), there().let { listOf(it["b.txt"], it["b (1).txt"], it["e.txt"], it["e (1).txt"]) })
+        }
+        assertTrue("nothing half done is left", store.folder.list()!!.none { it.startsWith(".filex-") })
+    }
+
+    @Test fun `tens of thousands of files take no longer each than a few do`() {
+        val (a, b) = twoPcs().pair()
+        fun send(many: Int): Double {
+            val world = File(tmp.newFolder(), "world $many")
+            for (n in 0 until many) File(world, "region ${n % 25}/r.$n.mca").apply { if (n < 25) parentFile.mkdirs(); writeBytes(ByteArray(900) { (n + it).toByte() }) }
+            b.on { finish() }
+            a.on { finish(); clear(); add(listOf(world)) }
+            until("$many chosen", 60) { a.state.files.size == many && !a.state.adding && a.state.aim != null }
+            val start = System.nanoTime()
+            a.on { send() }
+            until("$many sent", 280) {
+                // What the window does with it, many times a second.
+                for (s in listOf(a.state, b.state)) { s.cards; s.stats; s.words(); s.stops }
+                a.state.progress?.finished == true && b.state.scene == Scene.GOT
+            }
+            val each = (System.nanoTime() - start) / 1e6 / many
+            assertEquals(many to 0, a.state.progress!!.run { doneFiles to failedFiles })
+            assertEquals(many, b.state.received.size)
+            // One by one, because all of them at once don't fit in memory.
+            val there = File(b.store.folder, world.name)
+            assertEquals(many, there.walkTopDown().count { it.isFile })
+            for (f in world.walkTopDown()) if (f.isFile) assertArrayEquals(f.path, f.readBytes(), File(there, f.relativeTo(world).path).readBytes())
+            println("S1 $many: $each ms each")
+            return each
+        }
+        send(1_000)
+        val few = send(3_000)
+        val lots = send(30_000)
+        assertTrue("$few ms each, and then $lots", lots < few * 2)
+        // The same backup again, with only what's new.
+        b.on { finish(); setTwice(Twice.SKIP) }
+        Thread.sleep(500)
+        val world = tmp.root.walkTopDown().first { it.name == "world 30000" && File(it.parentFile, "Filex Data").exists().not() && it.parentFile != b.store.folder }
+        File(world, "region 1/new.mca").writeText("new")
+        a.sends(listOf(world), "again")
+        assertEquals(1 to 30_000, a.state.progress!!.run { count to already })
+    }
+
+    @Test fun `someone who chose to skip before still does`() {
+        val home = tmp.newFolder()
+        Store(home).twice = Twice.BOTH
+        val file = home.listFiles()!!.single { it.extension == "properties" }
+        file.writeText(file.readLines().filter { "twice" !in it }.joinToString("\n") + "\nskips=true\n")
+        assertEquals(Twice.SKIP, Store(home).twice)
+    }
+
+    @Test fun `replacing sends only what's different, and keeps two with the same name apart`() {
+        val (a, b) = twoPcs().pair()
+        val at = File(tmp.newFolder(), "Trip").apply { mkdirs() }
+        for (n in 0 until 40) File(at, "$n.jpg").apply { writeBytes(Random.nextBytes(3_000)); setLastModified(1_600_000_000_000 + n * 10_000) }
+        b.on { setTwice(Twice.REPLACE) }
+        Thread.sleep(500)
+        a.sends(listOf(at), "the first time")
+        val there = File(b.store.folder, "Trip")
+        File(at, "3.jpg").writeBytes(Random.nextBytes(3_000))
+        File(at, "4.jpg").writeBytes(Random.nextBytes(9_000))
+        // One that's the same under a number doesn't count, because then the old one would stay.
+        File(at, "5.jpg").run { writeBytes(Random.nextBytes(3_000)); copyTo(File(there, "5 (1).jpg")) }
+        b.on { finish() }
+        a.sends(listOf(at), "changed")
+        assertEquals(3 to 37, a.state.progress!!.run { count to already })
+        assertEquals(at.contents(), there.contents() - "5 (1).jpg")
+        val two = List(2) { File(tmp.newFolder(), "same.jpg").apply { writeText("number $it") } }
+        b.on { finish() }
+        a.sends(two, "two with the same name")
+        assertEquals(setOf("number 0", "number 1"), b.store.folder.listFiles { f -> f.name.startsWith("same") }!!.map { it.readText() }.toSet())
+        for (f in two) f.writeText("newer ${two.indexOf(f)}")
+        b.on { finish() }
+        a.sends(two, "and again")
+        assertEquals(setOf("newer 0", "newer 1"), b.store.folder.listFiles { f -> f.name.startsWith("same") }!!.map { it.readText() }.toSet())
     }
 
     @Test fun `copied text only goes where it should, and says when it's too much`() {

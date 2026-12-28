@@ -15,6 +15,7 @@ import app.filex.core.Itself
 import app.filex.core.Lan
 import app.filex.core.OutFile
 import app.filex.core.Outcome
+import app.filex.core.Twice
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -177,7 +178,7 @@ class TogetherTest {
             return p
         }
         assertEquals(6, send(files, "first").doneFiles)
-        main { setSkips(true) }
+        main { setTwice(Twice.SKIP) }
         Thread.sleep(500)
         try {
             assertEquals("by the date", 0 to 6, send(files, "again").let { it.count to it.already })
@@ -188,7 +189,7 @@ class TogetherTest {
             assertEquals("changed inside", 3 to 3, send(new, "changed").let { it.count to it.already })
             assertEquals("found under its number", 0 to 6, send(new, "changed again").let { it.count to it.already })
         } finally {
-            main { setSkips(false) }
+            main { setTwice(Twice.BOTH) }
             for (r in s.recent.flatMap { it.files }) runCatching { app.contentResolver.delete(android.net.Uri.parse(r.ref), null, null) }
         }
     }

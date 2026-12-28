@@ -2,6 +2,7 @@ package app.filex.desktop
 
 import app.filex.Look
 import app.filex.Mode
+import app.filex.core.Fresh
 import app.filex.core.Disk
 import app.filex.core.Facts
 import app.filex.core.Going
@@ -12,6 +13,8 @@ import app.filex.core.Peers
 import app.filex.core.Protocol
 import app.filex.core.Spot
 import app.filex.core.There
+import app.filex.core.Twice
+import app.filex.core.numbered
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -98,10 +101,10 @@ class Store(private val home: File) : Peers {
         get() = text("introductions").orEmpty()
         set(v) = save { setProperty("introductions", v) }
 
-    /** Whether files that are there already are left out, instead of being saved under another name. */
-    var skips: Boolean
-        get() = text("skips") == "true"
-        set(v) = save { setProperty("skips", v.toString()) }
+    /** Before there was a third one, it said whether to skip. */
+    var twice: Twice
+        get() = Twice.entries.firstOrNull { it.name == text("twice") } ?: if (text("skips") == "true") Twice.SKIP else Twice.BOTH
+        set(v) = save { setProperty("twice", v.name) }
 
     /** Whether pictures and files go across as well, and not only text. */
     var sharesAll: Boolean
@@ -270,13 +273,15 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
     /** Goes around files that have the folder's name. */
     private fun inside(at: File, step: String) = (0..9_999).asSequence().map { File(at, if (it == 0) step else "$step ($it)") }.first { !it.exists() || it.isDirectory }
 
-    override val skips get() = store.skips
+    override val skips get() = store.twice != Twice.BOTH
+    private val batch = Fresh()
+    override fun begins(parcel: String) = batch.begins(parcel)
 
-    /** Goes the same way that saving does, but makes nothing. The same file may be there under a number, if another one has its name. */
+    /** Goes the same way that saving does, but makes nothing. The same file may be there under a number, if another one has its name. That doesn't count when it should replace that one. */
     override fun there(files: List<Msg.Meta>, first: Boolean) = files.map { meta ->
         val folder = meta.dir.split('/').filter(String::isNotEmpty).map(::windowsName).fold(root(meta)) { at, step -> inside(at, step) }
         if (meta.size < 0 || !folder.isDirectory) emptyList()
-        else names(windowsName(meta.name)).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.map { f -> There(f.lastModified(), f::inputStream) }.toList()
+        else numbered(windowsName(meta.name)).take(if (store.twice == Twice.REPLACE) 1 else MOST_NUMBERS).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.map { f -> There(f.lastModified(), f::inputStream) }.toList()
     }
 
     override fun save(file: File, meta: Msg.Meta): Boolean {
@@ -295,7 +300,9 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
             half.delete()
             return false
         }
-        val named = name(half, folder, windowsName(meta.name)) ?: return false.also { half.delete() }
+        val wanted = windowsName(meta.name)
+        val named = replace(half, File(folder, wanted)) ?: name(half, folder, wanted) ?: return false.also { half.delete() }
+        batch += named
         settle(named)
         onReceived(Arrival(named, top))
         return true
@@ -347,16 +354,23 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         }
     }
 
-    /** What it can be called, in the order that's tried when others have that name already. */
-    private fun names(name: String): Sequence<String> {
-        val end = name.substringAfterLast('.', "").let { if (it.isEmpty() || it.length == name.length) "" else ".$it" }
-        val start = name.removeSuffix(end)
-        return (0..9_999).asSequence().map { if (it == 0) name else "$start ($it)$end" }
+    /** Puts a file that's all there in the place of [old], if that's what the person wants. Null when it can't be, like while a program has that one open. Then both stay. */
+    private fun replace(half: File, old: File): File? {
+        if (store.twice != Twice.REPLACE || !old.isFile || old in batch) return null
+        return try {
+            // The old one is gone after this, so the new one has to be on the drive for real, whatever happens to the power.
+            FileChannel.open(half.toPath(), StandardOpenOption.WRITE).use { it.force(true) }
+            // In one step. There's always either the old one or the new one, and never a part of one.
+            Files.move(half.toPath(), old.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            old
+        } catch (_: IOException) {
+            null
+        }
     }
 
     /** Gives a file that's all there its own name, never that of one that's there already. Null when that isn't possible. */
     private fun name(half: File, folder: File, name: String): File? {
-        for (one in names(name)) {
+        for (one in numbered(name).take(MOST_NUMBERS)) {
             val target = File(folder, one)
             try {
                 // Never writes over something that's already there.
@@ -381,6 +395,7 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         private val round = AtomicInteger()
         private val settler = Executors.newSingleThreadScheduledExecutor { Thread(it, "filex-settle").apply { isDaemon = true } }
         private const val BIG = 1_000_000L
+        private const val MOST_NUMBERS = 10_000
         private const val DAY = 86_400_000L
         private val DEVICES = Regex("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?")
 

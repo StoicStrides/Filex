@@ -60,10 +60,16 @@ import app.filex.core.Recents
 import app.filex.core.Spot
 import app.filex.list
 import app.filex.core.Stage
+import app.filex.core.asFiles
 import app.filex.core.asFolder
-import app.filex.core.bundles
 import app.filex.core.noteName
 import app.filex.core.pastedFile
+import app.filex.core.Twice
+import app.filex.core.Chosen
+import app.filex.core.Growing.Companion.with
+import app.filex.core.MOST_FILES_AT_ONCE
+import app.filex.core.TOO_MANY
+import app.filex.core.together
 import app.filex.files
 import app.filex.size
 import app.filex.time
@@ -121,8 +127,8 @@ data class DeskState(
     val folder: File = File("."),
     val staysOpen: Boolean = true,
     val sharesClips: Boolean = false, val sharesAll: Boolean = false,
-    /** Whether files that are there already are left out. */
-    val skips: Boolean = false,
+    /** What happens to files that are there already. */
+    val twice: Twice = Twice.BOTH,
     /** The person's own places here, for the others to pick. */
     val places: List<Place> = emptyList(),
     /** The places on other computers, by who they belong to, and which ones were picked there the last time. */
@@ -208,7 +214,7 @@ data class DeskState(
     }
 
     /** The files that were chosen, with those from the same folder together. */
-    val bundles by lazy { files.bundles() }
+    val bundles get() = Chosen.of(files).bundles
 
     val scene: Scene
         get() = when {
@@ -249,7 +255,7 @@ data class DeskState(
             theirs && progress != null -> "${files(progress.count)} · ${size(progress.totalBytes)}"
             scene == Scene.ASKED -> guest!!.second.ask!!.let { "${files(it.count)} · ${size(it.bytes)}" }
             theirs -> "${files(peer?.count ?: 0)} · ${size(peer?.bytes ?: 0)}"
-            else -> "${files(files.size)} · ${size(files.sumOf { it.size })}"
+            else -> "${files(files.size)} · ${size(Chosen.of(files).bytes)}"
         }
 
     /** Where what has arrived is now. */
@@ -341,7 +347,7 @@ class Desk(
 
     var state by mutableStateOf(
         DeskState(
-            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll, skips = store.skips,
+            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll, twice = store.twice,
             startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, myName = store.myName, places = store.places, recent = recents.all, news = news,
         ),
     )
@@ -359,7 +365,7 @@ class Desk(
     /** [from] is who sends what's saved with it. */
     private fun disk(place: String, from: () -> String = { "" }) = FolderDisk(store, home, place) { f ->
         main {
-            state = state.copy(received = state.received + f)
+            state = state.copy(received = state.received.with(f))
             recents.add(place, from(), f.kept())
         }
     }
@@ -612,7 +618,7 @@ class Desk(
         }
         state = state.tidied().copy(adding = true)
         work.execute {
-            val read = dropped.map(::read)
+            val read = dropped.map(::read).together()
             main {
                 // For whoever was picked last time, if they're still there.
                 if (state.files.isEmpty() && state.aim == null) state = state.copy(to = null, toPeer = null)
@@ -620,12 +626,12 @@ class Desk(
                 var files = state.files
                 // Something that's chosen again may have changed.
                 for (part in read) part.mapTo(HashSet(), OutFile::ref).let { new -> files.filter { it.ref !in new } }.let { rest ->
-                    files = rest + if (part.firstOrNull()?.dir.isNullOrEmpty()) part.distinctBy(OutFile::ref) else part.asFolder(rest)
+                    files = rest + if (part.firstOrNull()?.dir.isNullOrEmpty()) part.asFiles(rest) else part.asFolder(rest)
                 }
                 val many = files.size > MOST
                 state = state.copy(
                     adding = false, files = files.take(MOST),
-                    notice = if (read.all { it.isEmpty() }) "Nothing in there could be opened" else if (many) "That's a lot, so only the first $MOST files are here" else null,
+                    notice = if (read.isEmpty()) "Nothing in there could be opened" else if (many) TOO_MANY else null,
                 )
                 loadImages()
                 show()
@@ -646,11 +652,11 @@ class Desk(
 
     /** Something else is on its way, so these go after it. */
     private fun later(dropped: List<File>) = work.execute {
-        val read = dropped.map(::read).fold(emptyList<OutFile>()) { all, part -> all + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(all) }.distinctBy(OutFile::ref)
+        val read = dropped.map(::read).together().fold(emptyList<OutFile>()) { all, part -> all + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(all) }.distinctBy(OutFile::ref)
         main {
             if (read.isEmpty()) return@main say("Nothing in there could be opened")
             state = state.copy(next = Next((state.next?.files.orEmpty() + read).distinctBy(OutFile::ref).take(MOST)))
-            if (read.size > MOST) say("That's a lot, so only the first $MOST files are here")
+            if (read.size > MOST) say(TOO_MANY)
         }
     }
 
@@ -965,9 +971,9 @@ class Desk(
         state = state.copy(spots = state.spots + (peer to spots))
     }
 
-    fun setSkips(skips: Boolean) {
-        store.skips = skips
-        state = state.copy(skips = skips)
+    fun setTwice(twice: Twice) {
+        store.twice = twice
+        state = state.copy(twice = twice)
         hub.tellSpots()
         far?.tellSpots()
     }
@@ -1359,7 +1365,7 @@ class Desk(
     private companion object {
         /** Well below the top edge of the phone, which is out of sight here. */
         const val FAR = 1000f
-        const val MOST = 5_000
+        const val MOST = MOST_FILES_AT_ONCE
         const val MOST_PLACES = 30
     }
 }

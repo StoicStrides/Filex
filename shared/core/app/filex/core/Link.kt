@@ -81,8 +81,10 @@ interface Disk {
     /** Moves an arrived file to where the person will find it. */
     fun save(file: File, meta: Msg.Meta): Boolean
 
-    /** Whether the person wants what's there already to be left out, and not saved a second time under another name. */
+    /** Whether the person wants what's exactly the same as something that's there to be left out, and not saved a second time. */
     val skips: Boolean get() = false
+    /** Something new is about to come in. See [Fresh]. */
+    fun begins(parcel: String) = Unit
     /**
      * The files with the same name and size where these would be saved. There can be more than one, because those that share
      * a name get a number. [first] is when to have a fresh look.
@@ -899,6 +901,7 @@ class Link(
         override fun had(tag: Long) = tag in savedTags
         override val describes get() = true
         override fun agreed(parcel: String) {
+            saver.execute { disk.begins(parcel) }
             if (far) agreed += parcel
         }
         override fun clear() = free()
@@ -1662,7 +1665,7 @@ class Link(
         val j = JSONObject(String(b))
         val items = j.getJSONArray("i")
         Stage(
-            j.getInt("c").coerceIn(1, 100_000), j.getLong("b").coerceAtLeast(0),
+            j.getInt("c").coerceIn(1, MOST_FILES_AT_ONCE), j.getLong("b").coerceAtLeast(0),
             List(items.length().coerceAtMost(MAX_ITEMS)) { n ->
                 items.getJSONObject(n).let { Stage.Item(Protocol.safeName(it.getString("n")), it.getString("m"), it.optInt("x").coerceAtLeast(0)) }
             },

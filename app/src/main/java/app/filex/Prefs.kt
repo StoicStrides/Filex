@@ -9,6 +9,7 @@ import app.filex.core.Going
 import app.filex.core.Peers
 import app.filex.core.Protocol
 import app.filex.core.Spot
+import app.filex.core.Twice
 import java.security.SecureRandom
 
 /** This phone's identity, what it is paired with, and settings. [computers] is a separate address book. */
@@ -42,10 +43,10 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getString("introductions", null).orEmpty()
         set(v) = p.edit { putString("introductions", v) }
 
-    /** Whether files that are there already are left out, instead of being saved under another name. */
-    var skips: Boolean
-        get() = p.getBoolean("skips", false)
-        set(v) = p.edit { putBoolean("skips", v) }
+    /** Before there was a third one, it said whether to skip. */
+    var twice: Twice
+        get() = Twice.entries.firstOrNull { it.name == p.getString("twice", null) } ?: if (p.getBoolean("skips", false)) Twice.SKIP else Twice.BOTH
+        set(v) = p.edit { putString("twice", v.name) }
 
     /** Whether what's copied here goes to computers when Filex opens, and when the last thing that went was copied. */
     var sendsClips: Boolean

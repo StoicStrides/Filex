@@ -611,6 +611,35 @@ class FarTest {
         assertEquals(1, b.saved.size)
     }
 
+    @Test fun `a backup with thousands of files gets there from far away`() {
+        val (a, b) = two()
+        val all = Array(12_000) { file("r.$it.mca", 200).copy(dir = "world/region ${it % 25}") }
+        a.send(b, *all)
+        until("asked", 30) { b.ask != null }
+        b.answer(true)
+        until("sent", 170) { a.waiting.isEmpty() && b.history.isNotEmpty() }
+        assertEquals(listOf(Outcome.DONE, 12_000, 0), b.history.last().run { listOf(outcome, doneFiles, failedFiles) })
+        assertEquals("each of them once", 12_000, b.saved.size)
+    }
+
+    @Test fun `at no moment does it forget how much of a file is there`() {
+        val file = File(tmp.newFolder(), "a.part")
+        val basket = app.filex.core.Basket(file, 0, 400_000_000, marks = true)
+        val piece = java.nio.ByteBuffer.allocate(app.filex.core.Lanes.PIECE)
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        val seen = ArrayList<Long>()
+        val looks = thread { while (!done.get()) seen += app.filex.core.Basket.sound(file) }
+        var at = 0L
+        while (at + piece.capacity() <= 400_000_000) { basket.put(at, piece.duplicate()); at += piece.capacity() }
+        done.set(true)
+        looks.join()
+        assertTrue("${seen.size}", seen.size > 100)
+        assertEquals("it only ever grows", seen.sorted(), seen)
+        assertTrue(seen.last() > 390_000_000)
+        basket.close()
+        assertEquals("nothing else stays behind", listOf("a.part"), file.parentFile!!.list()!!.toList())
+    }
+
     @Test fun `a phone that Android shuts down halfway goes on from there too`() {
         val (a, b) = two()
         net.delay = { 20 }

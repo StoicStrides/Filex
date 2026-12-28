@@ -80,6 +80,7 @@ import app.filex.core.Kept
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import app.filex.core.top
+import app.filex.core.Twice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -162,7 +163,7 @@ class Actions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
-    val setSkips: (Boolean) -> Unit = {},
+    val setTwice: (Twice) -> Unit = {},
     /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
     val copyTo: (String, List<String>) -> Unit = { _, _ -> },
     val stopCopying: () -> Unit = {},
