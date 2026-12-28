@@ -18,16 +18,17 @@ import androidx.compose.ui.platform.LocalContext
 fun rememberThrifty(): Boolean {
     val context = LocalContext.current
     val power = remember { context.getSystemService(PowerManager::class.java) }
-    fun now() = power.isPowerSaveMode || power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+    // Not every phone can say how warm it is.
+    fun now() = power.isPowerSaveMode || runCatching { power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE }.getOrDefault(false)
     var thrifty by remember { mutableStateOf(now()) }
     DisposableEffect(power) {
         val saver = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { thrifty = now() } }
         val warm = PowerManager.OnThermalStatusChangedListener { thrifty = now() }
         context.registerReceiver(saver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
-        power.addThermalStatusListener(context.mainExecutor, warm)
+        runCatching { power.addThermalStatusListener(context.mainExecutor, warm) }
         onDispose {
             context.unregisterReceiver(saver)
-            power.removeThermalStatusListener(warm)
+            runCatching { power.removeThermalStatusListener(warm) }
         }
     }
     return thrifty
