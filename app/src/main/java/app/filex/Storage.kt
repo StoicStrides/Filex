@@ -1,6 +1,7 @@
 package app.filex
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.res.AssetFileDescriptor
@@ -27,6 +28,9 @@ import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Protocol
 import app.filex.core.There
+import app.filex.core.Twice
+import app.filex.core.Fresh
+import app.filex.core.numbered
 import java.io.ByteArrayOutputStream
 import app.filex.core.Carrier
 import app.filex.core.Good
@@ -65,12 +69,14 @@ class Storage(
     fun inboxFor(name: String): Disk = object : Disk by this {
         override val inbox get() = File(context.cacheDir, "inbox-$name")
         override fun save(file: File, meta: Msg.Meta) = save(file, meta, name)
+        override fun begins(parcel: String) = batch(name).begins(parcel)
     }
 
     /** For someone far away. What was cut short stays there, so it's not in the cache, which Android can empty. */
     fun inboxFrom(peer: String): Disk = object : Disk by this {
         override val inbox get() = File(context.filesDir, "far-$peer")
         override fun save(file: File, meta: Msg.Meta) = save(file, meta, peer)
+        override fun begins(parcel: String) = batch(peer).begins(parcel)
     }
 
     override fun open(ref: Any): InputStream? = when (ref) {
@@ -221,15 +227,22 @@ class Storage(
     /** Has a fresh look at the folders that were picked, as other apps can change them. */
     fun lookAgain() = known.clear()
 
-    override val skips get() = Prefs(context).skips
+    override val skips get() = Prefs(context).twice != Twice.BOTH
+    private val replaces get() = Prefs(context).twice == Twice.REPLACE
+
+    /** What the transfer that's going on has saved, for every connection. */
+    private val batches = ConcurrentHashMap<String, Fresh>()
+    private fun batch(over: String) = batches.computeIfAbsent(over) { Fresh() }
+    override fun begins(parcel: String) = batch("").begins(parcel)
 
     /** Goes the same way that saving does, but makes nothing. Android only lets Filex see what it has saved itself, or what's in a picked folder. */
     override fun there(files: List<Msg.Meta>, first: Boolean): List<List<There>> {
         if (first) lookAgain()
+        val exact = replaces
         return files.map { meta ->
             if (meta.size < 0) return@map emptyList()
             val tree = chosen(Kind.of(meta))
-            if (tree != null) return@map place(tree).find(meta.name, meta.dir, meta.size).map { d -> There(d.time) { resolver.openInputStream(TreeDocs(resolver, tree).uri(d.id)) } }
+            if (tree != null) return@map place(tree).find(meta.name, meta.dir, meta.size, exact).map { d -> There(d.time) { resolver.openInputStream(TreeDocs(resolver, tree).uri(d.id)) } }
             val type = meta.mime.substringBefore('/')
             val sorted = when {
                 type == "audio" && (meta.dir.isEmpty() || meta.album) -> Environment.DIRECTORY_MUSIC
@@ -240,7 +253,7 @@ class Storage(
             }
             listOfNotNull(sorted, Environment.DIRECTORY_DOWNLOADS).flatMap { top ->
                 val folder = File(Environment.getExternalStorageDirectory(), listOf(top, "Filex", meta.dir).filter(String::isNotEmpty).joinToString("/"))
-                Place.numbered(meta.name).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.toList()
+                numbered(meta.name).take(if (exact) 1 else Int.MAX_VALUE).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.toList()
             }.map { f -> There(f.lastModified(), f::inputStream) }
         }
     }
@@ -250,15 +263,16 @@ class Storage(
 
     private fun save(file: File, meta: Msg.Meta, over: String): Boolean {
         val kind = Kind.of(meta)
-        val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, file::inputStream) } ?: usual(file, meta, kind)
+        val batch = batch(over).takeIf { replaces }
+        val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch, file::inputStream) } ?: usual(file, meta, kind, batch)
         result?.let { onReceived(it.copy(over = over)) }
         return result != null
     }
 
-    private fun put(tree: Uri, name: String, mime: String, dir: String, kind: Kind, size: Long, time: Long, open: () -> InputStream): Received? =
+    private fun put(tree: Uri, name: String, mime: String, dir: String, kind: Kind, size: Long, time: Long, over: Fresh? = null, open: () -> InputStream): Received? =
         runCatching {
             val place = place(tree)
-            val saved = place.put(name, dir, size, time, open)
+            val saved = place.put(name, dir, size, time, over, open)
             if (saved == null) Log.w("Filex", "Can't save in the chosen folder", place.problem)
             saved?.let { Received(TreeDocs(resolver, tree).uri(it.id), it.name, mime, dir, TreeDocs.label(tree), kind) }
         }.getOrNull()
@@ -267,20 +281,20 @@ class Storage(
      * Android sorts what apps save by type, so an album's cover can't be with its songs in Music. It
      * goes in Downloads, in a folder with the same name. A folder that isn't music stays in one piece.
      */
-    private fun usual(file: File, meta: Msg.Meta, kind: Kind): Received? {
+    private fun usual(file: File, meta: Msg.Meta, kind: Kind, over: Fresh?): Received? {
         val type = meta.mime.substringBefore('/')
         val sorted = when {
             type == "audio" && (meta.dir.isEmpty() || meta.album) ->
-                store(file, meta, kind, MediaStore.Audio.Media.getContentUri(VOLUME), Environment.DIRECTORY_MUSIC)
+                store(file, meta, kind, MediaStore.Audio.Media.getContentUri(VOLUME), Environment.DIRECTORY_MUSIC, over)
             meta.dir.isNotEmpty() -> null
-            type == "image" -> store(file, meta, kind, MediaStore.Images.Media.getContentUri(VOLUME), Environment.DIRECTORY_PICTURES)
-            type == "video" -> store(file, meta, kind, MediaStore.Video.Media.getContentUri(VOLUME), Environment.DIRECTORY_MOVIES)
+            type == "image" -> store(file, meta, kind, MediaStore.Images.Media.getContentUri(VOLUME), Environment.DIRECTORY_PICTURES, over)
+            type == "video" -> store(file, meta, kind, MediaStore.Video.Media.getContentUri(VOLUME), Environment.DIRECTORY_MOVIES, over)
             else -> null
         }
-        return sorted ?: store(file, meta, kind, MediaStore.Downloads.getContentUri(VOLUME), Environment.DIRECTORY_DOWNLOADS)
+        return sorted ?: store(file, meta, kind, MediaStore.Downloads.getContentUri(VOLUME), Environment.DIRECTORY_DOWNLOADS, over)
     }
 
-    private fun store(source: File, meta: Msg.Meta, kind: Kind, collection: Uri, folder: String): Received? {
+    private fun store(source: File, meta: Msg.Meta, kind: Kind, collection: Uri, folder: String, over: Fresh?): Received? {
         var target: Uri? = null
         return try {
             val values = ContentValues().apply {
@@ -297,12 +311,38 @@ class Storage(
             if (meta.size >= 0 && copied != meta.size) throw IOException("size differs")
             // Before Android takes it in, or the gallery would show it among today's.
             resolver.date(uri, meta.time)
-            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            if (over == null || !replace(uri, collection, values, over)) resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            over?.plusAssign(uri)
             Received(uri, meta.name, meta.mime, meta.dir, "$folder/Filex", kind)
         } catch (e: Exception) {
             target?.let { runCatching { resolver.delete(it, null, null) } }
             null
         }
+    }
+
+    /**
+     * Puts [uri] in the place of the one that has its name, which goes under another name until that has worked. Android only lets
+     * Filex do that with what it has saved itself. False when it can't be, or there isn't one, and then both stay.
+     */
+    private fun replace(uri: Uri, collection: Uri, values: ContentValues, over: Fresh): Boolean {
+        val name = values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
+        val old = runCatching {
+            resolver.query(
+                collection, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                arrayOf(values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH) + "/", name), null,
+            )?.use { if (it.moveToFirst()) ContentUris.withAppendedId(collection, it.getLong(0)) else null }
+        }.getOrNull()?.takeIf { it !in over && it != uri } ?: return false
+        fun call(which: Uri, name: String, done: Boolean) = resolver.update(which, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            if (done) put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }, null, null) == 1
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        val aside = runCatching { resolver.firm(uri); call(old, "${name.take(dot)} (old)${name.drop(dot)}", false) }.getOrDefault(false)
+        if (!aside) return false
+        val there = runCatching { call(uri, name, true) }.getOrDefault(false)
+        val named = there && resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { it.moveToFirst() && it.getString(0) == name } == true
+        runCatching { if (named) resolver.delete(old, null, null) else call(old, name, false) }
+        return there
     }
 
     /**
@@ -350,6 +390,11 @@ class Storage(
                     openFileDescriptor(uri, "rw")!!.use { Files.setLastModifiedTime(Paths.get("/proc/self/fd/${it.fd}"), FileTime.fromMillis(time)) }
                 }
             }.onFailure { Log.i("Filex", "The date stays as it is: $it") }
+        }
+
+        /** Waits until all of a file is really there, even if the power goes. */
+        fun ContentResolver.firm(uri: Uri) {
+            openFileDescriptor(uri, "rw")!!.use { Os.fsync(it.fileDescriptor) }
         }
 
         private fun ContentResolver.path(uri: Uri): String? = when (uri.authority) {

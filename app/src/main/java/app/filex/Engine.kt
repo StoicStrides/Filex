@@ -53,7 +53,9 @@ import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.Streams
 import app.filex.core.Wifi
+import app.filex.core.asFiles
 import app.filex.core.asFolder
+import app.filex.core.Twice
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.content.Context
@@ -220,7 +222,7 @@ class Engine(
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, skips = prefs.skips, places = places(),
+            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = prefs.twice, places = places(),
             news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
@@ -496,7 +498,7 @@ class Engine(
                 val rest = it.files.filter { f -> f.ref !in new }
                 it.copy(
                     adding = false, notice = problem ?: it.notice,
-                    files = rest + if (found.firstOrNull()?.dir.isNullOrEmpty()) found.distinctBy(OutFile::ref) else found.asFolder(rest),
+                    files = rest + if (found.firstOrNull()?.dir.isNullOrEmpty()) found.asFiles(rest) else found.asFolder(rest),
                 )
             }
             loadImages()
@@ -516,7 +518,7 @@ class Engine(
             if (found.isEmpty()) return@launch
             _state.update { s ->
                 val all = s.next?.files.orEmpty()
-                s.copy(next = Next((all + if (found[0].dir.isEmpty()) found else found.asFolder(all)).distinctBy(OutFile::ref)))
+                s.copy(next = Next((all + if (found[0].dir.isEmpty()) found.filter { f -> all.none { it.ref == f.ref } }.asFiles(all) else found.asFolder(all)).distinctBy(OutFile::ref)))
             }
             // Picked in the share menu already.
             if (to != null) _state.value.run { targets.firstOrNull { if (it.id == PHONE) nearby == to else (computers.firstOrNull { c -> c.id == it.id }?.peer ?: people.firstOrNull { p -> p.id == it.id && it.id != 0 }?.peer) == to } }?.let(queue.pick)
@@ -1228,9 +1230,9 @@ fun sendClip(text: String, quiet: Boolean = false) {
         sendClipboard(quiet = true)
     }
 
-    fun setSkips(skips: Boolean) {
-        prefs.skips = skips
-        _state.update { it.copy(skips = skips) }
+    fun setTwice(twice: Twice) {
+        prefs.twice = twice
+        _state.update { it.copy(twice = twice) }
         link.tellSpots()
         hub.tellSpots()
         far.tellSpots()
@@ -1261,7 +1263,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
         val root = files[0].let { f -> generateSequence(f.parentFile) { it.parentFile }.first { it.parentFile == File(app.cacheDir, "clip") } }
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
-                val disk = storage.inboxFor(over)
+                val disk = storage.inboxFor(over).apply { begins("") }
                 files.count { f ->
                     val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
                     disk.save(f, Msg.Meta(0, f.name, mime, f.length(), f.parentFile!!.relativeTo(root).invariantSeparatorsPath))

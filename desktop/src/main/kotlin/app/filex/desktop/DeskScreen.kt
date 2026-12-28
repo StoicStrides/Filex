@@ -78,6 +78,7 @@ import app.filex.LocalLight
 import app.filex.LocalGlassy
 import app.filex.LocalClock
 import app.filex.Cover
+import app.filex.AlreadyThere
 import app.filex.Corner
 import app.filex.rememberMirrors
 import app.filex.CopyText
@@ -124,6 +125,7 @@ import app.filex.core.Kept
 import app.filex.core.OutFile
 import app.filex.core.LinkState
 import app.filex.core.Spot
+import app.filex.core.Twice
 import app.filex.files
 import app.filex.list
 import app.filex.words
@@ -192,7 +194,7 @@ class DeskActions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
-    val setSkips: (Boolean) -> Unit = {},
+    val setTwice: (Twice) -> Unit = {},
     /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
     val copyTo: (String, List<String>) -> Unit = { _, _ -> },
     val stopCopying: () -> Unit = {},
@@ -651,8 +653,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             Big("Add a folder", Still, main = false, onClick = act.addPlace)
             Text("When you send something here from another device, it asks which of these it goes to.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Heading("When a file is already there")
-            Choice(listOf("Keep both" to false, "Skip it" to true), s.skips, Still, act.setSkips)
-            Text("It only skips a file that's exactly the same.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            AlreadyThere(s.twice, Still, act.setTwice)
             if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
                 Heading("Who can pick a folder")
                 PlacePeople(s.people, Still, act.setMayPick)

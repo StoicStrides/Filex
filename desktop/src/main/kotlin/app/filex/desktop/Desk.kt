@@ -60,10 +60,12 @@ import app.filex.core.Recents
 import app.filex.core.Spot
 import app.filex.list
 import app.filex.core.Stage
+import app.filex.core.asFiles
 import app.filex.core.asFolder
 import app.filex.core.bundles
 import app.filex.core.noteName
 import app.filex.core.pastedFile
+import app.filex.core.Twice
 import app.filex.files
 import app.filex.size
 import app.filex.time
@@ -121,8 +123,8 @@ data class DeskState(
     val folder: File = File("."),
     val staysOpen: Boolean = true,
     val sharesClips: Boolean = false, val sharesAll: Boolean = false,
-    /** Whether files that are there already are left out. */
-    val skips: Boolean = false,
+    /** What happens to files that are there already. */
+    val twice: Twice = Twice.BOTH,
     /** The person's own places here, for the others to pick. */
     val places: List<Place> = emptyList(),
     /** The places on other computers, by who they belong to, and which ones were picked there the last time. */
@@ -341,7 +343,7 @@ class Desk(
 
     var state by mutableStateOf(
         DeskState(
-            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll, skips = store.skips,
+            look = store.look, folder = store.folder, staysOpen = store.staysOpen, sharesClips = store.sharesClips, sharesAll = store.sharesAll, twice = store.twice,
             startsWithWindows = if (startup.possible) startup.on else null, farPossible = node != null, myName = store.myName, places = store.places, recent = recents.all, news = news,
         ),
     )
@@ -620,7 +622,7 @@ class Desk(
                 var files = state.files
                 // Something that's chosen again may have changed.
                 for (part in read) part.mapTo(HashSet(), OutFile::ref).let { new -> files.filter { it.ref !in new } }.let { rest ->
-                    files = rest + if (part.firstOrNull()?.dir.isNullOrEmpty()) part.distinctBy(OutFile::ref) else part.asFolder(rest)
+                    files = rest + if (part.firstOrNull()?.dir.isNullOrEmpty()) part.asFiles(rest) else part.asFolder(rest)
                 }
                 val many = files.size > MOST
                 state = state.copy(
@@ -965,9 +967,9 @@ class Desk(
         state = state.copy(spots = state.spots + (peer to spots))
     }
 
-    fun setSkips(skips: Boolean) {
-        store.skips = skips
-        state = state.copy(skips = skips)
+    fun setTwice(twice: Twice) {
+        store.twice = twice
+        state = state.copy(twice = twice)
         hub.tellSpots()
         far?.tellSpots()
     }

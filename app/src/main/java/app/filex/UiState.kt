@@ -21,6 +21,7 @@ import app.filex.core.Stage
 import app.filex.core.Update
 import app.filex.core.bundles
 import app.filex.core.top
+import app.filex.core.Twice
 
 /** One of the computers, with its connection's number. */
 data class Computer(val id: Int, val link: LinkState, val peer: String? = null) {
@@ -104,8 +105,8 @@ data class UiState(
     val takesClips: Boolean = true,
     /** Whether what's copied here goes to computers when Filex opens. */
     val sendsClips: Boolean = false,
-    /** Whether files that are there already are left out. */
-    val skips: Boolean = false,
+    /** What happens to files that are there already. */
+    val twice: Twice = Twice.BOTH,
     /** Where this phone is on the home network, for typing in on a computer that can't find it. */
     val address: String? = null,
     val pairing: Boolean = false,

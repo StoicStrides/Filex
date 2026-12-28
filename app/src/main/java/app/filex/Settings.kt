@@ -110,8 +110,7 @@ fun SettingsContent(s: UiState, act: Actions, close: () -> Unit = {}) {
         }
         Text("An album keeps its own folder, and goes with your music.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
         Heading("When a file is already there")
-        Choice(listOf("Keep both" to false, "Skip it" to true), s.skips, act.feel, act.setSkips)
-        Text("It only skips a file that's exactly the same.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+        AlreadyThere(s.twice, act.feel, act.setTwice)
         Heading("Far away")
         if (s.people.isNotEmpty()) {
             FarPeople(s.people, s::standing, act.feel, act.setFar, act.setNoAsk, act.setStraight)

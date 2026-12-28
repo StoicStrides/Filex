@@ -30,12 +30,12 @@ java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
 }
-tasks.test { jvmArgs("--enable-native-access=ALL-UNNAMED") }
+tasks.test { jvmArgs("--enable-native-access=ALL-UNNAMED", "--add-exports=java.desktop/sun.awt=ALL-UNNAMED") }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 compose.desktop.application {
     mainClass = "app.filex.desktop.MainKt"
-    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Djava.net.preferIPv4Stack=true", "-Xmx1g", "-Dfilex.version=0.5.$number")
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "--add-exports=java.desktop/sun.awt=ALL-UNNAMED", "-Djava.net.preferIPv4Stack=true", "-Xmx1g", "-Dfilex.version=0.5.$number")
     nativeDistributions {
         targetFormats(TargetFormat.Msi)
         packageName = "Filex"
