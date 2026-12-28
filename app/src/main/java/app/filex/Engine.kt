@@ -56,6 +56,9 @@ import app.filex.core.Wifi
 import app.filex.core.asFiles
 import app.filex.core.asFolder
 import app.filex.core.Twice
+import app.filex.core.Growing.Companion.with
+import app.filex.core.MOST_FILES_AT_ONCE
+import app.filex.core.TOO_MANY
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.content.Context
@@ -94,7 +97,7 @@ class Engine(
     private val handler = Handler(Looper.getMainLooper())
     private val recents = Recents(File(app.filesDir, "recent.json"), Dispatchers.IO.limitedParallelism(1).let { one -> { scope.launch(one) { it() } } })
     private val storage = Storage(app, { prefs.place(it) }) { file ->
-        if (!file.over.startsWith(CLIP)) _state.update { it.copy(received = it.received + file) }
+        if (!file.over.startsWith(CLIP)) _state.update { it.copy(received = it.received.with(file)) }
         handler.post { recents.add(file.over, nameOf(file.over), file.kept()) }
     }
     private val radio = nearby(
@@ -478,9 +481,8 @@ class Engine(
     fun addFolder(tree: Uri) = add {
         Grip.hold(app, listOf(tree))
         val files = storage.readFolder(tree)
-        files.take(Storage.MOST) to when {
+        files to when {
             files.isEmpty() -> "There's nothing in that folder"
-            files.size > Storage.MOST -> "That's a lot, so only the first ${Storage.MOST} files are here"
             else -> null
         }
     }
@@ -496,10 +498,8 @@ class Engine(
                 // Something that's chosen again may have changed.
                 val new = found.mapTo(HashSet(), OutFile::ref)
                 val rest = it.files.filter { f -> f.ref !in new }
-                it.copy(
-                    adding = false, notice = problem ?: it.notice,
-                    files = rest + if (found.firstOrNull()?.dir.isNullOrEmpty()) found.asFiles(rest) else found.asFolder(rest),
-                )
+                val all = rest + if (found.firstOrNull()?.dir.isNullOrEmpty()) found.asFiles(rest) else found.asFolder(rest)
+                it.copy(adding = false, notice = problem ?: if (all.size > MOST_FILES_AT_ONCE) TOO_MANY else it.notice, files = all.take(MOST_FILES_AT_ONCE))
             }
             loadImages()
             val now = _state.value
@@ -518,8 +518,10 @@ class Engine(
             if (found.isEmpty()) return@launch
             _state.update { s ->
                 val all = s.next?.files.orEmpty()
-                s.copy(next = Next((all + if (found[0].dir.isEmpty()) found.filter { f -> all.none { it.ref == f.ref } }.asFiles(all) else found.asFolder(all)).distinctBy(OutFile::ref)))
+                val there = all.mapTo(HashSet(), OutFile::ref)
+                s.copy(next = Next((all + if (found[0].dir.isEmpty()) found.filter { it.ref !in there }.asFiles(all) else found.asFolder(all)).distinctBy(OutFile::ref).take(MOST_FILES_AT_ONCE)))
             }
+            if (found.size > MOST_FILES_AT_ONCE) say(TOO_MANY)
             // Picked in the share menu already.
             if (to != null) _state.value.run { targets.firstOrNull { if (it.id == PHONE) nearby == to else (computers.firstOrNull { c -> c.id == it.id }?.peer ?: people.firstOrNull { p -> p.id == it.id && it.id != 0 }?.peer) == to } }?.let(queue.pick)
         }

@@ -1,6 +1,7 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
-[64]
+[65]
+Send up to 100,000 files at once, for backups and big folders. It was 5,000.
 When a file is already there, Filex can now replace it. That's in Settings, next to Keep both and Skip it.
 PC: Touchscreens work like on a phone: swipe to scroll, and pull your files with a finger.
 [62]

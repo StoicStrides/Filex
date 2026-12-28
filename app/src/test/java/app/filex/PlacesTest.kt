@@ -1,13 +1,17 @@
 package app.filex
 
+import app.filex.core.Chosen
 import app.filex.core.FOLDER
 import app.filex.core.Fresh
+import app.filex.core.Growing.Companion.with
 import app.filex.core.Msg
 import app.filex.core.OutFile
 import app.filex.core.Stage
+import app.filex.core.TOO_MANY
 import app.filex.core.asFiles
 import app.filex.core.asFolder
 import app.filex.core.bundles
+import app.filex.core.together
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -210,5 +214,29 @@ class PlacesTest {
         assertEquals(listOf("a.jpg", "A (1).jpg", "noend", "noend (1)"), all.asFiles(emptyList()).map { it.name })
         assertEquals(listOf("a (1).jpg"), listOf(all[0]).asFiles(listOf(all[1])).map { it.name })
         assertEquals("the one in a folder is somewhere else", listOf("a.jpg"), listOf(all[0]).asFiles(listOf(out("a.jpg", "image/jpeg", "Trip"))).map { it.name })
+    }
+
+    @Test fun `lots of files are only looked at once`() {
+        val lots = List(100_000) { out("$it.mca", "", "world/region ${it % 20}").copy(ref = it) }
+        val one = Chosen.of(lots)
+        assertTrue("the same one again", one === Chosen.of(lots) && one !== Chosen.of(lots.toList()))
+        assertEquals(500_000L, one.bytes)
+        assertEquals(1, one.bundles.size)
+
+        var all: List<Int> = emptyList()
+        val start = System.nanoTime()
+        repeat(100_000) { all = all.with(it) }
+        assertTrue("took ${(System.nanoTime() - start) / 1_000_000} ms", System.nanoTime() - start < 5_000_000_000)
+        assertEquals(List(100_000) { it }, all)
+        // Two that go on from the same one don't get in each other's way.
+        val base = listOf(1, 2).with(3)
+        val (left, right) = base.with(4) to base.with(5)
+        assertEquals(listOf(listOf(1, 2, 3), listOf(1, 2, 3, 4), listOf(1, 2, 3, 5)), listOf(base, left, right))
+        assertEquals(listOf(1, 2, 3, 5, 6), right.with(6))
+
+        fun loose(n: Int) = listOf(out("$n", "", "").copy(ref = n))
+        val folder = listOf(out("x", "", "Trip"))
+        assertEquals(listOf(2, 1, 1), listOf(loose(1), emptyList(), loose(2), folder, loose(3)).together().map { it.size })
+        assertEquals("That's a lot, so only the first 100,000 files are here", TOO_MANY)
     }
 }

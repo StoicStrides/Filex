@@ -115,6 +115,9 @@ private class Tally(plan: List<Part>) {
     private val whose = HashMap<Long, Int>()
     private val bytes = HashMap<Long, Long>()
     private val done = HashSet<Long>()
+    /** Of all files together. */
+    var total = 0L
+        private set
     var now = -1
         private set
 
@@ -123,11 +126,12 @@ private class Tally(plan: List<Part>) {
         if (id in whose) return
         val i = parts.indexOfFirst { it.place == place && it.kind == kind }.takeIf { it >= 0 } ?: parts.size.also { parts += Part(place, kind) }
         whose[id] = i
-        bytes.remove(id)?.let { got(id, it) }
+        bytes.remove(id)?.let { total -= it; got(id, it) }
     }
 
     fun got(id: Long, all: Long) {
         val before = bytes.put(id, all) ?: 0
+        total += all - before
         val i = whose[id] ?: return
         now = i
         parts[i] = parts[i].let { it.copy(doneBytes = it.doneBytes + all - before) }
@@ -181,11 +185,7 @@ class Session(
         val ids = first until first + files.size
         val total = files.sumOf { it.size.coerceAtLeast(0) }
         var next = 0
-        val sentBytes = HashMap<Long, Long>()
-        fun sent(id: Long, bytes: Long) {
-            sentBytes[id] = bytes
-            tally.got(id, bytes)
-        }
+        fun sent(id: Long, bytes: Long) = tally.got(id, bytes)
         val saved = HashSet<Long>()
         val failed = HashSet<Long>()
         var unread = 0
@@ -196,7 +196,6 @@ class Session(
     private class Incoming(val first: Long, var progress: Progress, plan: List<Part>) {
         val tally = Tally(plan)
         val ids = first until first + progress.count
-        val bytes = HashMap<Long, Long>()
         val metas = HashMap<Long, Msg.Meta>()
         val arrived = HashSet<Long>()
         val settled = HashSet<Long>()
@@ -402,7 +401,7 @@ class Session(
     }
 
     private fun Outgoing.progress(outcome: Outcome = Outcome.RUNNING, needed: Long = 0) =
-        Progress(true, files.size, total, saved.size, failed.size, sentBytes.values.sum(), outcome, needed, unread = unread, parts = tally.parts.toList(), now = tally.now, already = already)
+        Progress(true, files.size, total, saved.size, failed.size, tally.total, outcome, needed, unread = unread, parts = tally.parts.toList(), now = tally.now, already = already)
 
     private fun reportSending(o: Outgoing) {
         if (o.saved.size + o.failed.size >= o.files.size) endSending(o, Outcome.DONE) else listener.onProgress(o.progress())
@@ -438,7 +437,7 @@ class Session(
     // --- Receiving -------------------------------------------------------------------------
 
     private fun onOffer(o: Msg.Offer) {
-        if (o.count !in (if (o.already > 0) 0 else 1)..100_000 || o.bytes < 0 || o.largest < 0) return
+        if (o.count !in (if (o.already > 0) 0 else 1)..MOST_FILES_AT_ONCE || o.bytes < 0 || o.largest < 0) return
         if (!transport.asks(o.parcel)) return take(o)
         asked = o
         listener.onAsked(Ask(o.count, o.bytes))
@@ -480,7 +479,6 @@ class Session(
 
     fun onReceivedBytes(id: Long, bytes: Long) {
         val i = accepting(id) ?: return
-        i.bytes[id] = bytes
         i.tally.got(id, bytes)
         report(i)
     }
@@ -500,7 +498,6 @@ class Session(
     /** The other phone found out that this file was already saved, just before the connection dropped. */
     fun onKnown(id: Long, bytes: Long) {
         val i = accepting(id) ?: return
-        i.bytes[id] = bytes
         i.tally.got(id, bytes)
         i.metas -= id
         tx(Msg.Saved(id, true))
@@ -531,7 +528,7 @@ class Session(
     private fun report(i: Incoming) {
         val p = i.progress
         val done = p.doneFiles + p.failedFiles >= p.count
-        i.progress = p.copy(doneBytes = i.bytes.values.sum(), parts = i.tally.parts.toList(), now = i.tally.now, outcome = if (done) Outcome.DONE else p.outcome)
+        i.progress = p.copy(doneBytes = i.tally.total, parts = i.tally.parts.toList(), now = i.tally.now, outcome = if (done) Outcome.DONE else p.outcome)
         listener.onProgress(i.progress)
     }
 

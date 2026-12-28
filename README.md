@@ -37,6 +37,8 @@ Filex shows.
 Photos keep their location too. When you share them from another app, Android takes it out unless you allow Filex to have
 it, so say yes when it asks the first time. In a folder that you picked yourself, Android gives files today's date.
 
+**How many?** Up to 100,000 files at once, like a whole backup.
+
 **Already there?** Files with the same name both stay, and the new one gets a number. In **Settings**, under **When a file is
 already there**, choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
 again. It goes by the name, the size and the date, and looks inside when only the date is different. **Replace it** leaves those out

@@ -19,9 +19,9 @@ import app.filex.core.Recent
 import app.filex.core.Spot
 import app.filex.core.Stage
 import app.filex.core.Update
-import app.filex.core.bundles
 import app.filex.core.top
 import app.filex.core.Twice
+import app.filex.core.Chosen
 
 /** One of the computers, with its connection's number. */
 data class Computer(val id: Int, val link: LinkState, val peer: String? = null) {
@@ -279,7 +279,7 @@ data class UiState(
     val peerGlow get() = shown?.glow.orEmpty()
 
     /** The files that were chosen, with those from the same folder together. */
-    val bundles by lazy { files.bundles() }
+    val bundles get() = Chosen.of(files).bundles
 
     val cards: List<Card>
         get() = when {
@@ -303,7 +303,7 @@ data class UiState(
             scene == Scene.ASKED -> guest!!.second.ask!!.let { "${files(it.count)} · ${size(it.bytes)}" }
             theirs && progress != null -> "${files(progress.count)} · ${size(progress.totalBytes)}"
             theirs -> "${files(peer?.count ?: 0)} · ${size(peer?.bytes ?: 0)}"
-            else -> "${files(files.size)} · ${size(files.sumOf { it.size.coerceAtLeast(0) })}"
+            else -> "${files(files.size)} · ${size(Chosen.of(files).bytes)}"
         }
 
     /** What the screen says: a headline, and a line below it. */

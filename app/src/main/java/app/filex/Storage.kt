@@ -37,6 +37,7 @@ import app.filex.core.Good
 import app.filex.core.Goods
 import app.filex.core.noteName
 import app.filex.core.pastedFile
+import app.filex.core.MOST_FILES_AT_ONCE
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -406,7 +407,7 @@ class Storage(
         }
 
         /** How many files can go at once from a folder. */
-        const val MOST = 5_000
+        const val MOST = MOST_FILES_AT_ONCE
         /** Android's clipboard doesn't take much more. */
         private const val MOST_TEXT = 300_000
         private const val SIDE = 640

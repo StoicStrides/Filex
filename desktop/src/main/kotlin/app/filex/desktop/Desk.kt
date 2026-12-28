@@ -62,10 +62,14 @@ import app.filex.list
 import app.filex.core.Stage
 import app.filex.core.asFiles
 import app.filex.core.asFolder
-import app.filex.core.bundles
 import app.filex.core.noteName
 import app.filex.core.pastedFile
 import app.filex.core.Twice
+import app.filex.core.Chosen
+import app.filex.core.Growing.Companion.with
+import app.filex.core.MOST_FILES_AT_ONCE
+import app.filex.core.TOO_MANY
+import app.filex.core.together
 import app.filex.files
 import app.filex.size
 import app.filex.time
@@ -210,7 +214,7 @@ data class DeskState(
     }
 
     /** The files that were chosen, with those from the same folder together. */
-    val bundles by lazy { files.bundles() }
+    val bundles get() = Chosen.of(files).bundles
 
     val scene: Scene
         get() = when {
@@ -251,7 +255,7 @@ data class DeskState(
             theirs && progress != null -> "${files(progress.count)} · ${size(progress.totalBytes)}"
             scene == Scene.ASKED -> guest!!.second.ask!!.let { "${files(it.count)} · ${size(it.bytes)}" }
             theirs -> "${files(peer?.count ?: 0)} · ${size(peer?.bytes ?: 0)}"
-            else -> "${files(files.size)} · ${size(files.sumOf { it.size })}"
+            else -> "${files(files.size)} · ${size(Chosen.of(files).bytes)}"
         }
 
     /** Where what has arrived is now. */
@@ -361,7 +365,7 @@ class Desk(
     /** [from] is who sends what's saved with it. */
     private fun disk(place: String, from: () -> String = { "" }) = FolderDisk(store, home, place) { f ->
         main {
-            state = state.copy(received = state.received + f)
+            state = state.copy(received = state.received.with(f))
             recents.add(place, from(), f.kept())
         }
     }
@@ -614,7 +618,7 @@ class Desk(
         }
         state = state.tidied().copy(adding = true)
         work.execute {
-            val read = dropped.map(::read)
+            val read = dropped.map(::read).together()
             main {
                 // For whoever was picked last time, if they're still there.
                 if (state.files.isEmpty() && state.aim == null) state = state.copy(to = null, toPeer = null)
@@ -627,7 +631,7 @@ class Desk(
                 val many = files.size > MOST
                 state = state.copy(
                     adding = false, files = files.take(MOST),
-                    notice = if (read.all { it.isEmpty() }) "Nothing in there could be opened" else if (many) "That's a lot, so only the first $MOST files are here" else null,
+                    notice = if (read.isEmpty()) "Nothing in there could be opened" else if (many) TOO_MANY else null,
                 )
                 loadImages()
                 show()
@@ -648,11 +652,11 @@ class Desk(
 
     /** Something else is on its way, so these go after it. */
     private fun later(dropped: List<File>) = work.execute {
-        val read = dropped.map(::read).fold(emptyList<OutFile>()) { all, part -> all + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(all) }.distinctBy(OutFile::ref)
+        val read = dropped.map(::read).together().fold(emptyList<OutFile>()) { all, part -> all + if (part.firstOrNull()?.dir.isNullOrEmpty()) part else part.asFolder(all) }.distinctBy(OutFile::ref)
         main {
             if (read.isEmpty()) return@main say("Nothing in there could be opened")
             state = state.copy(next = Next((state.next?.files.orEmpty() + read).distinctBy(OutFile::ref).take(MOST)))
-            if (read.size > MOST) say("That's a lot, so only the first $MOST files are here")
+            if (read.size > MOST) say(TOO_MANY)
         }
     }
 
@@ -1361,7 +1365,7 @@ class Desk(
     private companion object {
         /** Well below the top edge of the phone, which is out of sight here. */
         const val FAR = 1000f
-        const val MOST = 5_000
+        const val MOST = MOST_FILES_AT_ONCE
         const val MOST_PLACES = 30
     }
 }

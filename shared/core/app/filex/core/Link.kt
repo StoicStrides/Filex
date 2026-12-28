@@ -1665,7 +1665,7 @@ class Link(
         val j = JSONObject(String(b))
         val items = j.getJSONArray("i")
         Stage(
-            j.getInt("c").coerceIn(1, 100_000), j.getLong("b").coerceAtLeast(0),
+            j.getInt("c").coerceIn(1, MOST_FILES_AT_ONCE), j.getLong("b").coerceAtLeast(0),
             List(items.length().coerceAtMost(MAX_ITEMS)) { n ->
                 items.getJSONObject(n).let { Stage.Item(Protocol.safeName(it.getString("n")), it.getString("m"), it.optInt("x").coerceAtLeast(0)) }
             },

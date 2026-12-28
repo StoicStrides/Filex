@@ -840,7 +840,7 @@ class PhoneAndPcTest {
         until("$what: chosen") { state.files.isNotEmpty() && !state.adding }
         until("$what: ready") { state.aim != null }
         on { if (state.picks) settle(true); send() }
-        until(what, 40) { done(state) }
+        until(what, 90) { done(state) }
     }
 
     @Test fun `files that are there already are left out, but only if they're the same`() {
@@ -1600,6 +1600,44 @@ class PhoneAndPcTest {
             assertEquals(listOf("open", "closed", "mine", "yours"), there().let { listOf(it["b.txt"], it["b (1).txt"], it["e.txt"], it["e (1).txt"]) })
         }
         assertTrue("nothing half done is left", store.folder.list()!!.none { it.startsWith(".filex-") })
+    }
+
+    @Test fun `tens of thousands of files take no longer each than a few do`() {
+        val (a, b) = twoPcs().pair()
+        fun send(many: Int): Double {
+            val world = File(tmp.newFolder(), "world $many")
+            for (n in 0 until many) File(world, "region ${n % 25}/r.$n.mca").apply { if (n < 25) parentFile.mkdirs(); writeBytes(ByteArray(900) { (n + it).toByte() }) }
+            b.on { finish() }
+            a.on { finish(); clear(); add(listOf(world)) }
+            until("$many chosen", 60) { a.state.files.size == many && !a.state.adding && a.state.aim != null }
+            val start = System.nanoTime()
+            a.on { send() }
+            until("$many sent", 280) {
+                // What the window does with it, many times a second.
+                for (s in listOf(a.state, b.state)) { s.cards; s.stats; s.words(); s.stops }
+                a.state.progress?.finished == true && b.state.scene == Scene.GOT
+            }
+            val each = (System.nanoTime() - start) / 1e6 / many
+            assertEquals(many to 0, a.state.progress!!.run { doneFiles to failedFiles })
+            assertEquals(many, b.state.received.size)
+            // One by one, because all of them at once don't fit in memory.
+            val there = File(b.store.folder, world.name)
+            assertEquals(many, there.walkTopDown().count { it.isFile })
+            for (f in world.walkTopDown()) if (f.isFile) assertArrayEquals(f.path, f.readBytes(), File(there, f.relativeTo(world).path).readBytes())
+            println("S1 $many: $each ms each")
+            return each
+        }
+        send(1_000)
+        val few = send(3_000)
+        val lots = send(30_000)
+        assertTrue("$few ms each, and then $lots", lots < few * 2)
+        // The same backup again, with only what's new.
+        b.on { finish(); setTwice(Twice.SKIP) }
+        Thread.sleep(500)
+        val world = tmp.root.walkTopDown().first { it.name == "world 30000" && File(it.parentFile, "Filex Data").exists().not() && it.parentFile != b.store.folder }
+        File(world, "region 1/new.mca").writeText("new")
+        a.sends(listOf(world), "again")
+        assertEquals(1 to 30_000, a.state.progress!!.run { count to already })
     }
 
     @Test fun `someone who chose to skip before still does`() {
