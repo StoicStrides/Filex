@@ -346,43 +346,44 @@ float3 look(float2 p, float2 split) { return float3(look(p + split).r, look(p).g
 
 /** Which way the glass slopes down here, and how far inside the nearest edge it is. It's flat but for a rim. */
 float3 slope(float2 p, float x, float rim) {
-    float2 way = float2(0.0);
-    float near = 1.0e5;
-    float2 first = corner(x, 0.0);
-    float2 a = first;
-    for (int i = 1; i < 5; i++) {
-        float2 b = i < 4 ? corner(x, float(i)) : first;
-        float2 d = b - a;
-        // Along the edge of the screen it just goes on.
-        bool beyond = max(a.x, b.x) < 1.0 || min(a.x, b.x) > size.x - 1.0 || max(a.y, b.y) < 1.0 || min(a.y, b.y) > size.y - 1.0;
-        if (dot(d, d) > 1.0 && !beyond) {
-            float2 n = normalize(float2(-d.y, d.x));
-            float far = dot(p - a, n);
-            float steep = 1.0 - clamp(far / rim, 0.0, 1.0);
-            way -= n * steep * steep;
-            near = min(near, far);
-        }
-        a = b;
-    }
-    return float3(way, near);
+    float2 a = corner(x, 0.0);
+    float2 b = corner(x, 1.0);
+    float2 c = corner(x, 2.0);
+    float2 e = corner(x, 3.0);
+    // All four edges at once: where each begins, and which way it goes.
+    float4 x0 = float4(a.x, b.x, c.x, e.x);
+    float4 y0 = float4(a.y, b.y, c.y, e.y);
+    float4 dx = x0.yzwx - x0;
+    float4 dy = y0.yzwx - y0;
+    float4 square = dx * dx + dy * dy;
+    // Along the edge of the screen it just goes on, and with three corners, one of the edges isn't there.
+    float4 there = step(float4(1.0), square) * (1.0 - step(max(x0, x0.yzwx), float4(1.0))) * (1.0 - step(max(y0, y0.yzwx), float4(1.0))) *
+        (1.0 - step(float4(size.x - 1.0), min(x0, x0.yzwx))) * (1.0 - step(float4(size.y - 1.0), min(y0, y0.yzwx)));
+    float4 one = inversesqrt(max(square, float4(1.0)));
+    dx *= one;
+    dy *= one;
+    float4 in4 = (float4(p.y) - y0) * dx - (float4(p.x) - x0) * dy + (1.0 - there) * 1.0e5;
+    float4 steep = 1.0 - clamp(in4 / rim, 0.0, 1.0);
+    steep *= steep;
+    return float3(dot(steep, dy), -dot(steep, dx), min(min(in4.x, in4.y), min(in4.z, in4.w)));
 }
 
 half4 main(float2 p) {
-    float x = shard(p);
     float2 sun = float2(-0.5, -0.866);
-    if (x < 0.0) {
-        half4 k = content.eval(p);
-        // The shards are a little above it.
-        float2 q = p + sun * 9.0 * dp;
-        float over = shard(q);
-        if (over < 0.0) return k;
-        float up = clamp((far - fact(over, 0.0).b) / turns, 0.0, 1.0);
-        if (up <= 0.0) return k;
-        return half4(k.rgb * half(1.0 - up * smoothstep(0.0, 9.0 * dp, slope(q, over, dp).z) * mix(0.16, 0.45, dark)), 1.0);
+    float2 at = p;
+    float x = shard(p);
+    bool under = x < 0.0;
+    if (under) {
+        // The shards are a little above the rest, so there may be a shadow here.
+        at = p + sun * 9.0 * dp;
+        x = shard(at);
+        if (x < 0.0) return content.eval(p);
     }
     float3 a = fact(x, 0.0);
     float open = clamp((far - a.b) / turns, 0.0, 1.0);
     if (open <= 0.0) return content.eval(p);
+    float3 rim = slope(at, x, 7.0 * dp);
+    if (under) return half4(half3(look(p) * (1.0 - open * smoothstep(0.0, 9.0 * dp, rim.z) * mix(0.16, 0.45, dark))), 1.0);
     float3 b = fact(x, 1.0);
     float3 c = fact(x, 2.0);
     float3 e = fact(x, 3.0);
@@ -392,14 +393,12 @@ half4 main(float2 p) {
     float2 axis = float2(cos(c.b * 6.28318), sin(c.b * 6.28318));
     float narrow = cos(open * 3.14159);
     float2 w = d + axis * dot(d, axis) * (1.0 / max(abs(narrow), 0.12) - 1.0);
-    if (narrow > 0.0) {
-        float3 k = look(a.rg * size + w);
-        float edge = (open - 0.5) / 0.20;
-        return half4(clamp(half3(k + (float3(paint(e.r)) * 0.75 + 0.35) * exp(-edge * edge) * mix(0.35, 0.60, dark)), half3(0.0), half3(1.0)), 1.0);
-    }
-    float back = smoothstep(0.5, 0.9, open);
     float3 tint = float3(paint(e.r));
-    float3 rim = slope(p, x, 7.0 * dp);
+    // It flashes when it's edge on.
+    float edge = (open - 0.5) / 0.20;
+    float3 flash = (tint * 0.75 + 0.35) * exp(-edge * edge) * mix(0.35, 0.60, dark);
+    if (narrow > 0.0) return half4(half3(clamp(look(a.rg * size + w) + flash, 0.0, 1.0)), 1.0);
+    float back = smoothstep(0.5, 0.9, open);
     float steep = min(length(rim.xy), 1.0);
 
     // Through it: every piece bends that another way, and its rim a lot more.
@@ -436,12 +435,9 @@ half4 main(float2 p) {
     k += back * (tint * 0.6 + 0.4) * max(-facing, 0.0) * (1.0 - smoothstep(0.0, 3.0 * dp, rim.z)) * mix(0.15, 0.55, dark);
     k = 1.0 - (1.0 - clamp(k, 0.0, 1.0)) * (1.0 - back * min(gleam, 0.95));
 
-    // It flashes when it's edge on.
-    float edge = (open - 0.5) / 0.20;
-    k += (tint * 0.75 + 0.35) * exp(-edge * edge) * mix(0.35, 0.60, dark);
     // There's a hair's breadth between two of them.
     float whole = mix(1.0, clamp(rim.z - 0.45 * dp + 0.5, 0.0, 1.0), back);
-    return half4(half3(mix(look(p) * 0.7, clamp(k, 0.0, 1.0), whole)), 1.0);
+    return half4(half3(mix(look(p) * 0.7, clamp(k + flash, 0.0, 1.0), whole)), 1.0);
 }
 """
 
