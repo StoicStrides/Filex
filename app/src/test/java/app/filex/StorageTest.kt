@@ -10,6 +10,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsProvider
 import androidx.test.core.app.ApplicationProvider
 import app.filex.core.Msg
+import app.filex.core.Twice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -138,7 +139,7 @@ class StorageTest {
         places[Kind.FILES] = tree("Docs")
         fun save(what: String) = assertTrue(storage.save(tmp.newFile().apply { writeText(what) }, Msg.Meta(1, "plan.txt", "text/plain", what.length.toLong())))
         val prefs = Prefs(app)
-        prefs.twice = app.filex.core.Twice.REPLACE
+        prefs.twice = Twice.REPLACE
         try {
             storage.begins("")
             save("new")
@@ -149,7 +150,7 @@ class StorageTest {
             assertEquals(listOf("plan (1).txt", "plan.txt"), all("SD"))
             assertEquals("new", File(FakeStorage.home, "SD/plan (1).txt").readText())
         } finally {
-            prefs.twice = app.filex.core.Twice.BOTH
+            prefs.twice = Twice.BOTH
         }
     }
 
