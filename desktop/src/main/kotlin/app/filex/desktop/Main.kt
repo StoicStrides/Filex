@@ -329,6 +329,7 @@ fun check(): Int = runCatching {
     check(mine == code && mine.length == 6)
     check(picture("filex.png").width == 256)
     if (onWindows) check(WindowsClips().number() >= 0)
+    if (onWindows) SwingUtilities.invokeAndWait(::checkFingers)
     // Once it's installed, this version can be passed on. Builds without the key can't be.
     if (System.getenv("FILEX_SEALED") == "yes") check(itself(build!!, File(".")).own() != null) { "Can't pass this version on: ${installer()}" }
     // On the same thread as in real life: drawing from another one can lock up.
@@ -408,6 +409,18 @@ private fun meetOverTor(say: (String) -> Unit) {
         say("3 MB from one to the other")
     } finally {
         sides.forEach { s -> runCatching { s.on { stop() } } }
+    }
+}
+
+/** Only works as long as Java and Compose look the same on the inside. */
+internal fun checkFingers() {
+    val window = ComposeWindow()
+    try {
+        window.setContent {}
+        window.pack()
+        check(window.feelFingers()) { "A touchscreen would be a mouse" }
+    } finally {
+        window.dispose()
     }
 }
 

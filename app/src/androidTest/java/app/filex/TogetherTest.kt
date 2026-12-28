@@ -177,7 +177,7 @@ class TogetherTest {
             return p
         }
         assertEquals(6, send(files, "first").doneFiles)
-        main { setSkips(true) }
+        main { setTwice(app.filex.core.Twice.SKIP) }
         Thread.sleep(500)
         try {
             assertEquals("by the date", 0 to 6, send(files, "again").let { it.count to it.already })
@@ -188,7 +188,7 @@ class TogetherTest {
             assertEquals("changed inside", 3 to 3, send(new, "changed").let { it.count to it.already })
             assertEquals("found under its number", 0 to 6, send(new, "changed again").let { it.count to it.already })
         } finally {
-            main { setSkips(false) }
+            main { setTwice(app.filex.core.Twice.BOTH) }
             for (r in s.recent.flatMap { it.files }) runCatching { app.contentResolver.delete(android.net.Uri.parse(r.ref), null, null) }
         }
     }

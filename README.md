@@ -39,8 +39,10 @@ it, so say yes when it asks the first time. In a folder that you picked yourself
 
 **Already there?** Files with the same name both stay, and the new one gets a number. In **Settings**, under **When a file is
 already there**, choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
-again. It goes by the name, the size and the date, and looks inside when only the date is different. It's up to the device that
-gets the files.
+again. It goes by the name, the size and the date, and looks inside when only the date is different. **Replace it** leaves those out
+as well, and puts the new version in the place of the old one, once all of it has arrived. Both stay when that can't be, like while
+the old one is open in another program, and two files that arrive together never replace each other. On a phone, Filex can only
+replace what it saved itself, or what's in a folder that you picked. It's up to the device that gets the files.
 
 **Glass:** buttons, cards and sheets are drawn like glass that bends the light behind them. When you bump, a pulse runs around
 the edge, and behind it the screen breaks into pieces of glass, differently every time. They fold back as the files go across. **Settings**, under

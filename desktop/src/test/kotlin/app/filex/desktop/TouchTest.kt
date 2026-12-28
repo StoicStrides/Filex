@@ -127,6 +127,7 @@ class TouchTest {
 
     @Test fun `a finger scrolls, pulls and taps`() {
         assumeFalse("no screen here", GraphicsEnvironment.isHeadless())
+        onScreen { checkFingers() }
         show()
         try {
             tryAll(if (onWindows) Screen() else Finger { from, to ->
@@ -164,7 +165,8 @@ class TouchTest {
         for (y in 170 downTo 60 step 10) send(MouseEvent.MOUSE_DRAGGED, y)
         send(MouseEvent.MOUSE_RELEASED, 60)
         Thread.sleep(200)
-        assertEquals("a mouse doesn't scroll by dragging", before, onScreen { scroll.value })
+        // A row that's pressed comes into view as a whole, and it's 40 high.
+        assertTrue("a mouse doesn't scroll by dragging", kotlin.math.abs(onScreen { scroll.value } - before) < 40 * canvas.graphicsConfiguration.defaultTransform.scaleX)
         send(MouseEvent.MOUSE_PRESSED, 100)
         send(MouseEvent.MOUSE_RELEASED, 100)
         wait("a click is a click") { clicked.isNotEmpty() }
