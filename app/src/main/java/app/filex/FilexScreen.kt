@@ -185,7 +185,7 @@ fun FilexScreen(s: UiState, act: Actions, peerDrag: () -> Float = { 1000f }) {
         lightColorScheme(primary = tone.ink, onPrimary = tone.back, surface = tone.back, onSurface = tone.ink)
     }
     val busy = s.scene == Scene.SENDING || s.scene == Scene.GETTING || s.scene == Scene.SHARING || s.scene == Scene.GATHERING || s.scene == Scene.PEER_ARMED
-    val clock = rememberClock(busy, s.scene, s.files.size, s.bumps, LocalWindowInfo.current.isWindowFocused)
+    val clock = rememberClock(busy, s, LocalWindowInfo.current.isWindowFocused)
     MaterialTheme(scheme) {
         CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors) {
             Box(Modifier.fillMaxSize().stirs(clock)) { Stage(s, act, peerDrag) }

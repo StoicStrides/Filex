@@ -37,6 +37,7 @@ import app.filex.core.Handshake
 import app.filex.core.LinkState
 import app.filex.core.News
 import app.filex.list
+import org.jetbrains.skiko.GraphicsApi
 import java.awt.Dimension
 import java.awt.FileDialog
 import java.awt.Frame
@@ -215,6 +216,12 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
             window.requestFocus()
         }
         var over by remember { mutableStateOf(false) }
+        // Without a graphics chip, glass would make everything slow.
+        var fast by remember { mutableStateOf(true) }
+        LaunchedEffect(Unit) {
+            while (window.renderApi == GraphicsApi.UNKNOWN) delay(200)
+            fast = window.renderApi != GraphicsApi.SOFTWARE_COMPAT && window.renderApi != GraphicsApi.SOFTWARE_FAST
+        }
         val drop = remember {
             object : DragAndDropTarget {
                 override fun onEntered(event: DragAndDropEvent) { over = true }
@@ -257,7 +264,7 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
             )
         }
         Box(Modifier.fillMaxSize().dragAndDropTarget({ e -> e.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }, drop)) {
-            DeskScreen(s, act, over, version) { desk.peerDrag.floatValue }
+            DeskScreen(s, act, over, version, fast) { desk.peerDrag.floatValue }
         }
     }
 }

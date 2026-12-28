@@ -45,12 +45,13 @@ class Clock {
     internal suspend fun run(busy: () -> Boolean) {
         var last = 0L
         var since = 0L
+        var held = 0L
         while (true) {
             if (!awake && pace == 0f) {
                 snapshotFlow { awake }.first { it }
                 last = 0
             }
-            withInfiniteAnimationFrameNanos { now ->
+            withInfiniteAnimationFrameNanos frame@{ now ->
                 val step = if (last == 0L) 0 else (now - last).coerceIn(0, 100_000_000)
                 last = now
                 if (stirred || busy()) since = now
@@ -58,7 +59,11 @@ class Clock {
                 if (awake && now - since > REST) awake = false
                 if (awake && pace < 1f) pace = (pace + step / 0.4e9f).coerceAtMost(1f)
                 if (!awake && pace > 0f) pace = (pace - step / 1.6e9f).coerceAtLeast(0f)
-                nanos += (step * pace.toDouble()).toLong()
+                // When nobody has touched it for a moment, half the frames of a fast screen are plenty.
+                held += step
+                if (now - since > CALM && held < 15_000_000) return@frame
+                nanos += (held * pace.toDouble()).toLong()
+                held = 0
             }
         }
     }
@@ -66,6 +71,7 @@ class Clock {
     companion object {
         /** How long it takes until everything comes to rest. */
         const val REST = 30_000_000_000L
+        private const val CALM = 5_000_000_000L
     }
 }
 

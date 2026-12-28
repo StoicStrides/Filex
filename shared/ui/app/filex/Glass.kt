@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -26,9 +25,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -103,8 +104,10 @@ half4 glass(float2 p) {
     float s = max(outside(p - float2(0.0, 4.0 * dp)), 0.0) / (11.0 * dp);
     half under = half(shade * exp(-s * s * 2.0));
     if (d > 1.0) return half4(0.0, 0.0, 0.0, under);
-    float2 n = float2(outside(p + float2(0.75, 0.0)) - outside(p - float2(0.75, 0.0)), outside(p + float2(0.0, 0.75)) - outside(p - float2(0.0, 0.75)));
-    n = n / max(length(n), 0.0001);
+    // The way to the nearest edge.
+    float2 q = abs(p - size * 0.5) - size * 0.5 + bow;
+    float2 n = q.x > 0.0 && q.y > 0.0 ? normalize(pow(q, float2(1.4))) : q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    n *= sign(p - size * 0.5);
     // Flat in the middle and curved at the edge, so that's where it bends what's behind it.
     float curve = min(15.0 * dp, min(size.x, size.y) * 0.5);
     float h = clamp(1.0 + d / curve, 0.0, 1.0);
@@ -149,7 +152,7 @@ half4 main(float2 p) { return glass(p - spare); }
 
 /** What's behind all the glass on one screen. */
 @Stable
-class Behind internal constructor(internal val background: GlowPaint, internal val light: GlowPaint, internal val lens: Lens) {
+class Behind internal constructor(internal val background: GlowPaint, internal val light: GlowPaint, internal val lens: Lens, internal val clock: Clock) {
     internal var colours by mutableStateOf(emptyList<Color>())
     internal var tone by mutableStateOf(Dark)
     internal var place: LayoutCoordinates? = null
@@ -158,8 +161,6 @@ class Behind internal constructor(internal val background: GlowPaint, internal v
 
     /** What was drawn, when that's more than the soft light. */
     internal var picture: GraphicsLayer? by mutableStateOf(null)
-    /** Goes up when that's drawn again. */
-    internal var drawn by mutableIntStateOf(0)
 
     internal fun GlowPaint.settle() = apply {
         set("room", room.width, room.height)
@@ -192,7 +193,8 @@ val LocalGlassy = staticCompositionLocalOf { false }
 private fun rememberBehind(colours: List<Color>, drift: () -> Float): Behind {
     val tone = LocalTone.current
     val paint = List(4) { animateColorAsState(colours[it], tween(500), label = "light").value }
-    return remember { Behind(glowPaint(BACKGROUND), glowPaint(OVER_LIGHT), Lens(OVER_ALL)) }.also {
+    val clock = LocalClock.current
+    return remember { Behind(glowPaint(BACKGROUND), glowPaint(OVER_LIGHT), Lens(OVER_ALL), clock) }.also {
         if (it.colours != paint) it.colours = paint
         it.tone = tone
         it.drift = drift
@@ -218,15 +220,16 @@ fun Room(
     behind.picture = picture.takeIf { under != null && !thrifty }
     Box(modifier) {
         Box(
-            Modifier.matchParentSize().onGloballyPositioned { behind.place = it; behind.room = Size(it.size.width.toFloat(), it.size.height.toFloat()) }
+            // In a layer of its own, so that glass being drawn is never a reason to draw this again. The two would keep each other going.
+            Modifier.matchParentSize().onGloballyPositioned { behind.place = it; behind.room = Size(it.size.width.toFloat(), it.size.height.toFloat()) }.graphicsLayer {}
                 .then(if (behind.picture == null) Modifier else Modifier.drawWithContent {
                     if (!canGlow()) return@drawWithContent drawContent()
                     picture.record { this@drawWithContent.drawContent() }
-                    behind.drawn++
                     drawLayer(picture)
-                })
-                .drawBehind { if (!canGlow()) drawRect(tone.back) else if (behind.room != Size.Zero) with(behind) { drawRect(background.settle().brush()) } },
+                }),
         ) {
+            // The light hardly ever changes, so it's kept as a picture where that's possible.
+            Box(Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawBehind { if (!canGlow()) drawRect(tone.back) else if (behind.room != Size.Zero) with(behind) { drawRect(background.settle().brush()) } })
             // Glass in here would be a part of what it looks at.
             if (under != null) CompositionLocalProvider(LocalBehind provides null) { under() }
         }
@@ -301,7 +304,8 @@ private class GlassNode(private var what: Glass) : Modifier.Node(), DrawModifier
     }
 
     private fun DrawScope.through(picture: GraphicsLayer) {
-        behind.drawn
+        // What's behind it can change with every tick, and only then.
+        behind.clock.nanos
         val spare = 32.dp.toPx().roundToInt()
         val mine = layer ?: requireGraphicsContext().createGraphicsLayer().also { layer = it }
         val key = listOf(size, round, tint, density, behind.tone)

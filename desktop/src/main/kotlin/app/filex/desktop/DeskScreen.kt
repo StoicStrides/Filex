@@ -208,7 +208,7 @@ private val Still = object : Feel {}
  * the phone come up through it, and files for the phone leave through it.
  */
 @Composable
-fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", peerDrag: () -> Float = { 1000f }) {
+fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", glass: Boolean = true, peerDrag: () -> Float = { 1000f }) {
     val dark = when (s.look.mode) {
         Mode.AUTO -> isSystemInDarkTheme()
         Mode.LIGHT -> false
@@ -222,8 +222,8 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     val moving = s.scene == Scene.SENDING || s.scene == Scene.GETTING
     LaunchedEffect(moving) { if (!moving) queue = false }
     MaterialTheme(scheme) {
-        val clock = rememberClock(moving || s.scene == Scene.PEER_ARMED, s.scene, s.files.size, LocalWindowInfo.current.isWindowFocused)
-        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors) { Box(Modifier.fillMaxSize().stirs(clock)) {
+        val clock = rememberClock(moving || s.scene == Scene.PEER_ARMED, s, LocalWindowInfo.current.isWindowFocused)
+        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides (glass && s.look.glass), LocalLight provides s.look.colors) { Box(Modifier.fillMaxSize().stirs(clock)) {
             Place(s, act, over, peerDrag, { recent = true }, { queue = true }) { settings = true }
             AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskRecent(s, act) { recent = false }
