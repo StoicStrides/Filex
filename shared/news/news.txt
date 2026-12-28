@@ -1,7 +1,7 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
 [62]
-When you bump, the screen breaks into mirrors that show your photos from all sides, and they fold back as the files go across.
+When you bump, the edge of the screen breaks into pieces of glass with your photos in them, and they fold back as the files go across.
 [61]
 A new look: buttons, cards and sheets are glass that bends the light behind them. If you prefer the old one, choose Solid in Settings, under Buttons and cards.
 When you bump, a pulse of light runs around the edge.

@@ -40,7 +40,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -85,7 +84,8 @@ fun Newer(update: Update?, glow: List<Color>, feel: Feel, onUpdate: () -> Unit) 
                 Modifier.fillMaxWidth().graphicsLayer { scaleX = size; scaleY = size }.clip(RoundedCornerShape(22.dp)).background(tone.card)
                     .drawBehind {
                         val w = this.size.width
-                        val colors = Brush.horizontalGradient(glow + glow.first(), -w * wander, w - w * wander, TileMode.Repeated)
+                        // Twice in a row instead of repeated, because there can be a line where one ends and the next begins.
+                        val colors = Brush.horizontalGradient(glow + glow + glow.first(), -w * wander, 2 * w - w * wander)
                         drawRect(colors, size = Size(w * share, this.size.height), alpha = fill)
                     }
                     .then(if (glassy) Modifier.border(1.2.dp, rim, RoundedCornerShape(22.dp)) else Modifier)

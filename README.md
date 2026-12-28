@@ -43,7 +43,7 @@ again. It goes by the name, the size and the date, and looks inside when only th
 gets the files.
 
 **Glass:** buttons, cards and sheets are drawn like glass that bends the light behind them. When you bump, a pulse runs around
-the edge and the screen breaks into mirrors behind it, differently every time. They fold back as the files go across. **Settings**, under
+the edge, and behind it the screen breaks into pieces of glass, differently every time. They fold back as the files go across. **Settings**, under
 **Buttons and cards**, has **Solid** for those who'd rather not. A phone that's saving its battery or getting warm draws simpler
 glass, and a PC without a graphics chip none at all.
 
