@@ -79,7 +79,7 @@ import app.filex.LocalGlassy
 import app.filex.LocalClock
 import app.filex.Cover
 import app.filex.Corner
-import app.filex.Cracks
+import app.filex.rememberMirrors
 import app.filex.CopyText
 import app.filex.CardHeight
 import app.filex.Choice
@@ -334,7 +334,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             }
         }
 
-        Room(colors, Modifier.fillMaxSize(), drift = { drift.value }, under = {
+        Room(colors, Modifier.fillMaxSize(), drift = { drift.value }, mirrors = rememberMirrors(scene, s.flashes, s.progress?.share ?: 0f, Still, flipped = true, heart = 0.31f, files = 0.4f), under = {
             Glow(
                 if (over) Scene.ARMED else scene, s.flashes, s.progress?.share ?: 0f, colors, s.look.thickness, 0f, tone.dark,
                 // Drawn for a phone that touches at the top, so turn it over.
@@ -365,8 +365,6 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
             }
-            // Over everything but the buttons, and turned over like the glow.
-            if (LocalGlassy.current) Cracks(scene, s.flashes, s.progress?.share ?: 0f, colors, Still, Modifier.fillMaxSize().graphicsLayer { scaleY = -1f })
         }) {
             Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {

@@ -340,7 +340,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                     }
                 },
             ),
-            thrifty = rememberThrifty(), drift = { drift.value }, under = {
+            thrifty = rememberThrifty(), drift = { drift.value }, mirrors = rememberMirrors(scene, s.bumps, s.share, act.feel), under = {
                 Glow(
                     scene, s.bumps, s.share, colors, s.look.thickness, corner, tone.dark,
                     Modifier.fillMaxSize(),
@@ -379,8 +379,6 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC && scene != Scene.MEET) key(s.cardsKey) {
                     Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
                 }
-                // Over everything but the words and the buttons.
-                if (LocalGlassy.current) Cracks(scene, s.bumps, s.share, colors, act.feel, Modifier.fillMaxSize())
             },
         ) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {

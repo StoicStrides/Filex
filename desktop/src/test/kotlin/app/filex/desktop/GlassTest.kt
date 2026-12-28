@@ -4,22 +4,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.Density
 import app.filex.Look
 import app.filex.Mode
-import app.filex.Web
+import app.filex.Shards
 import app.filex.core.LinkState
 import app.filex.core.OutFile
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 
 /** What keeps Filex as quick after a day as it is at first. */
 class GlassTest {
@@ -47,28 +49,51 @@ class GlassTest {
         }
     }
 
-    @Test fun `every crack is another one, and all of them follow the pulse`() {
+    @Test fun `it never breaks the same way twice, and always all the way around`() {
         val sizes = listOf(Size(1440f, 3168f) to 3.5f, Size(1080f, 2340f) to 2.8f, Size(400f, 560f) to 1f, Size(3840f, 2100f) to 2f)
         for ((size, dp) in sizes) {
-            val seen = HashSet<List<Any>>()
-            for (seed in 0L until 300) {
-                val web = Web(size, dp, seed)
-                val all = web.splinters.flatten()
-                assertTrue("enough of them", all.size > 60)
-                assertTrue("not too many to draw in time: ${all.size}", all.size < 1_400 && web.shards.size < 700)
-                for (some in web.splinters) assertEquals("in order", some.map { it.at }, some.map { it.at }.sorted())
-                for (s in all) {
-                    assertTrue("$size, $seed: ${s.a} ${s.b}", listOf(s.a.x, s.a.y, s.b.x, s.b.y).all { it.isFinite() && it in -size.maxDimension..2 * size.maxDimension })
-                    // All of it is open at the end, which is at 1.3.
-                    assertTrue("${s.at}", s.at in 0f..1.26f)
-                }
-                assertTrue("it starts where they touch", all.minBy { it.at }.a.let { it.y < 1f && kotlin.math.abs(it.x - size.width / 2) < size.width * 0.05f })
-                assertTrue("and goes all the way", all.any { it.a.y > size.height * 0.95f })
-                seen += all.take(5).map { it.b }
+            val seen = HashSet<Any>()
+            for (seed in 0L until 150) {
+                val flipped = seed % 2 == 1L
+                val it = Shards(size, dp, seed, flipped)
+                val name = "$size, $seed"
+                assertTrue("$name: ${it.shards.size}", it.shards.size in 30..400)
+                assertEquals(name, it.shards.map { s -> s.at }.sorted(), it.shards.map { s -> s.at })
+                // The last ones need the time to turn over as well, and it ends at 1.3.
+                assertTrue(name, it.shards.first().at >= 0f && it.shards.last().at + Shards.TURNS < 1.29f)
+                for (some in it.edges) assertEquals(name, some.map { e -> e.at }.sorted(), some.map { e -> e.at })
+                val corners = it.shards.flatMap { s -> s.corners }
+                assertTrue(name, corners.all { p -> p.x in 0f..size.width && p.y in 0f..size.height })
+                // From where they touch to the other side, along both sides.
+                val (from, to) = if (flipped) size.height to 0f else 0f to size.height
+                assertTrue(name, it.shards.take(8).any { s -> Offset(size.width / 2, from) in s.corners })
+                for (p in listOf(Offset(size.width / 2, to), Offset(0f, 0f), Offset(size.width, 0f), Offset(0f, size.height), Offset(size.width, size.height))) assertTrue("$name: $p", p in corners)
+                seen.add(it.ends)
             }
-            assertEquals("no two are the same", 300, seen.size)
+            assertEquals("no two are the same", 150, seen.size)
         }
-        assertNotEquals(Web(sizes[0].first, 3f, 1).ends, Web(sizes[0].first, 3f, 2).ends)
+    }
+
+    /** The shader only knows the shapes from these two pictures. */
+    @Test fun `every place on the screen knows which shard it is in`() {
+        for ((size, dp) in listOf(Size(1440f, 3168f) to 3.5f, Size(3840f, 2100f) to 2f)) for (seed in 0L until 5) {
+            val it = Shards(size, dp, seed)
+            assertEquals(it.shards.size, it.facts.width)
+            val map = it.map.toPixelMap()
+            fun at(p: Offset) = map[(p.x * it.scale).toInt(), (p.y * it.scale).toInt()].let { c -> (c.red * 255).roundToInt() + 256 * (c.green * 255).roundToInt() }
+            /** How far the middle is from the nearest edge, in dots of the picture. */
+            fun thick(s: Shards.Shard) = s.corners.indices.minOf { i ->
+                val a = s.corners[i]
+                val d = s.corners[(i + 1) % s.corners.size] - a
+                ((s.middle.y - a.y) * d.x - (s.middle.x - a.x) * d.y) / d.getDistance()
+            } * it.scale
+            assertTrue("every edge is the right way around", it.shards.all { s -> thick(s) > 0f })
+            val some = it.shards.withIndex().filter { (_, s) -> thick(s) > 1.5f }
+            assertTrue("hardly any are too thin to matter", some.size > it.shards.size * 0.9f)
+            for ((n, s) in some) assertEquals("$size, $seed", n + 1, at(s.middle))
+            // What the words and the files are on stays whole.
+            assertEquals(0, at(Offset(size.width / 2, size.height * 0.6f)))
+        }
     }
 
     @Test fun `glass is on until somebody turns it off, also after an update`() {

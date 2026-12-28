@@ -18,6 +18,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -102,6 +103,8 @@ interface GlowPaint {
     fun set(name: String, vararg values: Float)
     fun colour(name: String, value: Color)
     fun brush(): ShaderBrush
+    /** Numbers in a picture, that aren't to be changed as if they were colours. */
+    fun picture(name: String, value: ImageBitmap)
 }
 
 /** [lift] is how far the swipe has come: the light gathers at the top as the files leave. */
