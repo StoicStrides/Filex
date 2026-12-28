@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 
 /** The light goes all the way down, and what's in the sheet keeps clear of the bar there by itself. */
 @OptIn(ExperimentalMaterial3Api::class)
-private val SheetEdges: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) }
+private val SheetEdges: @Composable () -> WindowInsets = { BottomSheetDefaults.windowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) }
 
 /** A sheet is a window of its own, so its glass needs light of its own. */
 @Composable
