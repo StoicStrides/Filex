@@ -3,6 +3,9 @@ package app.filex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -32,6 +36,10 @@ import androidx.compose.ui.unit.sp
 import app.filex.core.BumpDetector
 import kotlinx.coroutines.launch
 
+/** The light goes all the way down, and what's in the sheet keeps clear of the bar there by itself. */
+@OptIn(ExperimentalMaterial3Api::class)
+private val SheetEdges: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) }
+
 /** A sheet is a window of its own, so its glass needs light of its own. */
 @Composable
 private fun SheetRoom(content: @Composable () -> Unit) = Room(LocalLight.current, Modifier.fillMaxWidth().stirs(LocalClock.current)) { content() }
@@ -40,7 +48,7 @@ private fun SheetRoom(content: @Composable () -> Unit) = Room(LocalLight.current
 @Composable
 fun Settings(s: UiState, act: Actions, close: () -> Unit) {
     val tone = LocalTone.current
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = tone.back) {
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = tone.back, contentWindowInsets = SheetEdges) {
         SheetRoom { SettingsContent(s, act, close) }
     }
 }
@@ -51,7 +59,7 @@ fun Settings(s: UiState, act: Actions, close: () -> Unit) {
 fun Where(s: UiState, act: Actions) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    ModalBottomSheet({ act.settle(true) }, sheetState = sheet, containerColor = LocalTone.current.back) {
+    ModalBottomSheet({ act.settle(true) }, sheetState = sheet, containerColor = LocalTone.current.back, contentWindowInsets = SheetEdges) {
         SheetRoom { WhereContent(s, act) { scope.launch { sheet.hide() }.invokeOnCompletion { act.settle(true) } } }
     }
 }
@@ -65,7 +73,7 @@ fun WhereContent(s: UiState, act: Actions, done: () -> Unit = { act.settle(true)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Recents(s: UiState, act: Actions, close: () -> Unit) {
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = LocalTone.current.back) { SheetRoom { RecentsContent(s, act, close) } }
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = LocalTone.current.back, contentWindowInsets = SheetEdges) { SheetRoom { RecentsContent(s, act, close) } }
 }
 
 @Composable
