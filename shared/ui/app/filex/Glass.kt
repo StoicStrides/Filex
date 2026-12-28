@@ -2,6 +2,7 @@ package app.filex
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -44,7 +45,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Soft light in the colours of the glow, for the glass to catch. */
 private const val ROOM = """
@@ -203,12 +206,13 @@ private fun rememberBehind(colours: List<Color>, drift: () -> Float): Behind {
 
 /**
  * A place with its own background. With glass on, that's soft light, and whatever is in [content] can be glass over it.
- * [under] is what's drawn behind the glass. Glass bends that too, unless it's [thrifty], which needs a lot less work.
+ * [under] is what's drawn behind the glass. Glass bends that too, unless it's [thrifty], which needs a lot less work. That's also
+ * what breaks into [mirrors].
  */
 @Composable
 fun Room(
     colours: List<Color>, modifier: Modifier = Modifier, thrifty: Boolean = false, drift: () -> Float = { 0f },
-    under: (@Composable BoxScope.() -> Unit)? = null, content: @Composable BoxScope.() -> Unit,
+    mirrors: Mirrors? = null, under: (@Composable BoxScope.() -> Unit)? = null, content: @Composable BoxScope.() -> Unit,
 ) {
     val tone = LocalTone.current
     if (!LocalGlassy.current) return Box(modifier.background(animateColorAsState(tone.back, label = "back").value)) {
@@ -217,15 +221,28 @@ fun Room(
     }
     val behind = rememberBehind(colours, drift)
     val picture = rememberGraphicsLayer()
+    val broken = rememberGraphicsLayer()
+    val clock = LocalClock.current
+    val light = LocalLight.current
     behind.picture = picture.takeIf { under != null && !thrifty }
     Box(modifier) {
         Box(
             // In a layer of its own, so that glass being drawn is never a reason to draw this again. The two would keep each other going.
-            Modifier.matchParentSize().onGloballyPositioned { behind.place = it; behind.room = Size(it.size.width.toFloat(), it.size.height.toFloat()) }.graphicsLayer {}
+            Modifier.matchParentSize().onGloballyPositioned { behind.place = it; behind.room = Size(it.size.width.toFloat(), it.size.height.toFloat()); mirrors?.size = behind.room }.graphicsLayer {}
                 .then(if (behind.picture == null) Modifier else Modifier.drawWithContent {
                     if (!canGlow()) return@drawWithContent drawContent()
                     picture.record { this@drawWithContent.drawContent() }
-                    drawLayer(picture)
+                    // They sway a little for as long as anything moves.
+                    val effect = mirrors?.effect(light, tone.dark, density) { sin(clock.turn(9_000) * 2 * PI.toFloat()) }
+                    if (effect == null) {
+                        drawLayer(picture)
+                        // It would hold on to the last ones for good.
+                        if (broken.renderEffect != null) { broken.renderEffect = null; broken.record {} }
+                    } else {
+                        broken.renderEffect = effect
+                        broken.record { drawLayer(picture) }
+                        drawLayer(broken)
+                    }
                 }),
         ) {
             // The light hardly ever changes, so it's kept as a picture where that's possible.
@@ -233,6 +250,8 @@ fun Room(
             // Glass in here would be a part of what it looks at.
             if (under != null) CompositionLocalProvider(LocalBehind provides null) { under() }
         }
+        // In a layer of its own, because it hardly ever changes while everything around it does.
+        if (mirrors != null) Canvas(Modifier.matchParentSize().graphicsLayer {}) { mirrors.draw(this, light, tone.dark, behind.picture != null && canGlow()) }
         CompositionLocalProvider(LocalBehind provides behind) { content() }
     }
 }
