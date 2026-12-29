@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** A phone with everything that long distance needs, except a screen and Tor. */
-class FarPhone(override val myId: String, override val myName: String, val dir: File, node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L, shelf: Shelf? = null, straight: Straight? = null) : Peers {
+class FarPhone(override val myId: String, override val myName: String, val dir: File, val node: Node, quietMs: Long = 5_000, waitMs: LongRange = 100L..400L, shelf: Shelf? = null, straight: Straight? = null) : Peers {
     private val exec = Executors.newSingleThreadExecutor()
     fun <R> on(f: FarPhone.() -> R): R = exec.submit(Callable { f() }).get()
 

@@ -53,6 +53,8 @@ class SessionTest {
         val unreadable = HashSet<String>()
         var failSaving = false
         var fileLag = 100L
+        /** How much later than the other phone this one hears that a file has gone. */
+        var newsLag = 0L
         val s = Session(id, peerId, token.toByteArray(), secret, confirmed, this, { w.time + skew }, this)
 
         override fun send(bytes: ByteArray) = w.after(w.lag) { other.s.onMessage(bytes) }
@@ -66,9 +68,12 @@ class SessionTest {
           w.after(fileLag) {
             val ok = file.name !in unreadable && stop == stopped
             if (ok) other.s.onReceivedBytes(id, file.size)
+            if (!ok) s.onUnread(id)
             other.s.onArrived(id, ok)
-            if (ok) s.onSentBytes(id, file.size)
-            s.onSent(id, ok)
+            if (newsLag > 0) w.after(newsLag) { s.onSent(id, ok) } else {
+                if (ok) s.onSentBytes(id, file.size)
+                s.onSent(id, ok)
+            }
           }
         }
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) = w.after(5) {
@@ -255,6 +260,23 @@ class SessionTest {
         assertEquals(Outcome.LOST, a.last!!.outcome)
         assertEquals(Outcome.LOST, b.last!!.outcome)
         assertEquals(listOf("5", "6"), a.unsent)
+    }
+
+    @Test fun `why a file didn't go is known, however quick the answer is`() {
+        for (lag in listOf(0L, 5_000L)) {
+            val w = World()
+            val (a, b) = pair(w)
+            a.newsLag = lag
+            a.unreadable += "1"
+            a.s.send(listOf(file("1")))
+            w.run()
+            assertEquals("$lag", 1 to 1, a.last!!.failedFiles to a.last!!.unread)
+            b.failSaving = true
+            a.s.send(listOf(file("2")))
+            w.run()
+            assertEquals("that wasn't because of the file", 1 to 0, a.last!!.failedFiles to a.last!!.unread)
+            assertFalse(a.s.busy || b.s.busy)
+        }
     }
 
     @Test fun `either phone can cancel, and the next batch isn't disturbed`() {
