@@ -81,6 +81,18 @@ class ClipsTest {
         copy(8 to dib(false), format("PNG") to png, *yes)
         assertArrayEquals("exactly as it was copied", png, clips.picture())
 
+        // A snip is also a file, in a hidden place and with a long number for a name.
+        val file = java.io.File.createTempFile("{8D7D8A16", ".png").apply { deleteOnExit(); writeBytes(png) }
+        fun list(f: java.io.File) = 15 to ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(20).putInt(16, 1).array() + words(f.path) + byteArrayOf(0, 0)
+        copy(list(file), format("PNG") to png, 8 to dib(false))
+        assertEquals("not that file", emptyList<java.io.File>(), clips.files())
+        assertArrayEquals(png, clips.picture())
+        copy(list(file))
+        assertEquals("a file that's only a file", listOf(file), clips.files())
+        copy(list(java.io.File(file.path + ".gone.png")), 8 to dib(false))
+        assertEquals("one that isn't there any more", emptyList<java.io.File>(), clips.files())
+        check("but the picture still is", clips.picture())
+
         copy(13 to words("hello"), *yes)
         assertEquals("hello", clips.read())
         copy(13 to words("hunter2"), format("CanIncludeInClipboardHistory") to number(0))

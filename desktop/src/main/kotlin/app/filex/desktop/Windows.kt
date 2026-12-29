@@ -165,7 +165,11 @@ class WindowsClips : Clips {
         else @Suppress("UNCHECKED_CAST") (clipboard.getData(flavor) as? T)
     }
 
-    override fun files() = get<List<*>>(DataFlavor.javaFileListFlavor).orEmpty().filterIsInstance<File>()
+    override fun files(): List<File> {
+        val all = get<List<*>>(DataFlavor.javaFileListFlavor).orEmpty().filterIsInstance<File>().filter(File::exists)
+        // A snip is there twice: as a picture, and as a file with a name that nobody chose. It's a picture.
+        return if (all.singleOrNull()?.extension?.lowercase() == "png" && png.any(::has)) emptyList() else all
+    }
 
     override fun picture(): ByteArray? {
         // As it is, if there's one that is a PNG already.
