@@ -1106,6 +1106,7 @@ class Link(
                 } finally {
                     runCatching { input?.close() }
                 }
+                if (!ok) main { if (conn === this) session?.onUnread(id) }
                 val told = runCatching { pipe.write(END, head + (if (ok) 1 else 0).toByte()) }.isSuccess
                 // The connection broke. That says nothing about the file, so end it, and let that sort it out.
                 if (!told) return@execute pipe.close()
@@ -1168,7 +1169,10 @@ class Link(
                 }
                 same(file, facts, input, at)
             }.isSuccess
-            if (!ok) lanes.forget(id)
+            if (!ok) {
+                lanes.forget(id)
+                main { if (conn === this) session?.onUnread(id) }
+            }
             val whole = ByteBuffer.allocate(16).putLong(id).putLong(if (ok) at else -1).array()
             // In line behind the message that it was cancelled, or the other phone would think that it failed.
             if (!ok && !wanted()) control.post(WHOLE, whole)

@@ -1289,6 +1289,15 @@ class PhoneAndPcTest {
         for (x in 0 until 640) for (y in 0 until 400) assertEquals(image.getRGB(x, y), got.getRGB(x, y))
         Thread.sleep(1_500)
         assertNull("it doesn't come back", a.clips.gotPicture)
+        // The Snipping Tool puts the same one there many times, and it still only goes across once.
+        val before = b.clips.number()
+        image.setRGB(0, 0, 0)
+        val snip = png(image)
+        repeat(12) { a.clips.copy(picture = snip); Thread.sleep(150) }
+        until("the snip") { b.clips.number() > before }
+        repeat(3) { a.clips.copy(picture = snip); Thread.sleep(700) }
+        Thread.sleep(1_500)
+        assertEquals("once", before + 1, b.clips.number())
     }
 
     @Test fun `a clipboard can't put anything outside its folder, or more than it said`() {

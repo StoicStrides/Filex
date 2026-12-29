@@ -768,6 +768,8 @@ class FarTest {
     /** The same phone, after it was shut down. */
     private fun FarPhone.again(dir: File) = keeper(dir).also { new ->
         on { far.close() }
+        // All of it is gone before it starts again. Otherwise the old one could still take the new one's place.
+        until("shut down") { !(node as Net.Side).up }
         new.secrets += secrets
         new.on { far.set(new.secrets.keys.toList()); far.open() }
     }

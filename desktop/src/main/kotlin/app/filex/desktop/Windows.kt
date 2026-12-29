@@ -108,18 +108,51 @@ class WindowsClips : Clips {
     private val available = user.function("IsClipboardFormatAvailable", false)
     private val clipboard get() = Toolkit.getDefaultToolkit().systemClipboard
 
-    /** How password managers and browsers ask for something not to be passed on. */
-    private val private = user.function("RegisterClipboardFormatW", true).let { register ->
-        listOf(
-            "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard",
-            "Clipboard Viewer Ignore",
-        ).map { register.invokeWithArguments(user.text(it)) as Int }.filter { it != 0 }
+    private val register = user.function("RegisterClipboardFormatW", true)
+    private fun format(name: String) = register.invokeWithArguments(user.text(name)) as Int
+
+    /** How password managers and browsers ask for something not to be passed on. For these it's enough that they're there. */
+    private val never = listOf("ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore").map(::format).filter { it != 0 }
+    /** These say yes or no. The Snipping Tool and others use them to say that it's fine. */
+    private val asked = listOf("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard").map(::format).filter { it != 0 }
+    private val png = listOf("PNG", "image/png").map(::format).filter { it != 0 }
+
+    private val open = user.numbers("OpenClipboard", 'I', "L")
+    private val close = user.numbers("CloseClipboard", 'I', "")
+    private val data = user.numbers("GetClipboardData", 'L', "I")
+    private val kernel = Native("kernel32")
+    private val lock = kernel.numbers("GlobalLock", 'L', "L")
+    private val unlock = kernel.numbers("GlobalUnlock", 'I', "L")
+    private val size = kernel.numbers("GlobalSize", 'L', "L")
+
+    private fun has(format: Int) = available.invokeWithArguments(format) as Int != 0
+
+    /** What's there in one format, exactly as it was put there. */
+    private fun raw(format: Int): ByteArray? {
+        if (!has(format)) return null
+        check(open.invokeWithArguments(0L) as Int != 0) { "Another program has it open" }
+        try {
+            val it = data.invokeWithArguments(format) as Long
+            val at = if (it == 0L) 0L else lock.invokeWithArguments(it) as Long
+            if (at == 0L) return null
+            try {
+                val bytes = size.invokeWithArguments(it) as Long
+                return if (bytes in 1..MOST) ByteArray(bytes.toInt()).also { all -> user.look(at, bytes).get(all) } else null
+            } finally {
+                unlock.invokeWithArguments(it)
+            }
+        } finally {
+            close.invokeWithArguments()
+        }
     }
+
+    /** Whether whoever copied it wants it to stay here. When it can't be told, it does. */
+    private fun secret() = never.any(::has) || asked.any { has(it) && raw(it)?.any { b -> b.toInt() != 0 } != true }
 
     override fun number() = sequence.invokeWithArguments() as Int
 
     override fun read(): String? = patiently {
-        if (private.any { available.invokeWithArguments(it) as Int != 0 }) return@patiently null
+        if (secret()) return@patiently null
         if (!clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)) null else clipboard.getData(DataFlavor.stringFlavor) as? String
     }
 
@@ -128,13 +161,19 @@ class WindowsClips : Clips {
     }
 
     private fun <T> get(flavor: DataFlavor): T? = patiently {
-        if (private.any { available.invokeWithArguments(it) as Int != 0 } || !clipboard.isDataFlavorAvailable(flavor)) null
+        if (secret() || !clipboard.isDataFlavorAvailable(flavor)) null
         else @Suppress("UNCHECKED_CAST") (clipboard.getData(flavor) as? T)
     }
 
-    override fun files() = get<List<*>>(DataFlavor.javaFileListFlavor).orEmpty().filterIsInstance<File>()
+    override fun files(): List<File> {
+        val all = get<List<*>>(DataFlavor.javaFileListFlavor).orEmpty().filterIsInstance<File>().filter(File::exists)
+        // A snip is there twice: as a picture, and as a file with a name that nobody chose. It's a picture.
+        return if (all.singleOrNull()?.extension?.lowercase() == "png" && png.any(::has)) emptyList() else all
+    }
 
     override fun picture(): ByteArray? {
+        // As it is, if there's one that is a PNG already.
+        patiently { if (secret()) null else png.firstNotNullOfOrNull { f -> raw(f)?.takeIf { it.size > 8 && it[0] == 0x89.toByte() && it[1] == 'P'.code.toByte() } } }?.let { return it }
         val image = get<java.awt.Image>(DataFlavor.imageFlavor) ?: return null
         return runCatching {
             val drawn = image as? java.awt.image.BufferedImage ?: java.awt.image.BufferedImage(image.getWidth(null), image.getHeight(null), java.awt.image.BufferedImage.TYPE_INT_ARGB)
@@ -163,11 +202,18 @@ class WindowsClips : Clips {
                 return what()
             } catch (_: IllegalStateException) {
                 Thread.sleep(40L * (it + 1))
+            } catch (_: java.io.IOException) {
+                // It may still be on its way from the other program.
+                Thread.sleep(40L * (it + 1))
             } catch (_: Exception) {
                 return null
             }
         }
         return null
+    }
+
+    private companion object {
+        const val MOST = 500_000_000L
     }
 }
 

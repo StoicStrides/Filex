@@ -501,6 +501,7 @@ class Desk(
             if (synchronized(putting) { number == ours }) continue
             val s = state
             if (!s.sharesClips || s.connected.isEmpty()) continue
+            if (s.sharesAll && clips.read() == null) seen = settled(clips, number)
             if (s.sharesAll && carry(clips)) continue
             val text = runCatching { clips.read()?.replace("\r\n", "\n") }.getOrNull() ?: continue
             // What just came from another device doesn't need to go back.
@@ -508,6 +509,20 @@ class Desk(
             main { if (Link.tooLong(text)) say("That's too much text to copy across") else hub.clip(text) { store.getsClips(it) } }
         }
     }
+
+    /** The Snipping Tool puts the same picture there again and again for a while. Waits until that's over, and says which one it is then. */
+    private fun settled(clips: Clips, first: Int): Int {
+        var number = first
+        val end = System.currentTimeMillis() + 4_000
+        while (running && System.currentTimeMillis() < end) {
+            Thread.sleep(500)
+            number = clips.number().also { if (it == number) return it }
+        }
+        return number
+    }
+
+    /** The last picture that went across by itself, and when. */
+    private var carried = 0 to 0L
 
     private val pasted get() = File(home, "pasted")
     private val putting = Object()
@@ -525,7 +540,13 @@ class Desk(
     /** Sends what was copied if that's files or a picture. When there's text too, like from a spreadsheet, that's what counts. */
     private fun carry(clips: Clips): Boolean {
         val files = clips.files()
-        val goods = if (files.isNotEmpty()) Carrier.files(files) else if (clips.read() != null) return false else clips.picture()?.let { Carrier.picture(it, "Picture.png") } ?: return false
+        val goods = if (files.isNotEmpty()) Carrier.files(files) else if (clips.read() != null) return false else clips.picture()?.let {
+            val which = it.contentHashCode()
+            val now = System.currentTimeMillis()
+            if (carried.first == which && now - carried.second < 10_000) return true
+            carried = which to now
+            Carrier.picture(it, "Picture.png")
+        } ?: return false
         main {
             if (goods == null) say("That's too much to copy across. Send it the usual way.")
             else carrier.send(goods, hub.ready.map { it.link }.filter { l -> l.peerId?.let(store::getsClips) == true })

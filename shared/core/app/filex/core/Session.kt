@@ -188,7 +188,8 @@ class Session(
         fun sent(id: Long, bytes: Long) = tally.got(id, bytes)
         val saved = HashSet<Long>()
         val failed = HashSet<Long>()
-        var unread = 0
+        /** What couldn't be read here. */
+        val unread = HashSet<Long>()
         val plan = files.groupBy { it.place to Part.kind(it.mime, it.dir, it.album) }.map { (to, all) -> Part(to.first, to.second, all.size, all.sumOf { it.size.coerceAtLeast(0) }) }
         val tally = Tally(plan).apply { files.forEachIndexed { i, f -> file(first + i, f.place, Part.kind(f.mime, f.dir, f.album)) } }
     }
@@ -384,11 +385,16 @@ class Session(
         transport.sendFile(id, f)
     }
 
+    /** A file couldn't be read. Comes before the other device hears about it, whose answer can be the end of all this. */
+    fun onUnread(id: Long) {
+        outgoing?.takeIf { id in it.ids && id !in it.saved && id !in it.failed }?.let { it.unread += id }
+    }
+
     /** The file has left this phone, or couldn't. It counts as sent once the other phone stored it. */
     fun onSent(id: Long, ok: Boolean) {
         val o = outgoing?.takeIf { id in it.ids } ?: return
         if (!ok && id !in o.saved && o.failed.add(id)) {
-            o.unread++
+            o.unread += id
             reportSending(o)
         }
         if (outgoing === o) sendNext()
@@ -401,7 +407,7 @@ class Session(
     }
 
     private fun Outgoing.progress(outcome: Outcome = Outcome.RUNNING, needed: Long = 0) =
-        Progress(true, files.size, total, saved.size, failed.size, tally.total, outcome, needed, unread = unread, parts = tally.parts.toList(), now = tally.now, already = already)
+        Progress(true, files.size, total, saved.size, failed.size, tally.total, outcome, needed, unread = unread.size, parts = tally.parts.toList(), now = tally.now, already = already)
 
     private fun reportSending(o: Outgoing) {
         if (o.saved.size + o.failed.size >= o.files.size) endSending(o, Outcome.DONE) else listener.onProgress(o.progress())
