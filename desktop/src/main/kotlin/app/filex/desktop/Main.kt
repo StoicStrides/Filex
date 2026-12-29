@@ -76,6 +76,9 @@ fun main(args: Array<String>) {
     val update = File(home, "update")
     // The installer does this, because Windows can't replace a program that's running.
     if ("--quit" in args) exitProcess(askToQuit(home, quit))
+    // The same when it's removed for good.
+    if ("--leave" in args) exitProcess(if (RightClick(home).set(false)) 1 else 0)
+    if ("--check-menu" in args) exitProcess(checkMenu(home))
     // Opening Filex again brings the running one to the front. The lock goes when the program does.
     val lock = RandomAccessFile(File(home, "lock"), "rw").channel.tryLock()
     if (lock == null) {
@@ -99,7 +102,7 @@ fun main(args: Array<String>) {
     )
     SwingUtilities.invokeLater(desk::start)
     // Started along with Windows, it waits by the clock instead of opening a window.
-    run(desk, show, quit, update, quiet = "--quiet" in args)
+    run(desk, home, show, quit, update, quiet = "--quiet" in args)
     // Keeps hold of the lock for as long as the window lives.
     lock.release()
     exitProcess(0)
@@ -124,11 +127,13 @@ private fun askToQuit(home: File, quit: File): Int {
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
-private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean) = application {
+private fun run(desk: Desk, home: File, show: File, quit: File, update: File, quiet: Boolean) = application {
     val icon = remember { BitmapPainter(picture("filex.png").toComposeImageBitmap()) }
     val tray = rememberTrayState()
     var visible by remember { mutableStateOf(!quiet) }
     var wanted by remember { mutableStateOf(0) }
+    var visit by remember { mutableStateOf(0) }
+    val menu = remember { RightClick(home) }
     val room = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
     val place = rememberWindowState(
         width = 480.dp, height = minOf(840, room.height - 40).dp, position = WindowPosition(androidx.compose.ui.Alignment.Center),
@@ -162,9 +167,11 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
     LaunchedEffect(Unit) {
         desk.onWanted = ::bringBack
         desk.onTell = { title, text -> if (!visible || place.isMinimized) tray.sendNotification(Notification(title, text)) }
+        desk.isHidden = { !visible || place.isMinimized }
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
+            menu.take().forEach { (peer, files) -> desk.sendTo(peer, files) }
             // The same as a click on the button, for the build to try it out.
             if (update.delete()) desk.update()
             if (quit.delete() && desk.mayQuit()) quit()
@@ -186,6 +193,8 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
                 if (!desk.mayQuit()) return@Window
                 if (!desk.waits) return@Window quit()
             }
+            desk.goHome()
+            visit++
             visible = false
             leaving = !desk.state.staysOpen
             if (!desk.store.saidItStays || leaving) {
@@ -254,7 +263,7 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
                 stopPairing = desk::stopPairing, setNoAsk = desk::setNoAsk, setStraight = desk::setStraight, meet = desk::meet, enter = desk::enter, stopMeeting = desk::stopMeeting,
                 copy = { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(it), null) }, forgetAll = desk::forgetAll, paste = desk::paste, copyText = desk::copyText, aim = desk::aim, answer = desk::answer, takeBack = { desk.takeBack(it) }, again = desk::again, keepGoing = desk::keepGoing, quit = ::quit, setGetsClips = desk::setGetsClips, setFar = desk::setFar,
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
-                setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows,
+                setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows, setMenu = desk::setMenu, setOnMenu = desk::setOnMenu,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
                 addPlace = { pickFolder(window, desk.state.folder, "Add a folder", "Use this folder")?.let(desk::addPlace) },
                 renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, putIn = desk::putIn, settle = desk::settle, call = desk::call,
@@ -267,7 +276,7 @@ private fun run(desk: Desk, show: File, quit: File, update: File, quiet: Boolean
             )
         }
         Box(Modifier.fillMaxSize().dragAndDropTarget({ e -> e.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }, drop)) {
-            DeskScreen(s, act, over, version, fast) { desk.peerDrag.floatValue }
+            DeskScreen(s, act, over, version, fast, visit) { desk.peerDrag.floatValue }
         }
     }
 }
@@ -312,6 +321,14 @@ internal fun unread(store: Store, build: Int): List<News> {
 }
 
 private fun picture(name: String) = Image.makeFromEncoded(Desk::class.java.getResourceAsStream("/$name")!!.readBytes())
+
+/** Run by the build, on a PC where nobody has to be asked: puts Filex on the right-click menu, with two devices. */
+private fun checkMenu(home: File): Int = RightClick(home).run {
+    if (!possible) return 2
+    val on = set(true)
+    show(listOf("aa11" to "Liv's phone", "bb22" to "Me & you"))
+    if (on) 0 else 1
+}
 
 /**
  * Run by the build on the finished program, to be sure that nothing was left out of it: that it can

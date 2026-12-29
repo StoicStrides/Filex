@@ -14,6 +14,9 @@ foreach ($table in 'InstallExecuteSequence', 'InstallUISequence') {
 # it. It goes before Windows looks for what's in use.
 foreach ($sql in "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('FilexQuit', 98, 'INSTALLDIR', '""[INSTALLDIR]Filex.exe"" --quit')",
     "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexQuit', 'REMOVE=""ALL""', 1399)",
+    # Its right-click menu goes along with it, but not when a newer version takes its place.
+    "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('FilexLeave', 98, 'INSTALLDIR', '""[INSTALLDIR]Filex.exe"" --leave')",
+    "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexLeave', 'REMOVE=""ALL"" AND NOT UPGRADINGPRODUCTCODE', 1400)",
     # It opens once everything is in place, unless nobody is meant to see any of this. 226 is the same kind, but not waited for.
     "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Source``, ``Target``) VALUES ('FilexOpen', 226, 'INSTALLDIR', '""[INSTALLDIR]Filex.exe""')",
     "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('FilexOpen', 'NOT REMOVE AND UILevel > 2', 6700)") {

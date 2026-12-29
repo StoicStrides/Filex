@@ -211,6 +211,10 @@ class Store(private val home: File) : Peers {
     /** With the usual folder first, so that the other device can show where everything else goes. That one has no number. */
     override fun spots(id: String) = if (mayPick(id)) listOf(Spot("", folder.name.ifEmpty { folder.path })) + places.map { it.spot } else emptyList()
 
+    /** Whether it's one of those to send to on the right-click menu. */
+    fun onMenu(id: String) = text("nomenu:$id") != "true"
+    fun setOnMenu(id: String, on: Boolean) = save { if (on) remove("nomenu:$id") else setProperty("nomenu:$id", "true") }
+
     /** The places on another computer, also for when it's off. */
     fun spotsOf(id: String) = text("spots:$id").orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 2).takeIf { it.size == 2 }?.let { Spot(it[0], it[1]) } }
     fun setSpotsOf(id: String, spots: List<Spot>) {
@@ -227,7 +231,7 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "straight:", "noclips:", "picks:", "spots:", "went:", "nick:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "nomenu:", "straight:", "noclips:", "picks:", "spots:", "went:", "nick:")
     }
 }
 

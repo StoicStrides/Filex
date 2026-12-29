@@ -50,7 +50,7 @@ class ClickTest {
         setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setTwice = { done += "twice $it" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
         queue = app.filex.QueueActions(pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" }, addPlace = { done += "add place" },
-        renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" },
+        renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" }, setMenu = { done += "menu $it" }, setOnMenu = { who, on -> done += "on menu $who $on" },
         putIn = { some, spot -> done += "${some.size} into $spot" }, settle = { done += "settled $it" }, call = { who, name -> done += "call $who $name" }, move = { done += "move ${it?.spot?.name}" },
         openRecent = { done += "open ${it.name}"; app.filex.GONE.takeIf { _ -> it.name == "gone.pdf" } }, showRecent = { done += "show ${it.name}"; null }, clearRecent = { done += "clear recent" },
     )
@@ -181,15 +181,47 @@ class ClickTest {
         state = state.copy(farPossible = true, people = listOf(Person("nick", "Nick")))
         node("Nick").performScrollTo()
         expect("far nick true", "Nick")
-        rule.onNodeWithText("Don't ask").assertDoesNotExist()
+        rule.onNodeWithText("Direct").assertDoesNotExist()
         state = state.copy(people = listOf(Person("nick", "Nick", -1)))
-        rule.onNodeWithText("Don't ask").performScrollTo()
-        expect("no ask nick true", "Don't ask")
         rule.onNodeWithText("Direct").performScrollTo()
         expect("straight nick true", "Direct")
         state = DeskState(link = ready, sharesClips = true, people = listOf(Person("liv", "Liv")))
         node("Liv").performScrollTo()
         expect("copies liv false", "Liv")
+        state = DeskState(link = ready, people = listOf(Person("liv", "Liv")))
+        node("Liv").performScrollTo()
+        expect("no ask liv true", "Liv")
+        // Only where Windows has that menu, and with the devices only once it's on.
+        rule.onNodeWithText("Right-click menu").assertDoesNotExist()
+        state = state.copy(menu = false)
+        node("On").performScrollTo()
+        expect("menu true", "On")
+        node("Liv").performScrollTo()
+        expect("no ask liv true", "Liv")
+        state = state.copy(menuFailed = true)
+        rule.onNodeWithText("Windows didn't allow it.").assertExists()
+        state = state.copy(menu = true, menuFailed = false)
+        node("Liv").performScrollTo()
+        expect("on menu liv false", "Liv")
+        node("Off").performScrollTo()
+        expect("menu false", "Off")
+    }
+
+    @Test fun `closing the window leads back home from everywhere`() {
+        var visit by mutableStateOf(0)
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false, visit = visit) } }
+        state = DeskState(link = ready, recent = listOf(app.filex.core.Recent("Oppo", System.currentTimeMillis(), listOf(app.filex.core.Kept("/s", "Setup.msi")))))
+        for (page in listOf("Settings", "Recent")) {
+            click(page)
+            rule.onNodeWithText("Done").assertExists()
+            // Gone at once: not even on its way out.
+            rule.mainClock.autoAdvance = false
+            visit++
+            repeat(3) { rule.mainClock.advanceTimeByFrame() }
+            rule.onNodeWithText("Done").assertDoesNotExist()
+            rule.mainClock.autoAdvance = true
+            expect("choose", "Choose files")
+        }
     }
 
     @Test fun `a newer version, what's new and the download for everything`() {
@@ -302,8 +334,10 @@ class ClickTest {
         state = DeskState(link = ready, places = places, people = listOf(Person("liv", "Liv")))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
-        node("Liv").performScrollTo()
-        expect("picks liv true", "Liv")
+        rule.onAllNodesWithText("Liv")[0].performScrollTo()
+        done.clear()
+        rule.onAllNodesWithText("Liv")[0].performClick()
+        assertEquals(listOf("picks liv true"), done)
         done.clear()
         rule.onNodeWithText("Uni").performScrollTo().performTextReplacement("Uni work")
         rule.mainClock.advanceTimeBy(1_000)

@@ -72,7 +72,11 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colou
 
 Drop files on the window to send them to the phone, or choose files on the phone and swipe up.
 They arrive in `Downloads\Filex`. After something arrives it can be moved. Closing the window keeps Filex by the clock, so
-the phone can reach it.
+the phone can reach it. When it opens again, it's back at home.
+
+**From the right-click menu:** on Windows 11, turn on **Right-click menu** in Settings, and pick which devices are on it.
+Windows asks once if that's alright. Then right-click files or folders, and choose **Send to…**. If the device isn't there,
+they wait for it.
 
 A phone can be connected to several computers at once, and picks which one to send to.
 
@@ -130,7 +134,9 @@ restart, and tells you how it went. If you restart the device, Filex has to run 
 over there stays in the list with **Try again**.
 
 **For devices of your own**, like a PC at home while you're out with your laptop: turn on **Don't ask** for the laptop on
-that PC, and its files are saved without anyone there to say yes. Leave it off for everyone else.
+that PC, and its files are saved without anyone there to say yes. A PC doesn't open Filex for them either, also when they
+come from nearby. They're under **Recent**, and if something goes wrong, there's a message by the clock. Leave it off for
+everyone else.
 
 On a phone, it keeps to Wi-Fi unless you allow mobile data. To be *asked* while Filex is closed, pick **Always**. A PC
 can be reached while Filex is running. On Windows, Tor is the Tor Project's own program, which comes with Filex.
@@ -159,7 +165,8 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 ## How it works
 
 `shared` holds the engine and the look, which both apps are built from. `app` is the phone and `desktop`
-is Windows. Run `.github/get-tor.sh` before building for Windows, or it does without long distance.
+is Windows. Run `.github/get-tor.sh` before building for Windows, or it does without long distance, and
+`.github/make-menu.ps1` on Windows, or it does without the right-click menu.
 
 - `BleRadio` finds the other phone over Bluetooth and connects to it.
 - `WifiDirect` then opens a private Wi-Fi network between the two, for speed. Files wait a
@@ -188,6 +195,8 @@ is Windows. Run `.github/get-tor.sh` before building for Windows, or it does wit
   end (`Seal`), made with the same key by `.github/Seal.java`. Windows keeps the installer it was given, so every PC has one.
 - `Introducer` pairs two devices that a third one is paired with. Each sends the other half of a key, and both have to say yes.
 - `Carrier` takes pictures and files from one clipboard to the other.
+- `RightClick` puts Filex on the right-click menu. Windows 11 only takes a small native part for that, which is in
+  `desktop/menu`. All it does is show the names, and leave a note for Filex about what goes to whom.
 - `Shelf` writes down what waits for whom, so that it survives a restart. Picked files are only pointed to. What another app
   shared can't be opened again later, so that's copied until it has arrived.
 - `Meeting` pairs two devices that have never met. Both work out a private address from the code, meet there, and agree on
