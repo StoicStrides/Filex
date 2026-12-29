@@ -33,12 +33,13 @@ class RightClick(
         if (yes) {
             refresh()
             val add = "Add-AppxPackage -AllowUnsigned -Path ${quoted(File(from, "Filex.msix"))} -ExternalLocation ${quoted(now)}"
-            if (runCatching { asAdmin(SHELL, "$PLAIN -WindowStyle Hidden -Command \"$add\"") }.getOrDefault(false)) wait(60) { on }
+            if (runCatching { asAdmin(SHELL, "$PLAIN -WindowStyle Hidden -Command \"$add\"") }.getOrDefault(false)) wait(120) { on }
         } else {
-            // This one is the person's own, so nobody has to be asked.
+            // This one is the person's own, so nobody has to be asked. If it has just been used, Windows would first wait for it
+            // for a minute and a half.
             runCatching {
-                ProcessBuilder(listOf(SHELL) + PLAIN.split(' ') + listOf("-Command", "Get-AppxPackage Filex.Menu | Remove-AppxPackage"))
-                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor(60, TimeUnit.SECONDS)
+                ProcessBuilder(listOf(SHELL) + PLAIN.split(' ') + listOf("-Command", OFF))
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor(120, TimeUnit.SECONDS)
             }
             if (!on) menu.deleteRecursively()
         }
@@ -84,6 +85,8 @@ class RightClick(
     private companion object {
         const val KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages"
         const val PLAIN = "-NoProfile -NonInteractive"
+        const val OFF = "Get-Process dllhost -ErrorAction SilentlyContinue | Where-Object { \$_.Modules.ModuleName -contains 'FilexMenu.dll' } | Stop-Process -Force; " +
+            "Get-AppxPackage Filex.Menu | Remove-AppxPackage"
         val SHELL get() = "${System.getenv("SystemRoot") ?: "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 
         fun quoted(f: File) = "'${f.absolutePath.replace("'", "''")}'"

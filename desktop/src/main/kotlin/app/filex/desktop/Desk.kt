@@ -146,7 +146,7 @@ data class DeskState(
     /** Null where that isn't possible. */
     val startsWithWindows: Boolean? = null,
     /** Whether Filex is on the right-click menu of Windows. Null where that isn't possible. */
-    val menu: Boolean? = null, val menuFailed: Boolean = false,
+    val menu: Boolean? = null, val menuNote: String? = null,
     /** Another device would like this one to be paired with someone, and what's being copied from here. */
     val hello: Hello? = null, val copying: List<Copying> = emptyList(),
     /** What goes next, in this order, and what the person is adding to that right now. */
@@ -1074,10 +1074,11 @@ class Desk(
 
     /** Puts Filex on the right-click menu of Windows, or takes it off. */
     fun setMenu(on: Boolean) {
+        state = state.copy(menuNote = "One moment.")
         work.execute {
             val now = menu.set(on)
             main {
-                state = state.copy(menu = now, menuFailed = now != on)
+                state = state.copy(menu = now, menuNote = if (now == on) null else if (on) "Windows didn't allow it." else "Windows didn't take it off. Try again.")
                 tellMenu()
             }
         }

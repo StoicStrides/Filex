@@ -671,7 +671,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
                 Choice(listOf("Off" to false, "On" to true), on, Still, act.setMenu)
                 if (on && s.people.isNotEmpty()) EachPerson(s.people, { it.onMenu }, Still, act.setOnMenu)
                 Text(
-                    if (s.menuFailed) "Windows didn't allow it." else if (on) "Right-click files or folders to send them to these." else "Send files from their right-click menu. Windows asks if that's alright.",
+                    s.menuNote ?: if (on) "Right-click files or folders to send them to these." else "Send files from their right-click menu. Windows asks if that's alright.",
                     color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
                 )
             }

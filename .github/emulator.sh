@@ -17,9 +17,9 @@ timeout 300 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)
 ./gradlew --console=plain :app:connectedDebugAndroidTest 2>&1 | tee gradle.log
 result=${PIPESTATUS[0]}
 # GitHub shows ten notes at most, so it all goes in one.
-echo "::notice title=On Android::$("$adb" logcat -d -s FilexTest:I | sed -n 's/.*FilexTest: //p' | sed ":a;N;\$!ba;s/\n/%0A/g")"
+echo "::notice title=On Android::$(timeout 30 "$adb" logcat -d -s FilexTest:I | sed -n 's/.*FilexTest: //p' | sed ":a;N;\$!ba;s/\n/%0A/g")"
 if [ "$result" != 0 ]; then
   echo "::error title=Build::$(grep -A8 "went wrong" gradle.log | tr '\n' ' ' | cut -c1-900)"
-  "$adb" logcat -d -s AndroidRuntime:E | tail -25 | sed 's/^/::error title=Crash::/'
+  timeout 30 "$adb" logcat -d -s AndroidRuntime:E | tail -25 | sed 's/^/::error title=Crash::/'
 fi
 exit "$result"
