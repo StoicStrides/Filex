@@ -33,6 +33,13 @@ $p = Start-Process $exe -ArgumentList '--check' -Wait -PassThru
 if ($p.ExitCode -ne 0) {
   throw "Self-check failed: $($p.ExitCode)`n$((Get-Content "$env:TEMP\filex-check.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n")"
 }
+# On the right-click menu, and off it again. Nobody has to be asked here.
+$p = Start-Process $exe -ArgumentList '--check-menu' -Wait -PassThru
+if ($p.ExitCode -ne 0) { throw "Not on the right-click menu: $($p.ExitCode)" }
+$clsid = '7b0d6c1e-3a52-4c8f-9e41-5d0c7f0e2d5b'
+try { [void][Activator]::CreateInstance([type]::GetTypeFromCLSID($clsid)) } catch { throw "The right-click menu doesn't open: $_" }
+$p = Start-Process $exe -ArgumentList '--leave' -Wait -PassThru
+if ($p.ExitCode -ne 0 -or (Get-AppxPackage Filex.Menu)) { throw "Still on the right-click menu" }
 $p = Start-Process $exe -ArgumentList '--check-far' -Wait -PassThru
 $far = (Get-Content "$env:TEMP\filex-far.txt" -ErrorAction SilentlyContinue | Select-Object -First 15) -join "`n"
 if ($p.ExitCode -eq 1) { throw "Tor doesn't run`n$far" }

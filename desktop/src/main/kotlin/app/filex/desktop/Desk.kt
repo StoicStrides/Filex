@@ -145,6 +145,8 @@ data class DeskState(
     val quitting: Boolean = false,
     /** Null where that isn't possible. */
     val startsWithWindows: Boolean? = null,
+    /** Whether Filex is on the right-click menu of Windows. Null where that isn't possible. */
+    val menu: Boolean? = null, val menuNote: String? = null,
     /** Another device would like this one to be paired with someone, and what's being copied from here. */
     val hello: Hello? = null, val copying: List<Copying> = emptyList(),
     /** What goes next, in this order, and what the person is adding to that right now. */
@@ -334,6 +336,7 @@ class Desk(
     linkPort: Int = Lan.LINK_PORT,
     private val clips: Clips? = null,
     private val startup: Startup = Startup(),
+    private val menu: RightClick = RightClick(home),
     /** The private way to people far away, or null where there's no Tor. */
     private val node: Node? = null,
     hearPort: Int = callPort,
@@ -355,6 +358,9 @@ class Desk(
 
     /** How far the phone's pile is below the top of the phone, in dp. Changes with every frame. */
     val peerDrag = mutableFloatStateOf(FAR)
+
+    /** Whether the person can't see the window right now. */
+    var isHidden: () -> Boolean = { false }
 
     /** Called when the window should come to the front. */
     var onWanted: () -> Unit = {}
@@ -477,6 +483,14 @@ class Desk(
         updates?.start()
         carrier.start()
         introducer.start()
+        if (menu.possible) work.execute {
+            val on = menu.on
+            if (on) menu.refresh()
+            main {
+                state = state.copy(menu = on)
+                tellMenu()
+            }
+        }
         if (clips != null) thread(name = "filex-clips", isDaemon = true) { watch(clips) }
         if (far != null) thread(name = "filex-network", isDaemon = true) { watchNetwork() }
     }
@@ -681,6 +695,35 @@ class Desk(
         }
     }
 
+    /** From the right-click menu: these files go to this one. Whatever is in the way goes first. */
+    fun sendTo(peer: String, chosen: List<File>) {
+        val name = store.name(peer) ?: return
+        onWanted()
+        work.execute {
+            val read = chosen.map(::read).together().fold(emptyList<OutFile>()) { all, part -> all + if (part.firstOrNull()?.dir.isNullOrEmpty()) part.asFiles(all) else part.asFolder(all) }
+            main {
+                if (read.isEmpty()) return@main say("Nothing in there could be opened")
+                if (read.size > MOST) say(TOO_MANY)
+                if (state.files.isNotEmpty() && !busy) say("${files(read.size)} for $name go after these.")
+                whenFound(peer) { to ->
+                    val n = Next(read.take(MOST), to ?: Target(0, name, "", peer = peer))
+                    // A question that's already there comes first. These go where they went the last time.
+                    if (state.next != null) return@whenFound enqueue(n)
+                    state = state.copy(next = n)
+                    if (state.nextGoing?.offered.orEmpty().none { it.id.isNotEmpty() }) enqueue()
+                }
+            }
+        }
+    }
+
+    private val began = now()
+
+    /** Someone nearby may take a moment to turn up after Filex has started, and shouldn't be reached the long way round. */
+    private fun whenFound(peer: String, go: (Target?) -> Unit) {
+        val to = state.targets.firstOrNull { it.peer == peer }
+        if (to != null && to.id >= 0 || now() - began > 8_000) go(to) else timer.schedule({ main { whenFound(peer, go) } }, 300, TimeUnit.MILLISECONDS)
+    }
+
     private var lastQueued = 0
     private var looking = false
     /** Whether the person here has stopped what's on its way. */
@@ -707,8 +750,13 @@ class Desk(
 
     private fun enqueue() {
         val n = state.next ?: return
-        val to = n.to ?: return
+        if (n.to == null) return
         state = state.copy(next = null)
+        enqueue(n)
+    }
+
+    private fun enqueue(n: Next) {
+        val to = n.to ?: return
         // Whoever is far away has a queue of their own, which also waits for them.
         if (to.id < 0) return state.of(n).let { s -> far?.get(to.id)?.send(Parcel(s.placed(), s.stage())) ?: Unit }
         val peer = to.peer ?: hub[to.id]?.peerId ?: return
@@ -856,6 +904,13 @@ class Desk(
     fun finish() {
         state = state.tidied()
         goOn()
+    }
+
+    /** The window has been closed, so it opens at home the next time. What didn't get there stays, and so does all that's going on. */
+    fun goHome() {
+        val failed = state.scene == Scene.TROUBLE
+        state = state.tidied().copy(next = null, forAll = null, quitting = false)
+        if (failed || state.files.isEmpty()) goOn() else clear()
     }
 
     private fun DeskState.tidied() = if (progress?.finished != true) this else {
@@ -1017,6 +1072,27 @@ class Desk(
         reach()
     }
 
+    /** Puts Filex on the right-click menu of Windows, or takes it off. */
+    fun setMenu(on: Boolean) {
+        state = state.copy(menuNote = "One moment.")
+        work.execute {
+            val now = menu.set(on)
+            main {
+                state = state.copy(menu = now, menuNote = if (now == on) null else if (on) "Windows didn't allow it." else "Windows didn't take it off. Try again.")
+                tellMenu()
+            }
+        }
+    }
+
+    fun setOnMenu(peer: String, on: Boolean) {
+        store.setOnMenu(peer, on)
+        reach()
+    }
+
+    private fun tellMenu() {
+        if (state.menu == true) state.people.filter { it.onMenu }.map { it.peer to it.name }.let { work.execute { menu.show(it) } }
+    }
+
     fun setStartsWithWindows(starts: Boolean) {
         work.execute {
             startup.set(starts)
@@ -1083,11 +1159,12 @@ class Desk(
         state = state.copy(
             people = everyone.map { peer ->
                 val id = far?.person(peer)?.id ?: 0
-                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far?.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer), noAsk = store.isNoAsk(peer), getsClips = store.getsClips(peer), mayPick = store.mayPick(peer), mayStraight = store.isStraight(peer))
+                (state.people.firstOrNull { it.peer == peer && it.id == id } ?: Person(peer, "", id)).copy(name = store.name(peer) ?: "Other device", link = far?.person(peer)?.state ?: LinkState.Off, computer = store.isComputer(peer), noAsk = store.isNoAsk(peer), getsClips = store.getsClips(peer), mayPick = store.mayPick(peer), onMenu = store.onMenu(peer), mayStraight = store.isStraight(peer))
             }.sortedBy { it.name },
             guests = state.guests.filterKeys { far?.get(it) != null },
             spots = everyone.associateWith(store::spotsOf).filterValues { it.isNotEmpty() }, went = everyone.associateWith(store::wentOf),
         )
+        tellMenu()
         if (far == null) return
         if (state.people.any { it.on } || state.meet?.over == false) far.open() else far.close()
     }
@@ -1258,7 +1335,7 @@ class Desk(
                 if (busy || state.peer != null && !mine) return
                 peerDrag.floatValue = FAR
                 state = state.tidied().copy(via = id, peer = stage, peerImages = emptyMap(), flashes = state.flashes + 1)
-                onWanted()
+                if (!quiet(hub[id]?.peerId)) onWanted()
             } else if (mine && state.progress?.sending != false) {
                 state = state.copy(peer = null, peerImages = emptyMap())
             }
@@ -1296,6 +1373,9 @@ class Desk(
 
     /** One that was found by its address alone doesn't say, but it may have before. */
     private fun isComputer(id: Int) = hub.isComputer(id) || hub[id]?.peerId?.let(store::isComputer) == true
+
+    /** Whether files from this one come in without a word. */
+    private fun quiet(peer: String?) = peer != null && store.isNoAsk(peer)
 
     private fun say(text: String) {
         state = state.copy(notice = text)
@@ -1373,7 +1453,10 @@ class Desk(
                 far?.go()
             }
             val bad = state.scene == Scene.TROUBLE
-            if (bad) state.words().let { (title, detail) -> onTell(title, detail) }
+            val partly = !progress.sending && (progress.outcome != Outcome.DONE || progress.failedFiles > 0)
+            if (bad || partly) state.words().let { (title, detail) -> onTell(title, detail) }
+            // Nobody was looking, so there's nothing to click away later. It's in Recent.
+            else if (!progress.sending && isHidden() && quiet(state.devices.firstOrNull { it.id == state.via }?.peer ?: state.people.firstOrNull { it.id == state.via }?.peer)) main(::finish)
             if (!bad || aside?.finished == false) main(::showAside)
         }
         // "Sent" has nothing left to do, so it goes by itself.

@@ -162,12 +162,16 @@ class PhoneAndPcTest {
         val store = Store(home).apply { folder = File(home, "Downloads/Filex") }
         val calls = calls
         val clips = FakeClips()
+        @Volatile var opened = 0
+        @Volatile var hidden = false
         val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears, me = me)
         fun <R> on(f: Desk.() -> R): R = exec.submit(Callable { desk.f() }).get()
         val state get() = on { state }
         val told = java.util.concurrent.CopyOnWriteArrayList<String>()
         init {
             desk.onTell = { title, _ -> told += title }
+            desk.onWanted = { opened++ }
+            desk.isHidden = { hidden }
             stops += { on { stop() } }
         }
         fun ready(name: String? = null) = state.connected.any { name == null || it.name == name }
@@ -1401,6 +1405,158 @@ class PhoneAndPcTest {
     }
 
     @Test fun `the finished program checks itself`() = assertEquals(0, check())
+
+    // --- Closing the window, coming in quietly, and the right-click menu --------------------
+
+    @Test fun `closing the window goes back home, but keeps what's moving and what didn't get there`() {
+        val (phone, pc) = paired()
+        pc.choose("a.bin", 10)
+        until("the phone sees it") { phone.stage != null }
+        pc.on { goHome() }
+        assertEquals(Scene.IDLE, pc.state.scene)
+        until("not on its way after all") { phone.stage == null }
+        // Something that's going goes on.
+        val big = pc.choose("big.bin", 60_000_000)
+        pc.on { send(); goHome() }
+        assertEquals(Scene.SENDING, pc.state.scene)
+        until("arrived") { phone.saved.containsKey("big.bin") && pc.state.scene == Scene.SENT }
+        assertArrayEquals(big, phone.saved["big.bin"])
+        pc.on { goHome() }
+        assertEquals(Scene.IDLE, pc.state.scene)
+        // One that went wrong can still go again.
+        pc.choose("again.bin", 300_000_000)
+        pc.on { send() }
+        until("moving") { (pc.state.progress?.doneBytes ?: 0) > 0 }
+        phone.on { link.session!!.cancel() }
+        until("stopped") { pc.state.scene == Scene.TROUBLE }
+        pc.on { goHome() }
+        assertEquals(listOf("again.bin"), pc.state.files.map { it.name })
+        pc.on { goHome() }
+        assertTrue(pc.state.files.isEmpty() && pc.state.scene == Scene.IDLE)
+    }
+
+    @Test fun `files from a device that isn't asked about don't open the window`() {
+        val (phone, pc) = paired()
+        fun give(name: String, size: Int = 9) = phone.on {
+            link.stage(Stage(1, size.toLong(), listOf(Stage.Item(name, "")), listOf(1, 2, 3, 4)))
+            assertTrue(link.session!!.send(listOf(OutFile(ByteArray(size), name, "", size.toLong()))))
+        }
+        pc.hidden = true
+        var before = pc.opened
+        give("a.bin")
+        until("a") { pc.state.scene == Scene.GOT }
+        assertEquals("anyone else opens it", before + 1, pc.opened)
+        pc.on { finish(); setNoAsk(phone.myId, true) }
+        before = pc.opened
+        give("b.bin")
+        until("b") { pc.got("b.bin")?.size == 9 && phone.progress?.outcome == Outcome.DONE && pc.state.scene == Scene.IDLE }
+        assertEquals("nothing left to click away, but it can be found", "b.bin", pc.state.recent.first().files.single().name)
+        // With the window open, it's shown like always.
+        pc.hidden = false
+        give("c.bin")
+        until("c") { pc.state.scene == Scene.GOT }
+        pc.on { finish() }
+        // Something that goes wrong is still told.
+        pc.hidden = true
+        pc.told.clear()
+        phone.on { assertTrue(link.session!!.send(listOf(OutFile(ByteArray(9), "d.bin", "", 9), OutFile(ByteArray(300_000_000), "e.bin", "", 300_000_000)))) }
+        until("moving") { (pc.state.progress?.doneBytes ?: 0) > 20 }
+        phone.on { link.session!!.cancel() }
+        until("told") { pc.told.isNotEmpty() }
+        assertEquals(listOf("Stopped"), pc.told.toList())
+        assertEquals("it never opened", before, pc.opened)
+    }
+
+    private fun Pc.fromMenu(to: String, name: String, size: Int): ByteArray {
+        val data = Random.nextBytes(size)
+        val f = File(tmp.newFolder(), name).apply { writeBytes(data) }
+        on { sendTo(to, listOf(f)) }
+        return data
+    }
+
+    @Test fun `files from the right-click menu go to the one that was picked, by themselves`() {
+        val (desktop, laptop, phone) = busyDesk()
+        val opened = desktop.opened
+        val one = desktop.fromMenu(phone.myId, "one.jpg", 700_000)
+        val two = desktop.fromMenu(laptop.store.myId, "two.jpg", 700_000)
+        desktop.fromMenu("f".repeat(16), "nobody.jpg", 10)
+        until("both, after the one that was going", 60) { phone.saved.containsKey("one.jpg") && laptop.got("two.jpg")?.size == 700_000 }
+        assertArrayEquals(one, phone.saved["one.jpg"])
+        assertArrayEquals(two, laptop.got("two.jpg"))
+        assertEquals(400_000_000L, File(laptop.store.folder, "big.bin").length())
+        assertEquals("the window opens, to show it", opened + 2, desktop.opened)
+        until("done") { desktop.state.run { queue.isEmpty() && files.isEmpty() && next == null } }
+        assertTrue(phone.saved.size == 1 && laptop.got("one.jpg") == null && laptop.got("nobody.jpg") == null)
+        // Files that are chosen already don't go along, and don't get lost.
+        desktop.on { finish() }
+        desktop.choose("chosen.jpg", 100)
+        val three = desktop.fromMenu(phone.myId, "three.jpg", 700_000)
+        until("waiting") { desktop.state.queue.size == 1 }
+        assertEquals(listOf("chosen.jpg"), desktop.state.files.map { it.name })
+        desktop.on { clear() }
+        until("then") { phone.saved.containsKey("three.jpg") }
+        assertArrayEquals(three, phone.saved["three.jpg"])
+        assertFalse(phone.saved.containsKey("chosen.jpg"))
+        // Whoever isn't there gets them later.
+        phone.on { link.stop() }
+        until("gone") { desktop.state.connected.size == 1 }
+        val four = desktop.fromMenu(phone.myId, "four.jpg", 700_000)
+        until("waiting for it") { desktop.state.queue.size == 1 }
+        phone.on { link.start() }
+        until("there again", 30) { phone.saved.containsKey("four.jpg") }
+        assertArrayEquals(four, phone.saved["four.jpg"])
+    }
+
+    @Test fun `the right-click menu asks for a folder if there's one to pick`() {
+        val (desktop, laptop) = twoPcs().pair()
+        val songs = tmp.newFolder("Songs")
+        laptop.on { addPlace(songs); setMayPick(desktop.store.myId, true) }
+        until("known here") { desktop.state.spots.values.any { it.size == 2 } }
+        val data = desktop.fromMenu(laptop.store.myId, "a.flac", 1_000)
+        until("asked") { desktop.state.next?.to != null }
+        val spot = desktop.state.nextGoing!!.offered.first { it.name == "Songs" }
+        // Another one in the meantime doesn't take its place.
+        desktop.fromMenu(laptop.store.myId, "b.txt", 1_000)
+        until("b goes") { laptop.got("b.txt") != null }
+        assertEquals("a.flac", desktop.state.next?.files?.single()?.name)
+        desktop.on { queue.putIn(state.next!!.files, spot.id); queue.settle() }
+        until("there") { File(songs, "a.flac").isFile }
+        assertArrayEquals(data, File(songs, "a.flac").readBytes())
+    }
+
+    @Test fun `someone far away gets them too, and nearby always comes first`() {
+        val net = Internet()
+        val (laptop, desk) = twoPcs(deafA = true, deafB = true) { net.Way() }.farAway(noAsk = true)
+        val data = laptop.fromMenu(desk.store.myId, "far.bin", 2_000_000)
+        until("there", 30) { desk.got("far.bin")?.size == 2_000_000 }
+        assertArrayEquals(data, desk.got("far.bin"))
+        assertEquals(0, desk.opened)
+    }
+
+    @Test fun `notes from the right-click menu are read once, and old ones are thrown away`() {
+        val home = tmp.newFolder()
+        val menu = RightClick(home, null, null)
+        assertTrue(menu.take().isEmpty())
+        val a = tmp.newFile("Ä & 'b'.txt")
+        val send = File(home, "send").apply { mkdirs() }
+        File(send, "1.txt").apply { writeText("aa\n${a.path}\nrelative.txt\n${a.path}.gone\n${send.path}\n"); setLastModified(System.currentTimeMillis() - 5_000) }
+        File(send, "2.txt").writeText("bb\n${a.path}\n")
+        File(send, "3.part").writeText("cc\n${a.path}\n")
+        File(send, "4.txt").apply { writeText("dd\n${a.path}\n"); setLastModified(System.currentTimeMillis() - 600_000) }
+        assertEquals(listOf("aa" to listOf(a, send), "bb" to listOf(a)), menu.take())
+        assertTrue(menu.take().isEmpty())
+        assertEquals(listOf("3.part"), send.list()!!.toList())
+        // Who's on it, as the menu reads it.
+        menu.show(listOf("aa" to "Liv's\tphone", "bb" to "Me & you"))
+        assertEquals("aa\tLiv'sphone\nbb\tMe & you\n", File(home, "menu/devices.txt").readText())
+        assertFalse("not on this kind of PC", menu.possible || menu.on || menu.set(true))
+        val store = Store(home)
+        assertTrue(store.onMenu("aa"))
+        store.setOnMenu("aa", false)
+        assertFalse(Store(home).onMenu("aa"))
+        store.forgetAll()
+        assertTrue(Store(home).onMenu("aa"))
+    }
 
     // --- What the audit of December 2026 found -----------------------------------------------
 

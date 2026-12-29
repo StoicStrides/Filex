@@ -84,7 +84,7 @@ import app.filex.rememberMirrors
 import app.filex.CopyText
 import app.filex.CardHeight
 import app.filex.Choice
-import app.filex.ClipPeople
+import app.filex.EachPerson
 import app.filex.Dark
 import app.filex.Duo
 import app.filex.FarPeople
@@ -98,7 +98,6 @@ import app.filex.Look
 import app.filex.LookSettings
 import app.filex.MeetPanel
 import app.filex.Pills
-import app.filex.PlacePeople
 import app.filex.FolderChoice
 import app.filex.IntoFolders
 import app.filex.CopyConnections
@@ -183,6 +182,9 @@ class DeskActions(
     val setStaysOpen: (Boolean) -> Unit = {},
     val setSharesClips: (Boolean, Boolean) -> Unit = { _, _ -> },
     val setStartsWithWindows: (Boolean) -> Unit = {},
+    /** Whether Filex is on the right-click menu of Windows, and who's there. */
+    val setMenu: (Boolean) -> Unit = {},
+    val setOnMenu: (String, Boolean) -> Unit = { _, _ -> },
     val open: (File) -> Unit = {},
     val showFolder: () -> Unit = {},
     /** These two give what to say when that isn't possible. */
@@ -207,10 +209,10 @@ private val Still = object : Feel {}
 
 /**
  * The phone lies in front of the screen, so here everything happens at the bottom edge: files from
- * the phone come up through it, and files for the phone leave through it.
+ * the phone come up through it, and files for the phone leave through it. With another [visit], it starts at home again.
  */
 @Composable
-fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", glass: Boolean = true, peerDrag: () -> Float = { 1000f }) {
+fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", glass: Boolean = true, visit: Int = 0, peerDrag: () -> Float = { 1000f }) {
     val dark = when (s.look.mode) {
         Mode.AUTO -> isSystemInDarkTheme()
         Mode.LIGHT -> false
@@ -218,29 +220,30 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     }
     val tone = if (dark) Dark else Light
     val scheme = if (dark) darkColorScheme(primary = tone.ink, surface = tone.back) else lightColorScheme(primary = tone.ink, surface = tone.back)
-    var settings by remember { mutableStateOf(false) }
-    var recent by remember { mutableStateOf(false) }
-    var queue by remember { mutableStateOf(false) }
+    var settings by remember(visit) { mutableStateOf(false) }
+    var recent by remember(visit) { mutableStateOf(false) }
+    var queue by remember(visit) { mutableStateOf(false) }
     val moving = s.scene == Scene.SENDING || s.scene == Scene.GETTING
     LaunchedEffect(moving) { if (!moving) queue = false }
     MaterialTheme(scheme) {
         val clock = rememberClock(moving || s.scene == Scene.PEER_ARMED, s, LocalWindowInfo.current.isWindowFocused)
         CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides (glass && s.look.glass), LocalLight provides s.look.colors) { Box(Modifier.fillMaxSize().stirs(clock)) {
             Place(s, act, over, peerDrag, { recent = true }, { queue = true }) { settings = true }
-            AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+            // Afresh, so that nothing is still on its way out when the window opens again.
+            key(visit) { AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskRecent(s, act) { recent = false }
-            }
-            AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+            } }
+            key(visit) { AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskSettings(s, act, version) { settings = false }
-            }
+            } }
             AnimatedVisibility(s.asksFolder, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { Where(s, act) }
-            AnimatedVisibility(queue && moving || s.next != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+            key(visit) { AnimatedVisibility(queue && moving || s.next != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 QueueSheet(s.queue, s.next, s.nextGoing, s.targets, s::there, Still, act.queue, close = { queue = false }) {
                     Big("Choose files", Still, onClick = act.choose)
                     Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
                     Quiet("Paste", Still, act.paste)
                 }
-            }
+            } }
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 Quitting(s, act)
             }
@@ -656,21 +659,35 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> U
             AlreadyThere(s.twice, Still, act.setTwice)
             if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
                 Heading("Who can pick a folder")
-                PlacePeople(s.people, Still, act.setMayPick)
+                EachPerson(s.people, { it.mayPick }, Still, act.setMayPick)
+            }
+            if (s.people.isNotEmpty()) {
+                Heading("Don't ask")
+                EachPerson(s.people, { it.noAsk }, Still, act.setNoAsk)
+                Text("Files from these are saved quietly: no question, and Filex stays closed. Only for your own devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
+            }
+            s.menu?.let { on ->
+                Heading("Right-click menu")
+                Choice(listOf("Off" to false, "On" to true), on, Still, act.setMenu)
+                if (on && s.people.isNotEmpty()) EachPerson(s.people, { it.onMenu }, Still, act.setOnMenu)
+                Text(
+                    s.menuNote ?: if (on) "Right-click files or folders to send them to these." else "Send files from their right-click menu. Windows asks if that's alright.",
+                    color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
+                )
             }
             Heading("Names")
             Names(s.myName, s.people, computer = true, act.call)
             Text("Click a name to change it.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
             Heading("When you copy something here")
             Choice(listOf("Keep it here" to 0, "Send text" to 1, "Send everything" to 2), if (!s.sharesClips) 0 else if (s.sharesAll) 2 else 1, Still) { act.setSharesClips(it > 0, it == 2) }
-            if (s.sharesClips && s.people.isNotEmpty()) ClipPeople(s.people, Still, act.setGetsClips)
+            if (s.sharesClips && s.people.isNotEmpty()) EachPerson(s.people, { it.getsClips }, Still, act.setGetsClips)
             Text(
                 "Only to what's connected on this network. Another PC needs the same setting. Everything means pictures too, and files up to 100 MB. Filex skips what password managers mark as private, but not all of them do that.",
                 color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
             )
             if (s.farPossible) {
                 Heading("Far away")
-                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, act.setNoAsk, act.setStraight)
+                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, null, act.setStraight)
                 Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices. The same goes for Direct. If Windows asks, allow Filex.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
                 Big("Pair far away", Still, main = false) { act.meet(); close() }
             }

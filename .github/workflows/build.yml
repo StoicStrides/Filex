@@ -118,6 +118,10 @@ jobs:
         shell: bash
         run: .github/get-tor.sh
 
+      - name: Make the right-click menu
+        shell: pwsh
+        run: ./.github/make-menu.ps1
+
       - name: Unpack signing key, if there is one
         shell: bash
         env:
