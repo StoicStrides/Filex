@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -20,7 +21,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.key as pressed
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -82,7 +83,8 @@ fun main(args: Array<String>) {
     // Opening Filex again brings the running one to the front. The lock goes when the program does.
     val lock = RandomAccessFile(File(home, "lock"), "rw").channel.tryLock()
     if (lock == null) {
-        show.createNewFile()
+        // Windows starts it in the background, which is no reason to open the one that's running.
+        if ("--quiet" !in args) show.createNewFile()
         return
     }
     show.delete()
@@ -181,12 +183,20 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
             }
         }
     }
-    Tray(
+    // While someone is still signing in, Windows can be too busy to take the icon, and doesn't say so. So it's put there again.
+    var icons by remember { mutableStateOf(0) }
+    if (quiet) LaunchedEffect(Unit) {
+        for (wait in listOf(15_000L, 45_000L)) {
+            delay(wait)
+            icons++
+        }
+    }
+    key(icons) { Tray(
         icon, tray, tooltip = "Filex" + if (s.names.isEmpty()) "" else ", connected to ${s.names.list()}", onAction = ::bringBack,
     ) {
         Item("Open Filex", onClick = ::bringBack)
         Item("Quit") { if (desk.mayQuit()) quit() }
-    }
+    } }
     Window(
         onCloseRequest = {
             if (!desk.state.staysOpen) {
@@ -205,7 +215,7 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         state = place, visible = visible, title = "Filex", icon = icon,
         onPreviewKeyEvent = { e ->
             // Files copied in Explorer can be pasted.
-            if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V) {
+            if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.pressed == Key.V) {
                 val copied = runCatching { filesIn(Toolkit.getDefaultToolkit().systemClipboard.getContents(null)) }.getOrDefault(emptyList())
                 desk.add(copied)
                 copied.isNotEmpty()
@@ -215,7 +225,7 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         },
         onKeyEvent = { e ->
             // And so can everything else. A field that someone types in gets it first.
-            (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V).also { if (it) desk.paste() }
+            (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.pressed == Key.V).also { if (it) desk.paste() }
         },
     ) {
         LaunchedEffect(Unit) {

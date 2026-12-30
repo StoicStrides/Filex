@@ -17,32 +17,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Who can be reached from far away, and whose files are saved without asking. A computer has [setNoAsk] somewhere else. */
+/** Whether one device can be reached from far away, and how. A computer has [setNoAsk] somewhere else. */
 @Composable
-fun FarPeople(people: List<Person>, standing: (Person) -> String, feel: Feel, setFar: (String, Boolean) -> Unit, setNoAsk: ((String, Boolean) -> Unit)?, setStraight: (String, Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
-        for (p in people) {
-            Toggle(p.name, if (p.on) standing(p) else null, p.on) { feel.press(); setFar(p.peer, it) }
-            AnimatedVisibility(p.on) {
-                Column {
-                    if (setNoAsk != null) Toggle("Don't ask", "Only for your own devices", p.noAsk, inside = true) { feel.press(); setNoAsk(p.peer, it) }
-                    Toggle("Direct", "Faster, but shows your internet address", p.mayStraight, inside = true) { feel.press(); setStraight(p.peer, it) }
-                }
-            }
+fun FarPerson(p: Person, standing: String, feel: Feel, setFar: (String, Boolean) -> Unit, setNoAsk: ((String, Boolean) -> Unit)?, setStraight: (String, Boolean) -> Unit) = Rows {
+    Toggle("Far away", if (p.on) standing else null, p.on) { feel.press(); setFar(p.peer, it) }
+    AnimatedVisibility(p.on) {
+        Column {
+            if (setNoAsk != null) Toggle("Don't ask", "Only for your own devices", p.noAsk, inside = true) { feel.press(); setNoAsk(p.peer, it) }
+            Toggle("Direct", "Faster, but shows your internet address", p.mayStraight, inside = true) { feel.press(); setStraight(p.peer, it) }
         }
     }
 }
 
-/** Something that's [on] or off for each device. */
 @Composable
-fun EachPerson(people: List<Person>, on: (Person) -> Boolean, feel: Feel, set: (String, Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
-        for (p in people) Toggle(p.name, null, on(p)) { feel.press(); set(p.peer, it) }
-    }
-}
-
-@Composable
-internal fun Toggle(title: String, detail: String?, on: Boolean, inside: Boolean = false, set: (Boolean) -> Unit) {
+fun Toggle(title: String, detail: String?, on: Boolean, inside: Boolean = false, set: (Boolean) -> Unit) {
     val tone = LocalTone.current
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = set).padding(start = if (inside) 34.dp else 18.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),

@@ -69,6 +69,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.filex.Page
+import app.filex.Pages
+import app.filex.Rows
+import app.filex.Goto
+import app.filex.Note
+import app.filex.Toggle
+import app.filex.Named
+import app.filex.FarPerson
+import app.filex.Person
+import androidx.compose.foundation.layout.PaddingValues
 import app.filex.Big
 import app.filex.surface
 import app.filex.stirs
@@ -84,10 +94,8 @@ import app.filex.rememberMirrors
 import app.filex.CopyText
 import app.filex.CardHeight
 import app.filex.Choice
-import app.filex.EachPerson
 import app.filex.Dark
 import app.filex.Duo
-import app.filex.FarPeople
 import app.filex.Feel
 import app.filex.Glow
 import app.filex.Heading
@@ -106,7 +114,6 @@ import app.filex.HelloSheet
 import app.filex.NameField
 import app.filex.Newer
 import app.filex.NewsSheet
-import app.filex.Names
 import app.filex.USUAL
 import app.filex.Mode
 import app.filex.QueueActions
@@ -637,79 +644,100 @@ fun DeskRecent(s: DeskState, act: DeskActions, close: () -> Unit) {
 }
 
 @Composable
-fun DeskSettings(s: DeskState, act: DeskActions, version: String, close: () -> Unit) {
-    val tone = LocalTone.current
-    Cover { Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text("Settings", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Corner("Done", Still, close)
+fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String? = null, close: () -> Unit) {
+    var page by remember { mutableStateOf(start) }
+    val person = page?.takeIf { it.startsWith(Page.DEVICE) }?.let { p -> s.people.firstOrNull { Page.DEVICE + it.peer == p } }
+    // Whoever it was about has been forgotten.
+    LaunchedEffect(page, person == null) { if (person == null && page?.startsWith(Page.DEVICE) == true) page = null }
+    Cover {
+        Pages(page, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, back = { page = null }, done = close) { at ->
+            when (at) {
+                null -> {
+                    Rows {
+                        for (p in s.people) Goto(p.name, if (s.there(p.peer)) "Connected" else if (p.on) "Far away" else null, Still) { page = Page.DEVICE + p.peer }
+                        Goto(if (s.people.isEmpty()) "Pair a device" else "Pair another device", null, Still) { page = Page.PAIRING }
+                    }
+                    Rows {
+                        Goto("Saving files", s.folder.name.ifEmpty { s.folder.path }, Still) { page = Page.SAVING }
+                        Goto("Copy and paste", if (!s.sharesClips) "Nothing" else if (s.sharesAll) "Everything" else "Text", Still) { page = Page.COPYING }
+                        Goto("This PC", s.myName.ifEmpty { null }, Still) { page = Page.HERE }
+                        Goto("Look", s.look.glow, Still) { page = Page.LOOK }
+                    }
+                    Text(
+                        "Filex $version. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(top = 6.dp), color = LocalTone.current.soft,
+                        fontSize = 13.sp, textAlign = TextAlign.Center,
+                    )
+                }
+                Page.SAVING -> {
+                    Rows {
+                        for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
+                        FolderRow(USUAL, s.folder.path, act.pickFolder)
+                    }
+                    Big("Add a folder", Still, main = false, onClick = act.addPlace)
+                    Note("When you send something here from another device, it asks which of these it goes to. Who can do that is on each device's page.")
+                    Heading("When a file is already there")
+                    AlreadyThere(s.twice, Still, act.setTwice)
+                }
+                Page.COPYING -> {
+                    Heading("Send what you copy here")
+                    Choice(listOf("Nothing" to 0, "Text" to 1, "Everything" to 2), if (!s.sharesClips) 0 else if (s.sharesAll) 2 else 1, Still) { act.setSharesClips(it > 0, it == 2) }
+                    Note(
+                        "Only to what's connected on this network. Another PC needs the same setting. Everything means pictures too, and files up to 100 MB. " +
+                            "Filex skips what password managers mark as private, but not all of them do that.",
+                    )
+                }
+                Page.HERE -> {
+                    Rows { Named(s.myName, "What your other devices call it", "Name of this device") { act.call(null, it) } }
+                    s.startsWithWindows?.let {
+                        Heading("When Windows starts")
+                        Choice(listOf("Do nothing" to false, "Start Filex" to true), it, Still, act.setStartsWithWindows)
+                        if (it) Note("It waits by the clock, and doesn't open a window.")
+                    }
+                    Heading("When you close the window")
+                    Choice(listOf("Keep running" to true, "Quit" to false), s.staysOpen, Still, act.setStaysOpen)
+                    Note("Others can only reach this computer while Filex is running.")
+                    s.menu?.let { on ->
+                        Heading("Right-click menu")
+                        Choice(listOf("Off" to false, "On" to true), on, Still, act.setMenu)
+                        Note(s.menuNote ?: if (on) "Right-click files or folders to send them. Who's on it is on each device's page." else "Send files from their right-click menu. Windows asks if that's alright.")
+                    }
+                }
+                Page.LOOK -> LookSettings(s.look, Still, haptics = false, act.setLook)
+                Page.PAIRING -> {
+                    Big("Pair a phone", Still, main = false) { act.pairNew(); close() }
+                    Big("Pair another PC", Still, main = false) { act.pairPc(); close() }
+                    if (s.farPossible) Big("Pair far away", Still, main = false) { act.meet(); close() }
+                    if (s.people.size > 1) CopyConnections(s.people, s.copying, Still, act.copyTo, act.stopCopying)
+                    if (s.people.isNotEmpty()) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired devices", Still) { act.forgetAll(); close() } }
+                }
+                else -> s.people.firstOrNull { Page.DEVICE + it.peer == at }?.let { p -> AboutDevice(p, s, act) }
             }
-            Heading("Where files go")
-            Column(Modifier.fillMaxWidth().surface(22.dp, tone.card).padding(vertical = 4.dp)) {
-                for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
-                FolderRow(USUAL, s.folder.path, act.pickFolder)
-            }
-            Big("Add a folder", Still, main = false, onClick = act.addPlace)
-            Text("When you send something here from another device, it asks which of these it goes to.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-            Heading("When a file is already there")
-            AlreadyThere(s.twice, Still, act.setTwice)
-            if (s.places.isNotEmpty() && s.people.isNotEmpty()) {
-                Heading("Who can pick a folder")
-                EachPerson(s.people, { it.mayPick }, Still, act.setMayPick)
-            }
-            if (s.people.isNotEmpty()) {
-                Heading("Don't ask")
-                EachPerson(s.people, { it.noAsk }, Still, act.setNoAsk)
-                Text("Files from these are saved quietly: no question, and Filex stays closed. Only for your own devices.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-            }
-            s.menu?.let { on ->
-                Heading("Right-click menu")
-                Choice(listOf("Off" to false, "On" to true), on, Still, act.setMenu)
-                if (on && s.people.isNotEmpty()) EachPerson(s.people, { it.onMenu }, Still, act.setOnMenu)
-                Text(
-                    s.menuNote ?: if (on) "Right-click files or folders to send them to these." else "Send files from their right-click menu. Windows asks if that's alright.",
-                    color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
-                )
-            }
-            Heading("Names")
-            Names(s.myName, s.people, computer = true, act.call)
-            Text("Click a name to change it.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-            Heading("When you copy something here")
-            Choice(listOf("Keep it here" to 0, "Send text" to 1, "Send everything" to 2), if (!s.sharesClips) 0 else if (s.sharesAll) 2 else 1, Still) { act.setSharesClips(it > 0, it == 2) }
-            if (s.sharesClips && s.people.isNotEmpty()) EachPerson(s.people, { it.getsClips }, Still, act.setGetsClips)
-            Text(
-                "Only to what's connected on this network. Another PC needs the same setting. Everything means pictures too, and files up to 100 MB. Filex skips what password managers mark as private, but not all of them do that.",
-                color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp,
-            )
-            if (s.farPossible) {
-                Heading("Far away")
-                if (s.people.isNotEmpty()) FarPeople(s.people, s::standing, Still, act.setFar, null, act.setStraight)
-                Text("Send over the internet, encrypted, through Tor. Turn each other on, on both devices. The same goes for Direct. If Windows asks, allow Filex.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-                Big("Pair far away", Still, main = false) { act.meet(); close() }
-            }
-            s.startsWithWindows?.let {
-                Heading("When Windows starts")
-                Choice(listOf("Do nothing" to false, "Start Filex" to true), it, Still, act.setStartsWithWindows)
-            }
-            Heading("When you close the window")
-            Choice(listOf("Keep running" to true, "Quit" to false), s.staysOpen, Still, act.setStaysOpen)
-            Text("Others can only reach this computer while Filex is running.", color = tone.soft, fontSize = 14.sp, lineHeight = 20.sp)
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) { Big("Pair a phone", Still, main = false) { act.pairNew(); close() } }
-                Box(Modifier.weight(1f)) { Big("Pair another PC", Still, main = false) { act.pairPc(); close() } }
-            }
-            if (s.people.size > 1) CopyConnections(s.people, s.copying, Still, act.copyTo, act.stopCopying)
-            Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired devices", Still) { act.forgetAll(); close() } }
-            LookSettings(s.look, Still, haptics = false, act.setLook)
-            Text(
-                "Filex $version. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(bottom = 24.dp), color = tone.soft,
-                fontSize = 13.sp, textAlign = TextAlign.Center,
-            )
         }
-    } }
+    }
+}
+
+private fun String?.title(s: DeskState) = when (this) {
+    null -> "Settings"
+    Page.SAVING -> "Saving files"
+    Page.COPYING -> "Copy and paste"
+    Page.HERE -> "This PC"
+    Page.LOOK -> "Look"
+    Page.PAIRING -> "Pairing"
+    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name.orEmpty()
+}
+
+/** Everything that can be different for each device. */
+@Composable
+private fun AboutDevice(p: Person, s: DeskState, act: DeskActions) {
+    Rows { key(p.peer) { Named(p.name, if (p.computer) "Computer" else "Phone", "Name of ${p.name}") { act.call(p.peer, it) } } }
+    Rows {
+        Toggle("Don't ask", "Saves quietly. Only for your own devices", p.noAsk) { act.setNoAsk(p.peer, it) }
+        if (s.places.isNotEmpty()) Toggle("Can pick a folder", null, p.mayPick) { act.setMayPick(p.peer, it) }
+        if (s.sharesClips) Toggle("Gets what you copy", null, p.getsClips) { act.setGetsClips(p.peer, it) }
+        if (s.menu == true) Toggle("On the right-click menu", null, p.onMenu) { act.setOnMenu(p.peer, it) }
+    }
+    if (s.farPossible) {
+        FarPerson(p, s.standing(p), Still, act.setFar, null, act.setStraight)
+        Note("Send over the internet, encrypted, through Tor. Turn it on for each other, on both devices. The same goes for Direct. If Windows asks, allow Filex.")
+    }
 }

@@ -11,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -30,17 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-/** What this device is called on the others, and what they are called here. Nothing at all gives one its own name back. */
+/** What a device is called, and what it is. Nothing at all gives it its own name back. */
 @Composable
-fun Names(mine: String, people: List<Person>, computer: Boolean, call: (peer: String?, name: String) -> Unit) {
-    Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp)) {
-        Named(mine, if (computer) "This PC, on your other devices" else "This phone, on your other devices", "Name of this device") { call(null, it) }
-        for (p in people) key(p.peer) { Named(p.name, if (p.computer) "Computer" else "Phone", "Name of ${p.name}") { call(p.peer, it) } }
-    }
-}
-
-@Composable
-private fun Named(name: String, detail: String, label: String, set: (String) -> Unit) = Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp)) {
+fun Named(name: String, detail: String, label: String, set: (String) -> Unit) = Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp)) {
     NameField(name, label, set)
     Text(detail, color = LocalTone.current.soft, fontSize = 14.sp)
 }

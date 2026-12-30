@@ -92,9 +92,9 @@ class ClickTest {
         for (s in everywhere) {
             state = s
             click("Settings")
-            rule.onNodeWithText("Where files go").assertExists()
+            rule.onNodeWithText("Pair a device").assertExists()
             click("Done")
-            rule.onNodeWithText("Where files go").assertDoesNotExist()
+            rule.onNodeWithText("Pair a device").assertDoesNotExist()
         }
         state = DeskState(link = ready)
         expect("choose", "Choose files")
@@ -163,46 +163,53 @@ class ClickTest {
         state = DeskState(link = ready, startsWithWindows = false)
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
-        for ((text, what) in listOf(
-            "Ocean" to "Ocean", "Usual folder" to "folder", "Add a folder" to "add place", "Send text" to "clips true false", "Send everything" to "clips true true", "Start Filex" to "starts true",
-            "Quit" to "stays false",
+        for ((page, all) in listOf(
+            "Look" to listOf("Ocean" to "Ocean"), "Saving files" to listOf("Usual folder" to "folder", "Add a folder" to "add place"),
+            "Copy and paste" to listOf("Text" to "clips true false", "Everything" to "clips true true"), "This PC" to listOf("Start Filex" to "starts true", "Quit" to "stays false"),
         )) {
-            rule.onNodeWithText(text).performScrollTo()
-            expect(what, text)
+            click(page)
+            for ((text, what) in all) {
+                node(text).performScrollTo()
+                expect(what, text)
+            }
+            click("Back")
         }
-        rule.onNodeWithText("Pair a phone").performScrollTo()
+        click("Pair a device")
+        // Long distance is only there when this computer can do it.
+        rule.onNodeWithText("Pair far away").assertDoesNotExist()
+        rule.onNodeWithText("Copy connections").assertDoesNotExist()
         expect("pair", "Pair a phone")
         click("Settings")
-        rule.onNodeWithText("Pair another PC").performScrollTo()
+        click("Pair a device")
         expect("pair pc", "Pair another PC")
-        // Long distance is only there when this computer can do it, and somebody is paired.
         click("Settings")
-        rule.onNodeWithText("Far away").assertDoesNotExist()
-        state = state.copy(farPossible = true, people = listOf(Person("nick", "Nick")))
-        node("Nick").performScrollTo()
-        expect("far nick true", "Nick")
+        // Everything about one device is on its own page, and only what makes sense.
+        state = state.copy(people = listOf(Person("nick", "Nick")))
+        click("Nick")
+        for (text in listOf("Far away", "Can pick a folder", "Gets what you copy", "On the right-click menu")) rule.onNodeWithText(text).assertDoesNotExist()
+        expect("no ask nick true", "Don't ask")
+        state = state.copy(farPossible = true)
+        expect("far nick true", "Far away")
         rule.onNodeWithText("Direct").assertDoesNotExist()
         state = state.copy(people = listOf(Person("nick", "Nick", -1)))
-        rule.onNodeWithText("Direct").performScrollTo()
         expect("straight nick true", "Direct")
-        state = DeskState(link = ready, sharesClips = true, people = listOf(Person("liv", "Liv")))
-        node("Liv").performScrollTo()
-        expect("copies liv false", "Liv")
-        state = DeskState(link = ready, people = listOf(Person("liv", "Liv")))
-        node("Liv").performScrollTo()
-        expect("no ask liv true", "Liv")
-        // Only where Windows has that menu, and with the devices only once it's on.
+        state = state.copy(sharesClips = true, menu = true)
+        expect("copies nick false", "Gets what you copy")
+        expect("on menu nick false", "On the right-click menu")
+        // Forgotten while its page is open.
+        state = state.copy(people = emptyList())
+        rule.waitForIdle()
+        rule.onNodeWithText("Pair a device").assertExists()
+        // Only where Windows has that menu.
+        state = DeskState(link = ready)
+        click("This PC")
         rule.onNodeWithText("Right-click menu").assertDoesNotExist()
         state = state.copy(menu = false)
         node("On").performScrollTo()
         expect("menu true", "On")
-        node("Liv").performScrollTo()
-        expect("no ask liv true", "Liv")
         state = state.copy(menuNote = "Windows didn't allow it.")
         rule.onNodeWithText("Windows didn't allow it.").assertExists()
         state = state.copy(menu = true, menuNote = null)
-        node("Liv").performScrollTo()
-        expect("on menu liv false", "Liv")
         node("Off").performScrollTo()
         expect("menu false", "Off")
     }
@@ -295,14 +302,17 @@ class ClickTest {
         state = DeskState(link = ready, people = people.take(1))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
+        click("Saving files")
         rule.onNodeWithText("Skip it").performScrollTo()
         expect("twice SKIP", "Skip it")
         expect("twice REPLACE", "Replace it")
         state = state.copy(twice = app.filex.core.Twice.REPLACE)
         rule.waitForIdle()
         rule.onNodeWithText("The new one takes its place, and the old one is gone.").assertExists()
-        rule.onNodeWithText("Copy connections").assertDoesNotExist()
+        click("Back")
         state = state.copy(people = people)
+        rule.waitForIdle()
+        click("Pair another device")
         rule.waitForIdle()
         rule.onNodeWithText("Copy connections").performScrollTo()
         click("Copy connections")
@@ -320,7 +330,6 @@ class ClickTest {
         rule.onNodeWithText("Desktop gets Liv and Nick, once they've all said yes.").assertExists()
         rule.onNodeWithText("Stop").performScrollTo()
         expect("stop copying", "Stop")
-        rule.onNodeWithText("Done").performScrollTo()
         click("Done")
         state = DeskState(link = ready, hello = app.filex.core.Hello("Oppo", listOf("Liv", "Nick"), far = false))
         rule.waitForIdle()
@@ -334,16 +343,15 @@ class ClickTest {
         state = DeskState(link = ready, places = places, people = listOf(Person("liv", "Liv")))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
-        rule.onAllNodesWithText("Liv")[0].performScrollTo()
-        done.clear()
-        rule.onAllNodesWithText("Liv")[0].performClick()
-        assertEquals(listOf("picks liv true"), done)
+        click("Liv")
+        expect("picks liv true", "Can pick a folder")
+        click("Back")
+        click("Saving files")
         done.clear()
         rule.onNodeWithText("Uni").performScrollTo().performTextReplacement("Uni work")
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
         assertEquals("only once the typing has stopped, and only that one", listOf("rename 2 Uni work"), done)
-        rule.onNodeWithText("Done").performScrollTo()
         click("Done")
         // What has arrived goes to one of them, or somewhere else.
         state = DeskState(link = ready, places = places, received = listOf(Arrival(File("b.txt"))), progress = Progress(false, 1, 4_000, 1, outcome = Outcome.DONE))
@@ -401,14 +409,17 @@ class ClickTest {
             rule.mainClock.advanceTimeBy(1_000)
             rule.waitForIdle()
         }
+        click("This PC")
+        done.clear()
         type("this device", "Desktop")
         assertEquals(listOf("call null Desktop"), done)
+        click("Back")
+        click("Galaxy S25 FE")
         state = state.copy(myName = "Desktop")
         done.clear()
         type("Galaxy S25 FE", "")
         assertEquals("not while it's being typed", emptyList<String>(), done)
-        rule.onNodeWithContentDescription("Name of this device").performScrollTo().performClick()
-        rule.waitForIdle()
+        click("Back")
         assertEquals("left empty, it's called what it calls itself", listOf("call liv "), done)
     }
 
@@ -416,6 +427,7 @@ class ClickTest {
         state = DeskState(farPossible = true)
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
+        click("Pair a device")
         rule.onNodeWithText("Pair far away").performScrollTo()
         expect("meet", "Pair far away")
         state = DeskState(farPossible = true, meet = app.filex.Meet("7K2M-9XQP-4TRD-H8WN"))
@@ -481,11 +493,11 @@ class ClickTest {
         rule.setContent { Box(Modifier.requiredSize(320.dp, 520.dp)) { DeskScreen(state, act, version = "test") } }
         expect("choose", "Choose files")
         click("Settings")
+        click("Look")
         rule.onNodeWithText("Solid").performScrollTo()
         expect("glass false", "Solid")
         click("Glass")
         assertEquals("glass true", done.last())
-        rule.onNodeWithText("Done").performScrollTo()
         click("Done")
         state = DeskState(link = ready, files = listOf(file), flashes = 1)
         expect("send", "Send")

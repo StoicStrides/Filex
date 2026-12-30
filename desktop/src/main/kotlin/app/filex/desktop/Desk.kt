@@ -279,7 +279,7 @@ data class DeskState(
                 "${it.code.take(3)} ${it.code.drop(3)}" to if (it.waiting) "Now say Yes on the other one too." else "Does the other screen show the same code?"
             }
             Scene.PROBLEM -> "Update the other one" to "It has a different version of Filex. Install the same one on both."
-            Scene.PAIR_PC -> "Pair another PC" to "Click that in Settings on the other PC too. $same If Windows asks, allow Filex."
+            Scene.PAIR_PC -> "Pair another PC" to "Click that on the other PC too, in Settings under Pair a device. $same If Windows asks, allow Filex."
             Scene.ARMED -> "To ${aim!!.name}" to if (aim!!.id < 0) (if (aim!!.there) "They're asked first." else "These go as soon as ${aim!!.name} is there.") else bundles.singleOrNull()?.name ?: "All ${files.size} files go together."
             Scene.CHOSEN -> if (targets.isNotEmpty()) "Who's it for?" to "Click a name." else "Waiting for your phone" to "Open Filex on it and these are ready to go."
             Scene.ASKED -> guest!!.let { (who, g) -> "From ${who.name}" to (g.stage?.items?.singleOrNull()?.name ?: "${files(g.ask!!.count)}, ${size(g.ask.bytes)}") }
@@ -317,7 +317,7 @@ data class DeskState(
             else -> when {
                 adding -> "Opening your files" to "This takes a moment for big ones."
                 scene == Scene.IDLE -> "Drop files here" to if (targets.size == 1) "Or whole folders. They'll go to ${targets[0].name}." else "Or whole folders. Then pick who gets them."
-                pairing -> "Pair your phone" to "On your phone, open Filex, then Settings, and tap Pair a computer. $same"
+                pairing -> "Pair your phone" to "On your phone, open Filex, then Settings, Pair another device, and tap Pair a computer. $same"
                 hasPc -> "Looking for your devices" to "Open Filex on them. $same"
                 else -> "Looking for your phone" to "Open Filex on it. $same"
             }
@@ -483,6 +483,7 @@ class Desk(
         updates?.start()
         carrier.start()
         introducer.start()
+        if (startup.possible) work.execute(startup::repair)
         if (menu.possible) work.execute {
             val on = menu.on
             if (on) menu.refresh()

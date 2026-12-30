@@ -408,9 +408,27 @@ fun showLike(f: File) {
 class Startup(private val program: String? = System.getProperty("jpackage.app-path"), private val name: String = "Filex") {
     val possible get() = onWindows && program != null
 
-    val on: Boolean get() = possible && reg("query", KEY, "/v", name)
+    /** Whether Windows really starts it: the person can also turn that off in the settings of Windows. */
+    val on: Boolean get() = possible && read(KEY) != null && !off
 
-    fun set(on: Boolean) = if (on) reg("add", KEY, "/v", name, "/t", "REG_SZ", "/d", "\\\"$program\\\" --quiet", "/f") else reg("delete", KEY, "/v", name, "/f")
+    fun set(on: Boolean): Boolean = if (!on) reg("delete", KEY, "/v", name, "/f") else {
+        if (off) reg("delete", APPROVED, "/v", name, "/f")
+        write()
+    }
+
+    /** What Windows was told may be about an older Filex, somewhere else. */
+    fun repair() { read(KEY)?.let { if (it != "\"$program\" --quiet") write() } }
+
+    /** Windows keeps this beside the list, as a number that's odd for what doesn't start. */
+    private val off get() = read(APPROVED)?.take(2)?.toIntOrNull(16)?.let { it % 2 == 1 } == true
+
+    private fun write() = reg("add", KEY, "/v", name, "/t", "REG_SZ", "/d", "\\\"$program\\\" --quiet", "/f")
+
+    private fun read(key: String): String? = if (!possible) null else runCatching {
+        val p = ProcessBuilder("reg.exe", "query", key, "/v", name).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val said = p.inputStream.bufferedReader().readText()
+        if (p.waitFor() != 0) null else Regex("REG_(SZ|BINARY)\\s+(.*)").find(said)?.groupValues?.get(2)?.trim().orEmpty()
+    }.getOrNull()
 
     private fun reg(vararg words: String) = possible && runCatching {
         ProcessBuilder(listOf("reg.exe") + words).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor() == 0
@@ -418,5 +436,6 @@ class Startup(private val program: String? = System.getProperty("jpackage.app-pa
 
     private companion object {
         const val KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+        const val APPROVED = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
     }
 }

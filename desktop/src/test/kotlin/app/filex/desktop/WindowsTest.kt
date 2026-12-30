@@ -49,7 +49,25 @@ class WindowsTest {
         val said = ProcessBuilder("reg.exe", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "Filex test").start()
             .inputStream.bufferedReader().readText()
         assertTrue(said, said.contains("\"C:\\Some Folder\\Filex.exe\" --quiet"))
+        // Turned off in the settings of Windows, it doesn't start, whatever the list says.
+        val beside = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
+        fun windows(bytes: String) = assertEquals(0, ProcessBuilder("reg.exe", "add", beside, "/v", "Filex test", "/t", "REG_BINARY", "/d", bytes, "/f").start().waitFor())
+        windows("020000000000000000000000")
+        assertTrue(s.on)
+        windows("030000000000000000000000")
+        assertFalse(s.on)
+        s.repair()
+        assertFalse("that's up to the person", s.on)
+        assertTrue(s.set(true) && s.on)
+        // An entry that leads nowhere is put right.
+        val old = Startup("C:\\Old\\Filex.exe", "Filex test")
+        assertTrue(old.set(true))
+        s.repair()
+        fun now() = ProcessBuilder("reg.exe", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "Filex test").start().inputStream.bufferedReader().readText()
+        assertTrue(now(), now().contains("\"C:\\Some Folder\\Filex.exe\" --quiet"))
         assertTrue(s.set(false) && !s.on)
+        s.repair()
+        assertFalse("and one that's off stays off", s.on)
     }
 
     /** The number at an address that Windows was given. */

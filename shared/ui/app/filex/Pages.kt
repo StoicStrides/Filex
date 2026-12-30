@@ -1,0 +1,98 @@
+package app.filex
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** The pages behind the settings. One that's about a device starts with [DEVICE], and its number follows. */
+object Page {
+    const val SAVING = "saving"
+    const val COPYING = "copying"
+    const val FAR = "far"
+    const val COMPUTERS = "computers"
+    const val HERE = "here"
+    const val LOOK = "look"
+    const val PAIRING = "pairing"
+    const val DEVICE = "device "
+}
+
+/** A short list, which [page] is null for, and one page at a time that opens from it. What's at the top stays there. */
+@Composable
+fun Pages(page: String?, title: (String?) -> String, edges: PaddingValues, feel: Feel, modifier: Modifier = Modifier, back: () -> Unit, done: () -> Unit, content: @Composable ColumnScope.(String?) -> Unit) {
+    Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.widthIn(max = 528.dp).fillMaxWidth().padding(edges).padding(top = 12.dp, bottom = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            if (page != null) Corner("Back", feel, back)
+            Text(title(page), Modifier.weight(1f), color = LocalTone.current.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Corner("Done", feel, done)
+        }
+        AnimatedContent(
+            page, Modifier.fillMaxWidth().weight(1f),
+            transitionSpec = {
+                val way = if (targetState == null) -1 else 1
+                (slideInHorizontally(tween(260)) { way * it / 5 } + fadeIn(tween(200))) togetherWith (slideOutHorizontally(tween(260)) { -way * it / 5 } + fadeOut(tween(110)))
+            },
+            label = "page",
+        ) { at ->
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.widthIn(max = 528.dp).fillMaxWidth().padding(edges).padding(top = 4.dp, bottom = 24.dp), Arrangement.spacedBy(12.dp)) { content(at) }
+            }
+        }
+    }
+}
+
+/** Things that belong together, on one card. */
+@Composable
+fun Rows(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp), content = content)
+
+/** Leads to another page. [value] says how things are now, so that often there's no need to go there. */
+@Composable
+fun Goto(title: String, value: String?, feel: Feel, onClick: () -> Unit) {
+    val tone = LocalTone.current
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button) { feel.press(); onClick() }.heightIn(min = 54.dp).padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (value != null) Text(value, Modifier.widthIn(max = 190.dp).padding(start = 10.dp), color = tone.soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(
+            Modifier.padding(start = 12.dp).size(7.dp, 12.dp).drawBehind {
+                for (y in listOf(0f, size.height)) drawLine(tone.soft, Offset(0f, y), Offset(size.width, size.height / 2), 2.dp.toPx(), StrokeCap.Round)
+            },
+        )
+    }
+}
+
+/** A line or two about what's above it. */
+@Composable
+fun Note(text: String) = Text(text, color = LocalTone.current.soft, fontSize = 14.sp, lineHeight = 20.sp)

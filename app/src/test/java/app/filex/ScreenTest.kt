@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -135,6 +136,27 @@ class ScreenTest {
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             rule.runOnUiThread { view.draw(Canvas(bitmap)) }
             File(out, "$name-${mode.name.lowercase()}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    @Test fun `every page of the settings draws`() {
+        var look by mutableStateOf(Look())
+        var page by mutableStateOf<String?>(null)
+        val s = UiState(people = family, hasPc = true, myName = "Oppo", version = "0.6")
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalTone provides if (look.mode == Mode.DARK) Dark else Light, LocalClock provides rememberClock(false), LocalGlassy provides true, LocalLight provides look.colors) {
+                Room(look.colors, androidx.compose.ui.Modifier) { androidx.compose.runtime.key(page) { SettingsContent(s.copy(look = look), Actions(), page) } }
+            }
+        }
+        val out = File("build/screens").apply { mkdirs() }
+        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING).withIndex()) {
+            look = Look(mode = mode)
+            page = p
+            rule.waitForIdle()
+            val view = rule.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(Canvas(bitmap)) }
+            File(out, "s$n-settings-${mode.name.lowercase()}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
 
@@ -298,7 +320,7 @@ class ScreenTest {
         var settings by mutableStateOf(false)
         val act = Actions(pickFolder = { done += "send" }, pickPlace = { done += "$it" }, resetPlace = { done += "reset $it" })
         rule.setContent {
-            if (settings) SettingsContent(UiState(places = mapOf(Kind.MUSIC to "Music/Albums")), act) else FilexScreen(UiState(link = ready), act)
+            if (settings) SettingsContent(UiState(places = mapOf(Kind.MUSIC to "Music/Albums")), act, Page.SAVING) else FilexScreen(UiState(link = ready), act)
         }
         rule.onNodeWithText("Folder").performClick()
         settings = true
@@ -372,7 +394,7 @@ class ScreenTest {
 
     @Test fun `devices can be given another name`() {
         val done = ArrayList<String>()
-        rule.setContent { SettingsContent(UiState(myName = "PMA110", people = family.take(1)), Actions(call = { who, name -> done += "$who is $name" })) }
+        rule.setContent { SettingsContent(UiState(myName = "PMA110", people = family.take(1)), Actions(call = { who, name -> done += "$who is $name" }), Page.HERE) }
         rule.onNodeWithContentDescription("Name of this device").performScrollTo().performTextReplacement("Oppo")
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
@@ -406,13 +428,19 @@ class ScreenTest {
         val done = ArrayList<String>()
         var state by mutableStateOf(UiState())
         rule.setContent { SettingsContent(state, Actions(setFar = { p, on -> done += "$p $on" }, setFarMobile = { done += "mobile $it" }, setFarAlways = { done += "always $it" }, meet = { done += "meet" })) }
-        rule.onNodeWithText("Send over the internet", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Far away").assertDoesNotExist()
+        rule.onNodeWithText("Pair a device").performClick()
         rule.onNodeWithText("Pair far away").performScrollTo().performClick()
+        rule.onNodeWithText("Back").performClick()
         state = UiState(people = family.map { it.copy(id = 0) })
-        rule.onNodeWithText("Mobile data too").assertDoesNotExist()
-        rule.onNode(hasText("Mum") and isToggleable()).performScrollTo().performClick()
+        rule.onNodeWithText("Far away").assertDoesNotExist()
+        rule.onNodeWithText("Mum").performClick()
+        rule.onNode(hasText("Far away") and isToggleable()).performScrollTo().performClick()
         state = UiState(people = family)
-        rule.onNode(hasText("Mum") and isToggleable()).performScrollTo().performClick()
+        rule.onNode(hasText("Far away") and isToggleable()).performScrollTo().performClick()
+        // The phone's own way back leads to the list first.
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.onAllNodesWithText("Far away").onLast().performClick()
         rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
         rule.onNodeWithText("Always").performScrollTo().performClick()
         assertEquals(listOf("meet", "mum true", "mum false", "mobile true", "always true"), done)
@@ -421,7 +449,7 @@ class ScreenTest {
     @Test fun `files from someone can come in without asking`() {
         val done = ArrayList<String>()
         var state by mutableStateOf(UiState(people = listOf(Person("mum", "Mum"))))
-        rule.setContent { SettingsContent(state, Actions(setNoAsk = { who, on -> done += "$who $on" })) }
+        rule.setContent { SettingsContent(state, Actions(setNoAsk = { who, on -> done += "$who $on" }), Page.DEVICE + "mum") }
         rule.onNodeWithText("Don't ask").assertDoesNotExist()
         state = state.copy(people = listOf(Person("mum", "Mum", -1)))
         rule.onNodeWithText("Don't ask").performScrollTo().performClick()
