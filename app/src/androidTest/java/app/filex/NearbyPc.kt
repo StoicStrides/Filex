@@ -1,5 +1,10 @@
 package app.filex
 
+import app.filex.core.Shelves
+import app.filex.core.Shared
+import app.filex.core.Finder
+import app.filex.core.Entry
+import app.filex.core.Browse
 import app.filex.core.Carrier
 import app.filex.core.Disk
 import app.filex.core.Facts
@@ -44,6 +49,17 @@ class NearbyPc(private val app: FilexApp) : Peers, Disk {
     @Volatile var goods: List<File>? = null
     val carrier = Carrier(File(app.cacheDir, "deskclip"), Executors.newSingleThreadExecutor(), { exec.execute(it) }, { true }, { 1_000_000_000 }) { _, _, files, _ -> goods = files }
     var updates: Updates? = null
+    /** Files that the phone can get from it. */
+    @Volatile var shares = mapOf<String, ByteArray>()
+    @Volatile var browse: Browse? = null
+    @Volatile var offered = emptyMap<String, List<Shared>>()
+    val finder = Finder(
+        Executors.newSingleThreadExecutor(), { exec.execute(it) }, { _, _ -> }, object : Shelves {
+            override fun shared(peer: String) = if (shares.isEmpty()) emptyList() else listOf(Shared("d", "Desk files"))
+            override fun list(id: String, path: List<String>) = shares.map { Entry(it.key, it.value.size.toLong()) }
+            override fun collect(id: String, path: List<String>, names: Set<String>) = names.map { OutFile(shares.getValue(it), it, "application/pdf", shares.getValue(it).size.toLong()) }
+        }, { "Phone" }, { _, _, files -> check(hub.ready.single().link.session!!.send(files)) }, { offered = it }, { browse = it },
+    )
     /** Has a version of Filex to pass on. */
     fun offers(me: Itself) {
         updates = Updates(me, object : Updates.Host {
@@ -91,7 +107,9 @@ class NearbyPc(private val app: FilexApp) : Peers, Disk {
             override fun onLink(state: LinkState) {
                 if (state is LinkState.Code && !state.waiting) exec.execute { hub[id]?.answerCode(true) }
                 updates?.onLink(id, hub[id], state)
+                finder.onLink(hub[id], state)
             }
+            override fun onPeerFinds(data: ByteArray) = finder.onMessage(hub[id]!!, data)
             override fun onPeerUpdate(data: ByteArray) { updates?.onMessage(hub[id]!!, data) }
             override fun onPeerGoods(data: ByteArray) = carrier.onMessage(hub[id]!!, data)
             override fun onPeerClip(text: String) { copied = text }

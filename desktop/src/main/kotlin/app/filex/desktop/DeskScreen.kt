@@ -1,5 +1,18 @@
 package app.filex.desktop
 
+import app.filex.Forget
+import app.filex.NameAndOwner
+import app.filex.DeviceList
+import app.filex.howMany
+import app.filex.FrontSettings
+import app.filex.SharedFolders
+import app.filex.circles
+import app.filex.CodeSheet
+import app.filex.GetSheet
+import app.filex.Everyone
+import app.filex.Target
+import app.filex.Front
+import app.filex.GetActions
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -176,6 +189,12 @@ class DeskActions(
     val forgetAll: () -> Unit = {},
     val setLook: (Look) -> Unit = {},
     val pickFolder: () -> Unit = {},
+    val get: GetActions = GetActions(),
+    /** Shows a code that leads to a page with the chosen files, on the other network if it says so. */
+    val hand: (Boolean) -> Unit = {},
+    val unhand: () -> Unit = {},
+    val setFront: (Front) -> Unit = {},
+    val forget: (String) -> Unit = {},
     val addPlace: () -> Unit = {},
     val renamePlace: (id: String, name: String) -> Unit = { _, _ -> },
     val removePlace: (id: String) -> Unit = {},
@@ -231,12 +250,39 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     var settings by remember(visit) { mutableStateOf(false) }
     var recent by remember(visit) { mutableStateOf(false) }
     var queue by remember(visit) { mutableStateOf(false) }
+    var getting by remember(visit) { mutableStateOf(false) }
+    // Everyone below each other, and the person whose devices have the circles.
+    var everyone by remember(visit) { mutableStateOf(false) }
+    var inside by remember(visit) { mutableStateOf<String?>(null) }
+    LaunchedEffect(s.scene == Scene.CHOSEN) { if (s.scene != Scene.CHOSEN) { everyone = false; inside = null } }
+    LaunchedEffect(s.browse != null) { if (s.browse != null) getting = false }
+    val aim: (Target) -> Unit = { t ->
+        when {
+            t.person -> inside = t.peer
+            t.id == Target.BACK -> inside = null
+            t.id == Target.MORE -> everyone = true
+            t.id == Target.CODE -> act.hand(false)
+            else -> act.aim(t.id)
+        }
+    }
     val moving = s.scene == Scene.SENDING || s.scene == Scene.GETTING
     LaunchedEffect(moving) { if (!moving) queue = false }
     MaterialTheme(scheme) {
         val clock = rememberClock(moving || s.scene == Scene.PEER_ARMED, s, LocalWindowInfo.current.isWindowFocused)
         CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides (glass && s.look.glass), LocalLight provides s.look.colors) { Box(Modifier.fillMaxSize().stirs(clock)) {
-            Place(s, act, over, peerDrag, { recent = true }, { queue = true }) { settings = true }
+            Place(s, act, over, peerDrag, inside, aim, { if (s.gets.size == 1) act.get.open(s.gets[0].first) else getting = true }, { recent = true }, { queue = true }) { settings = true }
+            fun slideIn() = slideInVertically { it / 4 } + fadeIn()
+            fun slideOut() = slideOutVertically { it / 4 } + fadeOut()
+            key(visit) {
+                AnimatedVisibility(everyone && s.scene == Scene.CHOSEN, enter = slideIn(), exit = slideOut()) {
+                    Everyone(s.targets, s.front, Still, several = null, code = { everyone = false; act.hand(false) }, close = { everyone = false }) { id -> everyone = false; act.aim(id) }
+                }
+                AnimatedVisibility((s.browse != null || getting && s.gets.isNotEmpty()) && s.scene != Scene.CODE && s.scene != Scene.ASKED, enter = slideIn(), exit = slideOut()) {
+                    GetSheet(s.browse, s.gets, Still, act.get) { getting = false; act.get.close() }
+                }
+            }
+            val hand = remember { mutableStateOf(s.hand) }.also { if (s.hand != null) it.value = s.hand }.value
+            AnimatedVisibility(s.hand != null, enter = slideIn(), exit = slideOut()) { hand?.let { CodeSheet(it, "If Windows asks, allow Filex.", Still, other = { act.hand(it.url != null) }, close = act.unhand) } }
             // Afresh, so that nothing is still on its way out when the window opens again.
             key(visit) { AnimatedVisibility(recent && s.recent.isNotEmpty(), enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 DeskRecent(s, act) { recent = false }
@@ -266,7 +312,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
 }
 
 @Composable
-private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, recent: () -> Unit, queue: () -> Unit, settings: () -> Unit) {
+private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, inside: String?, aim: (Target) -> Unit, gets: () -> Unit, recent: () -> Unit, queue: () -> Unit, settings: () -> Unit) {
     val tone = LocalTone.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -280,7 +326,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.5f, 1.1f)
-        val names = if (scene == Scene.CHOSEN) s.targets else emptyList()
+        val names = if (scene == Scene.CHOSEN) circles(s.targets, s.front, inside, several = false).shown else emptyList()
         val stops = s.stops
         // Lower down while there are names or folders above it.
         val above = maxOf(names.size, stops.size)
@@ -374,7 +420,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                         art.graphicsLayer { scaleX = small; scaleY = small; translationY = higher * density.density },
                     )
             }
-            if (names.isNotEmpty()) Targets(names, colors, Still) { act.aim(it) }
+            if (names.isNotEmpty()) Targets(names, colors, Still, aim)
             if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
             }
@@ -389,7 +435,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                 Words(s, scene)
                 if (scene == Scene.GOT) Arrived(s, act)
                 Spacer(Modifier.height(22.dp))
-                Controls(s, scene, act, queue) { launchFiles(500f) }
+                Controls(s, scene, act, gets, queue) { launchFiles(500f) }
                 Spacer(Modifier.height(28.dp))
             }
             // Only while there's something to pull: anything here gets the clicks instead of what's underneath.
@@ -458,7 +504,7 @@ private fun Arrived(s: DeskState, act: DeskActions) {
 }
 
 @Composable
-private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> Unit, launchFiles: () -> Unit) {
+private fun Controls(s: DeskState, scene: Scene, act: DeskActions, gets: () -> Unit, queue: () -> Unit, launchFiles: () -> Unit) {
     var moving by remember(s.received.size) { mutableStateOf(false) }
     val home = scene == Scene.IDLE || scene == Scene.SEARCHING
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
@@ -476,7 +522,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> 
                     Quiet("Clear", Still, act.clear)
                     Quiet("Add files", Still, act.choose)
                     Quiet("Add folder", Still, act.chooseFolder)
-                    if (s.targets.size > 1) Quiet("Back", Still) { act.aim(null) }
+                    if (s.targets.size > 1 || s.front.code) Quiet("Back", Still) { act.aim(null) }
                 }
             }
             Scene.ASKED -> {
@@ -516,7 +562,10 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, queue: () -> 
                 QueueRows(s.queue, s::there, moving = false, Still, act.queue)
                 Big("Choose files", Still, onClick = act.choose)
                 Big("Choose a folder", Still, main = false, onClick = act.chooseFolder)
-                Quiet("Paste", Still, act.paste)
+                Row {
+                    Quiet("Paste", Still, act.paste)
+                    if (s.gets.isNotEmpty()) Quiet("Get files", Still, gets)
+                }
             }
         }
     }
@@ -646,17 +695,16 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
     var page by remember { mutableStateOf(start) }
     val person = page?.takeIf { it.startsWith(Page.DEVICE) }?.let { p -> s.people.firstOrNull { Page.DEVICE + it.peer == p } }
     // Whoever it was about has been forgotten.
-    LaunchedEffect(page, person == null) { if (person == null && page?.startsWith(Page.DEVICE) == true) page = null }
+    LaunchedEffect(page, person == null) { if (person == null && page?.startsWith(Page.DEVICE) == true) page = if (s.people.isEmpty()) null else Page.DEVICES }
     Cover {
-        Pages(page, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, back = { page = Page.before(page) }, done = close) { at ->
+        Pages(page, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, back = { page = Page.before(page).takeIf { it != Page.DEVICES || s.people.isNotEmpty() } }, done = close) { at ->
             when (at) {
                 null -> {
                     Rows {
-                        for (p in s.people) Goto(p.name, if (s.there(p.peer)) "Connected" else if (p.on) "Far away" else null, Still) { page = Page.DEVICE + p.peer }
-                        Goto(if (s.people.isEmpty()) "Pair a device" else "Pair another device", null, Still) { page = Page.PAIRING }
-                    }
-                    Rows {
+                        if (s.people.isEmpty()) Goto("Pair a device", null, Still) { page = Page.PAIRING }
+                        else Goto("Devices", s.people.howMany { s.reach(it) != AWAY }, Still) { page = Page.DEVICES }
                         Goto("Saving files", s.folder.name.ifEmpty { s.folder.path }, Still) { page = Page.SAVING }
+                        if (s.people.isNotEmpty()) Goto("Shared folders", if (s.shared.isEmpty()) "None" else "${s.shared.size}", Still) { page = Page.SHARED }
                         Goto("Copy and paste", if (!s.sharesClips) "Nothing" else if (s.sharesAll) "Everything" else "Text", Still) { page = Page.COPYING }
                         Goto("This PC", s.myName.ifEmpty { null }, Still) { page = Page.HERE }
                         Goto("Look", s.look.glow, Still) { page = Page.LOOK }
@@ -679,6 +727,9 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                     Heading("When a file is already there")
                     AlreadyThere(s.twice, Still) { act.setTwice("", it) }
                 }
+                Page.DEVICES -> DeviceList(s.people, s.front, Still, s::reach) { page = it }
+                Page.SHARED -> SharedFolders(s.shared, s.people, Still, act.get)
+                Page.FRONT -> FrontSettings(s.people, s.front, Still, act.setFront)
                 Page.COPYING -> {
                     Heading("Send what you copy here")
                     Choice(listOf("Nothing" to 0, "Text" to 1, "Everything" to 2), if (!s.sharesClips) 0 else if (s.sharesAll) 2 else 1, Still) { act.setSharesClips(it > 0, it == 2) }
@@ -725,10 +776,16 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
     }
 }
 
+private const val AWAY = "Not connected"
+private fun DeskState.reach(p: Person) = if (there(p.peer)) "Connected" else if (p.link is LinkState.Ready) "Far away" else AWAY
+
 private fun String?.title(s: DeskState) = when (this) {
     null -> "Settings"
     Page.SAVING -> "Saving files"
     Page.COPYING -> "Copy and paste"
+    Page.DEVICES -> "Devices"
+    Page.SHARED -> "Shared folders"
+    Page.FRONT -> "Send screen"
     Page.HERE -> "This PC"
     Page.LOOK -> "Look"
     Page.PAIRING -> "Pairing"
@@ -739,7 +796,7 @@ private fun String?.title(s: DeskState) = when (this) {
 /** Everything that can be different for each device. */
 @Composable
 private fun AboutDevice(p: Person, s: DeskState, act: DeskActions) {
-    Rows { key(p.peer) { Named(p.name, if (p.computer) "Computer" else "Phone", "Name of ${p.name}") { act.call(p.peer, it) } } }
+    NameAndOwner(p, s.front, Still, { act.call(p.peer, it) }, act.setFront)
     Rows {
         Toggle("Don't ask", "Saves quietly. Only for your own devices", p.noAsk) { act.setNoAsk(p.peer, it) }
         if (s.places.isNotEmpty()) Toggle("Can pick a folder", null, p.mayPick) { act.setMayPick(p.peer, it) }
@@ -748,6 +805,7 @@ private fun AboutDevice(p: Person, s: DeskState, act: DeskActions) {
     }
     if (s.farPossible) {
         FarPerson(p, s.standing(p), Still, act.setFar, null, act.setStraight)
-        Note("Send over the internet, encrypted, through Tor. Turn it on for each other, on both devices. The same goes for Direct. If Windows asks, allow Filex.")
+        if (!p.on) Note("Far away sends over the internet, encrypted, through Tor. Turn it on for each other, on both devices. The same goes for Direct. If Windows asks, allow Filex.")
     }
+    Forget(p.name, Still) { act.forget(p.peer) }
 }

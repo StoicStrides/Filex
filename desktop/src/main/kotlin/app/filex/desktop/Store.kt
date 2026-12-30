@@ -1,5 +1,6 @@
 package app.filex.desktop
 
+import app.filex.Front
 import app.filex.Look
 import app.filex.Mode
 import app.filex.core.Fresh
@@ -11,6 +12,7 @@ import app.filex.core.Kept
 import app.filex.core.Msg
 import app.filex.core.Peers
 import app.filex.core.Protocol
+import app.filex.core.Shared
 import app.filex.core.Spot
 import app.filex.core.There
 import app.filex.core.Twice
@@ -124,6 +126,13 @@ class Store(private val home: File) : Peers {
         get() = text("newsRead")?.toIntOrNull() ?: 55.takeIf { before }
         set(v) = save { if (v == null) remove("newsRead") else setProperty("newsRead", "$v") }
 
+    fun forget(id: String) = save { OTHERS.forEach { remove(it + id) } }
+
+    /** Who's on the screen where the person says who files are for. */
+    var front: Front
+        get() = Front.read(text("front"))
+        set(v) = save { setProperty("front", v.write()) }
+
     fun forgetAll() = save { stringPropertyNames().filter { k -> OTHERS.any(k::startsWith) || k == "address" }.forEach(::remove) }
 
     /** Everyone that this computer is paired with, and which of them are computers. */
@@ -220,6 +229,13 @@ class Store(private val home: File) : Peers {
     /** With the usual folder first, so that the other device can show where everything else goes. That one has no number. */
     override fun spots(id: String) = if (mayPick(id)) listOf(Spot("", folder.name.ifEmpty { folder.path })) + places.map { it.spot } else emptyList()
 
+    /** The folders that others can get files from, and who may do that. Nobody, until the person says so. */
+    var shared: List<Pair<Shared, File>>
+        get() = text("shared").orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 3).takeIf { it.size == 3 }?.let { Shared(it[0], it[1]) to File(it[2]) } }
+        set(v) = save { if (v.isEmpty()) remove("shared") else setProperty("shared", v.joinToString("\n") { (s, f) -> "${s.id}\t${s.name}\t${f.path}" }) }
+    fun mayGet(id: String) = text("gets:$id") == "true"
+    fun setMayGet(id: String, may: Boolean) = save { if (may) setProperty("gets:$id", "true") else remove("gets:$id") }
+
     /** Whether it's one of those to send to on the right-click menu. */
     fun onMenu(id: String) = text("nomenu:$id") != "true"
     fun setOnMenu(id: String, on: Boolean) = save { if (on) remove("nomenu:$id") else setProperty("nomenu:$id", "true") }
@@ -240,7 +256,7 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "nomenu:", "straight:", "noclips:", "picks:", "spots:", "went:", "nick:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "nomenu:", "straight:", "noclips:", "picks:", "gets:", "spots:", "went:", "nick:")
     }
 }
 

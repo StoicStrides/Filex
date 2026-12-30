@@ -1,5 +1,11 @@
 package app.filex
 
+import kotlinx.coroutines.isActive
+import app.filex.core.Chosen
+import app.filex.core.Handout
+import app.filex.core.Finder
+import app.filex.core.Shelves
+import app.filex.core.Shared
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -163,7 +169,7 @@ class Engine(
         onProgress = { percent -> _state.update { it.copy(tor = percent, trouble = node.trouble) } },
         remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
         asks = { it !in prefs.noAsk }, straight = straight, goesStraight = { it in prefs.straight },
-        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver, app::mayRead) { Kind.entries.mapNotNull(prefs::place) }),
+        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver, app::mayRead) { Kind.entries.mapNotNull(prefs::place) + prefs.own.map { it.folder } + prefs.shared.map { it.second } }),
     )
     private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
         // Pairing like this is only for reaching each other from far away, so that's on at once.
@@ -225,7 +231,7 @@ class Engine(
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = twice(), places = places(),
+            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = twice(), places = places(), own = prefs.own, front = prefs.front, shared = sharedNames(),
             news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
@@ -346,7 +352,7 @@ class Engine(
         val hoped = (if (home) listOf("your computer") else emptyList()) + away.map { it.name }
         val queue = s.people.filter { it.waiting > 0 && it.stuck == null }
         val before = LinkService.standby.value
-        LinkService.standby.value = if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty() && !far.waits && !s.queued) null else {
+        LinkService.standby.value = if (s.hand?.url != null) LinkService.Standby("Sharing with a QR code", false) else if (s.meet?.over == false) LinkService.Standby("Pairing far away", false) else if (hoped.isEmpty() && !far.waits && !s.queued) null else {
             LinkService.Standby(if (queue.isNotEmpty()) "${files(queue.sumOf { it.waiting })} waiting for ${queue.map { it.name }.list()}" else if (hoped.isEmpty()) "Files are waiting" else if (there.isEmpty()) "Ready for ${hoped.list()}" else "Connected to ${there.list()}", home && s.computers.isNotEmpty())
         }
         if ((again || before == null) && LinkService.standby.value != null) LinkService.start(app)
@@ -361,6 +367,7 @@ class Engine(
 
     /** The screen is gone for good, and with it Android's permission to read the files that were chosen. */
     fun onClosed() {
+        unhand()
         if (busy) return
         disperse()
         // The others are on the shelf.
@@ -638,12 +645,14 @@ class Engine(
     /** Folders that something was moved to are only kept for as long as they're in the list. */
     private fun showRecent() {
         _state.update { it.copy(recent = recents.all) }
-        val trees = recents.all.flatMap { it.files }.mapNotNullTo(HashSet()) { k -> Uri.parse(k.ref).takeIf(DocumentsContract::isTreeUri)?.let(::treeOf) }
+        val trees = recentTrees()
         for (tree in prefs.movedTo.filter { it !in trees && it != _state.value.moved?.folder }) {
             prefs.movedTo -= tree
-            if (Kind.entries.none { prefs.place(it) == tree }) runCatching { app.contentResolver.releasePersistableUriPermission(tree, BOTH) }
+            if (!prefs.uses(tree)) runCatching { app.contentResolver.releasePersistableUriPermission(tree, BOTH) }
         }
     }
+
+    private fun recentTrees() = recents.all.flatMap { it.files }.mapNotNullTo(HashSet()) { k -> Uri.parse(k.ref).takeIf(DocumentsContract::isTreeUri)?.let(::treeOf) }
 
     private fun treeOf(uri: Uri) = DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
 
@@ -872,7 +881,10 @@ class Engine(
         if (!_state.value.armed) return
         tidy?.cancel()
         val s = _state.value
-        s.toPeer?.let(names::used)
+        s.toPeer?.let {
+            names.used(it)
+            setFront(prefs.front.used(it))
+        }
         if (s.via < 0) return sendFar()
         batch = files
         batchFor = s.toPeer
@@ -1032,7 +1044,7 @@ class Engine(
             s.copy(people = everyone.map { peer ->
                 val before = s.people.firstOrNull { it.peer == peer }
                 val id = far.person(peer)?.id ?: 0
-                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk, mayStraight = peer in goes)
+                (before?.takeIf { it.id == id } ?: Person(peer, "", id, far.person(peer)?.state ?: LinkState.Off, computer = pcs.secret(peer) != null)).copy(name = both.name(peer) ?: "Other phone", noAsk = peer in noAsk, mayStraight = peer in goes, mayPick = prefs.mayPick(peer), mayGet = prefs.mayGet(peer))
             }.sortedBy { it.name }, guests = s.guests.filterKeys { far[it] != null }, spots = everyone.associateWith(prefs::spotsOf).filterValues { it.isNotEmpty() }, went = everyone.associateWith(prefs::wentOf))
         }
         // Whatever is waiting for someone goes, even if Filex is closed.
@@ -1135,11 +1147,173 @@ class Engine(
         }
         val before = prefs.place(kind)
         prefs.setPlace(kind, folder)
-        if (before != null && before !in prefs.movedTo && Kind.entries.none { prefs.place(it) == before }) {
-            runCatching { app.contentResolver.releasePersistableUriPermission(before, BOTH) }
-        }
+        before?.let(::letGo)
         _state.update { it.copy(places = places()) }
         return true
+    }
+
+    /** Android only keeps so many of these, so whatever isn't used any more goes. */
+    private fun letGo(folder: Uri) {
+        if (prefs.uses(folder) || folder in prefs.movedTo) return
+        // Something that's in the list of recent files can still be opened.
+        if (folder in recentTrees()) prefs.movedTo += folder
+        else runCatching { app.contentResolver.releasePersistableUriPermission(folder, BOTH) }
+    }
+
+    /** Adds a folder that others can pick for what they send here. */
+    fun addOwn(folder: Uri) {
+        if (prefs.own.any { it.folder == folder }) return
+        if (prefs.own.size >= Own.MOST) return notice("That's as many folders as there can be")
+        if (runCatching { app.contentResolver.takePersistableUriPermission(folder, BOTH) }.isFailure) return notice("Android doesn't let Filex keep using that folder. Try another one.")
+        setOwn(prefs.own + Own.of(folder))
+    }
+
+    fun renameOwn(id: String, name: String) {
+        val new = Own.name(name)
+        if (new.isNotEmpty()) setOwn(prefs.own.map { if (it.spot.id == id) it.copy(spot = it.spot.copy(name = new)) else it })
+    }
+
+    fun setOwnTwice(id: String, twice: Twice) = setOwn(prefs.own.map { if (it.spot.id == id) it.copy(twice = twice) else it })
+
+    /** Only takes it off the list. What's in there stays. */
+    fun removeOwn(id: String) {
+        val gone = prefs.own.firstOrNull { it.spot.id == id } ?: return
+        setOwn(prefs.own - gone)
+        letGo(gone.folder)
+    }
+
+    private fun setOwn(own: List<Own>) {
+        if (own == prefs.own) return
+        prefs.own = own
+        _state.update { it.copy(own = own) }
+        tellSpots()
+    }
+
+    /** Whether a device may pick one of those. */
+    fun setMayPick(peer: String, may: Boolean) {
+        prefs.setMayPick(peer, may)
+        reach()
+        tellSpots()
+    }
+
+    private fun tellSpots() {
+        link.tellSpots()
+        hub.tellSpots()
+        far.tellSpots()
+    }
+
+    // --- Getting files from other devices, and letting them ---------------------------------
+
+    /** Tests have some of their own. */
+    @Volatile internal var shelves: Shelves = OpenFolders(prefs, app.contentResolver, storage::describe)
+    private val finder: Finder by lazy {
+        Finder(
+            Executors.newSingleThreadExecutor(), { handler.post(it) }, { ms, f -> handler.postDelayed(f, ms) },
+            object : Shelves {
+                override fun shared(peer: String) = shelves.shared(peer)
+                override fun list(id: String, path: List<String>) = shelves.list(id, path)
+                override fun collect(id: String, path: List<String>, names: Set<String>) = shelves.collect(id, path, names)
+            }, { both.name(it) ?: "Other device" }, ::give,
+            onOffers = { all -> _state.update { it.copy(offers = all) } }, onBrowse = { b -> _state.update { it.copy(browse = b) } },
+        )
+    }
+
+    private fun give(peer: String, parcel: String, files: List<OutFile>) {
+        if (_state.value.near(peer) == null) {
+            val kinds = Chosen.of(files)
+            far.person(peer)?.send(Parcel(files, Stage(files.size, kinds.bytes, kinds.bundles.take(Link.MAX_ITEMS).map { it.item }, prefs.look.colors.map { it.toArgb() }), id = parcel))
+            return
+        }
+        // They go to the usual folder over there, whatever was picked for other files the last time.
+        _state.update { it.copy(queue = it.queue + Queued(++lastQueued, peer, both.name(peer) ?: "Other device", files, files.associate { f -> f.ref to "" })) }
+        keepConnected()
+        goOn()
+    }
+
+    val get = GetActions(
+        open = { finder.open(it) }, into = { finder.into(it) }, enter = { finder.into(it) }, back = { if (!finder.back()) finder.close() }, pick = { finder.pick(it) },
+        get = {
+            val name = _state.value.browse?.name
+            finder.get { n -> if (_state.value.progress == null) notice("${files(n)} from $name on the way") }
+        },
+        again = { finder.again() }, close = { finder.close() },
+        unshare = { id ->
+            val gone = prefs.shared.firstOrNull { it.first.id == id }
+            setShared(prefs.shared.filter { it.first.id != id })
+            gone?.let { letGo(it.second) }
+        },
+        setMayGet = { peer, may ->
+            prefs.setMayGet(peer, may)
+            reach()
+            finder.tell()
+        },
+    )
+
+    /** Lets others get files from [folder], as soon as the person says who. */
+    fun share(folder: Uri) {
+        if (prefs.shared.any { it.second == folder }) return
+        if (prefs.shared.size >= Own.MOST) return notice("That's as many folders as there can be")
+        if (runCatching { app.contentResolver.takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isFailure) return notice("Android doesn't let Filex keep using that folder. Try another one.")
+        val own = Own.of(folder)
+        setShared(prefs.shared + (Shared(own.spot.id, own.spot.name.ifEmpty { "Folder" }) to folder))
+    }
+
+    private fun setShared(all: List<Pair<Shared, Uri>>) {
+        prefs.shared = all
+        _state.update { it.copy(shared = sharedNames()) }
+        finder.tell()
+    }
+
+    private fun sharedNames() = prefs.shared.map { (s, f) -> s to TreeDocs.label(f) }
+
+    // --- A page for someone without Filex ---------------------------------------------------
+
+    private var handout: Handout? = null
+    private var handing: Job? = null
+    private var way = 0
+
+    /** Puts the chosen files on a page nearby. With [other], on the other network that this phone is on. */
+    fun hand(other: Boolean = false) {
+        val files = _state.value.files
+        if (files.isEmpty()) return
+        way = if (other) way + 1 else 0
+        handing?.cancel()
+        handout?.close()
+        handout = null
+        handing = scope.launch {
+            val all = withContext(Dispatchers.IO) { Handout.addresses() }
+            val at = all.getOrNull(way % all.size.coerceAtLeast(1))
+            var usedAt = SystemClock.elapsedRealtime()
+            val page = at?.let { a ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        Handout(files, prefs.myName.ifEmpty { android.os.Build.MODEL }, a, storage::open) { t ->
+                            handler.post { usedAt = SystemClock.elapsedRealtime(); _state.update { it.copy(hand = it.hand?.copy(taken = t)) } }
+                        }
+                    }.getOrNull()
+                }
+            }
+            if (!isActive) return@launch page?.close() ?: Unit
+            handout = page
+            _state.update { it.copy(hand = Handing(page?.url, files.size, others = all.size > 1)) }
+            keepConnected()
+            // Gone with the network that it was on, or when it's been forgotten about.
+            while (page != null) {
+                delay(5_000)
+                val there = withContext(Dispatchers.IO) { at in Handout.addresses() }
+                if (!there) { handler.post { if (_state.value.hand != null) hand() }; break }
+                if (!visible && _state.value.hand?.taken?.busy != true && SystemClock.elapsedRealtime() - usedAt > 600_000) { handler.post(::unhand); break }
+            }
+        }
+    }
+
+    fun unhand() {
+        handing?.cancel()
+        handout?.close()
+        handout = null
+        if (_state.value.hand == null) return
+        _state.update { it.copy(hand = null) }
+        keepConnected()
     }
 
     private fun places() = Kind.entries.mapNotNull { k -> prefs.place(k)?.let { k to TreeDocs.label(it) } }.toMap()
@@ -1163,9 +1337,30 @@ class Engine(
         if (!pcs.hasPeers) hub.stop()
     }
 
+    /** Forgets one device, which can't connect after that. */
+    fun forget(peer: String) {
+        val pc = pcs.secret(peer) != null
+        introducer.forget(peer)
+        prefs.far = prefs.far - peer
+        (if (pc) pcs else prefs).forget(peer)
+        (listOf(link) + hub.ready.map { it.link }).filter { it.peerId == peer }.forEach(Link::disconnect)
+        setFront(prefs.front.without(listOf(peer)))
+        _state.update { s -> s.copy(queue = s.queue.filter { it.peer != peer }, hasPc = pcs.hasPeers, offers = s.offers - peer) }
+        if (pc && !pcs.hasPeers) hub.stop()
+        reach()
+        keepConnected()
+        if (!pc && !prefs.hasPeers) pairNew()
+    }
+
+    fun setFront(front: Front) {
+        prefs.front = front
+        _state.update { it.copy(front = front) }
+    }
+
     fun forgetPcs() {
         prefs.far = prefs.far - pcs.everyone.toSet()
         pcs.everyone.forEach(introducer::forget)
+        setFront(prefs.front.without(pcs.everyone))
         pcs.forgetAll()
         hub.stop()
         reach()
@@ -1237,9 +1432,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
     fun setTwice(kind: Kind, twice: Twice) {
         prefs.setTwice(kind, twice)
         _state.update { it.copy(twice = twice()) }
-        link.tellSpots()
-        hub.tellSpots()
-        far.tellSpots()
+        tellSpots()
     }
 
     fun setSendsClips(sends: Boolean) {
@@ -1295,6 +1488,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
     fun forgetAll() {
         prefs.far = prefs.far - prefs.everyone.toSet()
         prefs.everyone.forEach(introducer::forget)
+        setFront(prefs.front.without(prefs.everyone))
         prefs.forgetAll()
         reach()
         keepConnected()
@@ -1332,6 +1526,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
 
         override fun onLink(state: LinkState) {
             updates.onLink(id, if (pc) hub[id] else link, state)
+            finder.onLink(if (pc) hub[id] else link, state)
             introducer.onLink(id, if (pc) hub[id] else link, state)
             if (pc && state !is LinkState.Ready) hub[id]?.let(carrier::gone)
             val gone = mine && _state.value.armed && state !is LinkState.Ready
@@ -1364,10 +1559,11 @@ fun sendClip(text: String, quiet: Boolean = false) {
 
         override fun onPeerUpdate(data: ByteArray) { (if (pc) hub[id] else link)?.let { updates.onMessage(it, data) } }
         override fun onPeerHello(data: ByteArray) { (if (pc) hub[id] else link)?.let { introducer.onMessage(it, data) } }
+        override fun onPeerFinds(data: ByteArray) { (if (pc) hub[id] else link)?.let { finder.onMessage(it, data) } }
         override fun onPeerGoods(data: ByteArray) { if (pc) hub[id]?.let { carrier.onMessage(it, data) } }
 
         override fun onPeerSpots(spots: List<Spot>) {
-            if (pc) onSpots(hub[id]?.peerId, spots)
+            onSpots(if (pc) hub[id]?.peerId else link.peerId, spots)
         }
 
         override fun onPeerClip(text: String) {
@@ -1421,6 +1617,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
     private inner class Away(private val id: Int) : FarEvents {
         override fun onPeerSpots(spots: List<Spot>) = onSpots(far[id]?.peer, spots)
         override fun onPeerUpdate(data: ByteArray) { far[id]?.link?.let { updates.onMessage(it, data) } }
+        override fun onPeerFinds(data: ByteArray) { far[id]?.link?.let { finder.onMessage(it, data) } }
         override fun onPeerHello(data: ByteArray) { far[id]?.link?.let { introducer.onMessage(it, data) } }
 
         private val mine get() = _state.value.via == id
@@ -1432,6 +1629,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
         override fun onLink(state: LinkState) {
             person { it.copy(link = state, name = both.name(it.peer) ?: it.name) }
             updates.onLink(id, far[id]?.link, state)
+            finder.onLink(far[id]?.link, state)
             introducer.onLink(id, far[id]?.link, state)
             keepConnected()
         }

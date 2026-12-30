@@ -1,9 +1,19 @@
 package app.filex
 
+import app.filex.core.LinkState
 import app.filex.core.Twice
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -48,14 +58,23 @@ private val SheetEdges: @Composable () -> WindowInsets = { BottomSheetDefaults.w
 
 /** A sheet is a window of its own, so its glass needs light of its own. */
 @Composable
-private fun SheetRoom(content: @Composable () -> Unit) = Room(LocalLight.current, Modifier.fillMaxWidth().stirs(LocalClock.current)) { content() }
+private fun SheetRoom(content: @Composable () -> Unit) = Room(LocalLight.current, Modifier.fillMaxWidth().stirs(LocalClock.current).nestedScroll(Calm)) { content() }
+
+/** At the end of a list, a flick would go on in the sheet, and throw it over the top. */
+private object Calm : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) = Offset(0f, available.y.coerceAtMost(0f))
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) = Velocity(0f, available.y.coerceAtMost(0f))
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Settings(s: UiState, act: Actions, close: () -> Unit) {
     val tone = LocalTone.current
+    // Measured out here. In the sheet, the room that's left depends on where it is, which would then move it again, and so on for ever.
+    val screen = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val bars = WindowInsets.systemBars.asPaddingValues()
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = tone.back, contentWindowInsets = SheetEdges) {
-        SheetRoom { SettingsContent(s, act, close = close) }
+        SheetRoom { SettingsContent(s, act, modifier = Modifier.height((screen - bars.calculateTopPadding()) * 0.9f).padding(bottom = bars.calculateBottomPadding()), close = close) }
     }
 }
 
@@ -92,23 +111,22 @@ fun RecentsContent(s: UiState, act: Actions, close: () -> Unit = {}) = Column(
 }
 
 @Composable
-fun SettingsContent(s: UiState, act: Actions, start: String? = null, close: () -> Unit = {}) {
+fun SettingsContent(s: UiState, act: Actions, start: String? = null, modifier: Modifier = Modifier, close: () -> Unit = {}) {
     val feel = act.feel
     var page by rememberSaveable { mutableStateOf(start) }
     val gone = page?.startsWith(Page.DEVICE) == true && s.people.none { Page.DEVICE + it.peer == page }
     // Whoever it was about has been forgotten.
-    LaunchedEffect(gone) { if (gone) page = null }
-    BackHandler(page != null) { page = Page.before(page) }
+    LaunchedEffect(gone) { if (gone) page = if (s.people.isEmpty()) null else Page.DEVICES }
+    BackHandler(page != null) { page = s.before(page) }
     // Always as tall, so that the sheet doesn't jump from page to page.
-    Pages(page, { it.title(s) }, PaddingValues(horizontal = 24.dp), feel, Modifier.fillMaxHeight(0.92f).navigationBarsPadding().imePadding(), back = { page = Page.before(page) }, done = close) { at ->
+    Pages(page, { it.title(s) }, PaddingValues(horizontal = 24.dp), feel, modifier.imePadding(), back = { page = s.before(page) }, done = close) { at ->
         when (at) {
             null -> {
                 Rows {
-                    for (p in s.people) Goto(p.name, if (p.on) "Far away" else null, feel) { page = Page.DEVICE + p.peer }
-                    Goto(if (s.people.isEmpty()) "Pair a device" else "Pair another device", null, feel) { page = Page.PAIRING }
-                }
-                Rows {
+                    if (s.people.isEmpty()) Goto("Pair a device", null, feel) { page = Page.PAIRING }
+                    else Goto("Devices", s.people.howMany { s.reach(it) != AWAY }, feel) { page = Page.DEVICES }
                     Goto("Saving files", null, feel) { page = Page.SAVING }
+                    if (s.people.isNotEmpty()) Goto("Shared folders", if (s.shared.isEmpty()) "None" else "${s.shared.size}", feel) { page = Page.SHARED }
                     if (s.people.any { it.on }) Goto("Far away", if (s.farMobile) "Mobile data too" else "Wi-Fi only", feel) { page = Page.FAR }
                     if (s.hasPc) Goto("Computers", if (s.background) "Stay connected" else null, feel) { page = Page.COMPUTERS }
                     Goto("This phone", s.myName.ifEmpty { null }, feel) { page = Page.HERE }
@@ -122,7 +140,14 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, close: () -
             Page.SAVING -> {
                 Rows { for (kind in Kind.entries) Goto(kind.title, s.twice(kind).short, feel, s.places[kind] ?: kind.usual) { page = Page.FOLDER + kind } }
                 Note("An album keeps its own folder, and goes with your music.")
+                Heading("Your own folders")
+                if (s.own.isNotEmpty()) Rows { for (o in s.own) Goto(o.spot.name, o.twice.short, feel, TreeDocs.label(o.folder)) { page = Page.FOLDER + o.spot.id } }
+                Big("Add a folder", feel, main = false, onClick = act.addOwn)
+                Note("When you send something here from another device, it asks which of these it goes to. Who can do that is on each device's page.")
             }
+            Page.DEVICES -> DeviceList(s.people, s.front, feel, s::reach) { page = it }
+            Page.SHARED -> SharedFolders(s.shared, s.people, feel, act.get)
+            Page.FRONT -> FrontSettings(s.people, s.front, feel, act.setFront)
             Page.FAR -> {
                 Heading("Which network")
                 Choice(listOf("Wi-Fi only" to false, "Mobile data too" to true), s.farMobile, feel, act.setFarMobile)
@@ -160,15 +185,29 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, close: () -
             }
             else -> s.people.firstOrNull { Page.DEVICE + it.peer == at }.let { p ->
                 if (p == null) {
+                    s.own.firstOrNull { Page.FOLDER + it.spot.id == at }?.let { o ->
+                        Rows {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                                key(o.spot.id) { NameField(o.spot.name, "Name of this folder") { act.renameOwn(o.spot.id, it) } }
+                                Text(TreeDocs.label(o.folder), color = LocalTone.current.soft, fontSize = 14.sp)
+                            }
+                        }
+                        Heading("When a file is already there")
+                        AlreadyThere(o.twice, feel) { act.setOwnTwice(o.spot.id, it) }
+                        Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Remove from this list", feel) { page = Page.SAVING; act.removeOwn(o.spot.id) } }
+                        return@let
+                    }
                     val kind = Kind.entries.firstOrNull { Page.FOLDER + it == at } ?: return@let
                     Rows { PlaceFor(kind, s, act) }
                     Heading("When a file is already there")
                     AlreadyThere(s.twice(kind), feel) { act.setTwice(kind, it) }
                     return@let
                 }
-                Rows { key(p.peer) { Named(p.name, if (p.computer) "Computer" else "Phone", "Name of ${p.name}") { act.call(p.peer, it) } } }
+                NameAndOwner(p, s.front, feel, { act.call(p.peer, it) }, act.setFront)
+                if (s.own.isNotEmpty()) Rows { Toggle("Can pick a folder", null, p.mayPick) { feel.press(); act.setMayPick(p.peer, it) } }
                 FarPerson(p, s.standing(p), feel, act.setFar, act.setNoAsk, act.setStraight)
-                Note("Send over the internet, encrypted, through Tor. Turn it on for each other, on both devices. The same goes for Direct.")
+                if (!p.on) Note("Far away sends over the internet, encrypted, through Tor. Turn it on for each other, on both devices. The same goes for Direct.")
+                Forget(p.name, feel) { act.forget(p.peer) }
             }
         }
     }
@@ -178,12 +217,21 @@ private fun String?.title(s: UiState) = when (this) {
     null -> "Settings"
     Page.SAVING -> "Saving files"
     Page.FAR -> "Far away"
+    Page.DEVICES -> "Devices"
+    Page.SHARED -> "Shared folders"
+    Page.FRONT -> "Send screen"
     Page.COMPUTERS -> "Computers"
     Page.HERE -> "This phone"
     Page.LOOK -> "Look and feel"
     Page.PAIRING -> "Pairing"
-    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: Kind.entries.firstOrNull { Page.FOLDER + it == this }?.title.orEmpty()
+    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: s.own.firstOrNull { Page.FOLDER + it.spot.id == this }?.spot?.name
+        ?: Kind.entries.firstOrNull { Page.FOLDER + it == this }?.title.orEmpty()
 }
+
+private const val AWAY = "Not connected"
+private fun UiState.reach(p: Person) = if (near(p.peer) != null) "Connected" else if (p.link is LinkState.Ready) "Far away" else AWAY
+/** Without any devices, there's no list of them to go back to. */
+private fun UiState.before(page: String?) = Page.before(page).takeIf { it != Page.DEVICES || people.isNotEmpty() }
 
 private fun UiState.twice(kind: Kind) = twice[kind] ?: Twice.BOTH
 

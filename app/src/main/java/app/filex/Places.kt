@@ -12,6 +12,8 @@ import app.filex.core.Handshake
 import app.filex.core.Msg
 import app.filex.core.NOT_WORTH_SENDING
 import app.filex.core.Protocol
+import app.filex.core.Spot
+import app.filex.core.Twice
 import app.filex.core.numbered
 import java.io.InputStream
 
@@ -28,6 +30,15 @@ enum class Kind(val title: String, val noun: String, val usual: String, val star
             meta.mime.startsWith("image/") || meta.mime.startsWith("video/") -> PICTURES
             else -> FILES
         }
+    }
+}
+
+/** A folder that the person added, for others to pick for what they send. */
+data class Own(val spot: Spot, val folder: Uri, val twice: Twice = Twice.BOTH) {
+    companion object {
+        const val MOST = 30
+        fun of(folder: Uri) = Own(Spot(Protocol.hex(Handshake.random(4)), name(TreeDocs.label(folder).substringAfterLast('/'))), folder)
+        fun name(raw: String) = raw.filterNot(Char::isISOControl).trim().take(40)
     }
 }
 

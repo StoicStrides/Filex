@@ -1,5 +1,7 @@
 package app.filex
 
+import app.filex.core.Spot
+import app.filex.core.Shared
 import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
 import android.net.Uri
@@ -164,5 +166,59 @@ class StorageTest {
         assertTrue(storage.save(f, Msg.Meta(1, "1.flac", "audio/flac", 4, "Live", true)))
         assertEquals(received, storage.move(received, tree("not there")) {})
         assertEquals(listOf("Live/1.flac"), all("Music"))
+    }
+
+    @Test fun `what's sent to one of the person's own folders goes there, by the rules of that folder`() {
+        for (f in listOf("Trip", "Backups", "Music/Albums")) File(FakeStorage.home, f).mkdirs()
+        places[Kind.MUSIC] = tree("Music/Albums")
+        val prefs = Prefs(app)
+        val trip = Own.of(tree("Trip"))
+        val backups = Own.of(tree("Backups")).copy(twice = Twice.REPLACE)
+        assertEquals("Trip", trip.spot.name)
+        prefs.own = listOf(trip, backups)
+        assertEquals("kept", listOf(trip, backups), Prefs(app).own)
+        fun send(text: String, place: String, name: String = "a.flac") = tmp.newFile().apply { writeText(text) }.let { storage.save(it, Msg.Meta(1, name, "audio/flac", it.length(), place = place)) }
+        assertTrue(send("one", trip.spot.id) && send("two", trip.spot.id))
+        assertEquals("both", listOf("a (1).flac", "a.flac").size, all("Trip").size)
+        assertTrue(send("one", backups.spot.id))
+        storage.begins("next")
+        assertTrue(send("three", backups.spot.id))
+        assertEquals(listOf("a.flac"), all("Backups"))
+        assertEquals("three", File(FakeStorage.home, "Backups/a.flac").readText())
+        assertEquals("nothing went with the music", emptyList<String>(), all("Music/Albums"))
+        assertTrue("one that has been taken off the list", send("four", "0badf00d", "b.flac"))
+        assertEquals(listOf("b.flac"), all("Music/Albums"))
+        // Who gets to see them.
+        assertEquals(emptyList<Spot>(), prefs.spots("liv"))
+        prefs.setMayPick("liv", true)
+        assertEquals(listOf("Sorted by type", "Trip", "Backups"), prefs.spots("liv").map { it.name })
+        assertEquals(emptyList<Spot>(), prefs.spots("nick"))
+        assertTrue(prefs.uses(tree("Trip")) && !prefs.uses(tree("Other")))
+        prefs.own = emptyList()
+        assertEquals("nothing to pick", emptyList<Spot>(), prefs.spots("liv"))
+    }
+
+    @Test fun `others only see what's in the shared folders, and only if they may`() {
+        file("Music/Holocene/1.flac")
+        file("Music/Holocene/Scans/cover.jpg")
+        file("Music/.secret")
+        file("Private/diary.txt")
+        val prefs = Prefs(app)
+        prefs.shared = listOf(Shared("m", "Music") to tree("Music"))
+        val open = OpenFolders(prefs, app.contentResolver, storage::describe)
+        assertEquals(emptyList<Shared>(), open.shared("me"))
+        prefs.setMayGet("me", true)
+        assertEquals(listOf("Music"), open.shared("me").map { it.name })
+        assertEquals(emptyList<Shared>(), open.shared("you"))
+        assertEquals(listOf("Holocene" to true), open.list("m", emptyList()).map { it.name to it.folder })
+        for (way in listOf(listOf(".."), listOf("../Private"), listOf("primary:Private"), listOf(""), listOf("Holocene", ".."), listOf("Holocene", "1.flac"))) assertTrue("$way", runCatching { open.list("m", way) }.isFailure)
+        for (name in listOf("..", ".secret", "../Private/diary.txt")) assertTrue(name, runCatching { open.collect("m", emptyList(), setOf(name)) }.isFailure)
+        val all = open.collect("m", emptyList(), setOf("Holocene"))
+        assertEquals(listOf("Holocene" to "1.flac", "Holocene/Scans" to "cover.jpg"), all.map { it.dir to it.name })
+        assertEquals("Music/Holocene/1.flac", storage.open(all[0].ref)!!.reader().readText())
+        assertTrue("Android keeps the access", prefs.uses(tree("Music")))
+        prefs.remember("me", ByteArray(32)); prefs.rename("me", "x")
+        prefs.forget("me")
+        assertTrue(!prefs.mayGet("me") && prefs.secret("me") == null && prefs.name("me") == null)
     }
 }

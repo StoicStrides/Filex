@@ -44,7 +44,11 @@ class ClickTest {
     private val act = DeskActions(
         choose = { done += "choose" }, chooseFolder = { done += "folder in" }, clear = { done += "clear" }, send = { done += "send" }, cancel = { done += "cancel" },
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
-        pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
+        pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, forget = { done += "forget $it" }, setFront = { state = state.copy(front = it) }, hand = { done += "hand $it" }, unhand = { done += "unhand" },
+        get = app.filex.GetActions(
+            open = { done += "open $it" }, into = { done += "into ${it.name}" }, enter = { done += "enter $it" }, back = { done += "get back" }, pick = { done += "pick $it" }, get = { done += "get" },
+            close = { done += "get close"; state = state.copy(browse = null) }, share = { done += "share" }, unshare = { done += "unshare $it" }, setMayGet = { who, may -> done += "may $who $may" },
+        ), meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, paste = { done += "paste" }, copyText = { done += "copy ${it.name}"; true }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += if (it.glow == state.look.glow) "glass ${it.glass}" else it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setTwice = { folder, what -> done += "twice $folder $what" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
@@ -185,6 +189,7 @@ class ClickTest {
         click("Settings")
         // Everything about one device is on its own page, and only what makes sense.
         state = state.copy(people = listOf(Person("nick", "Nick")))
+        click("Devices")
         click("Nick")
         for (text in listOf("Far away", "Can pick a folder", "Gets what you copy", "On the right-click menu")) rule.onNodeWithText(text).assertDoesNotExist()
         expect("no ask nick true", "Don't ask")
@@ -317,6 +322,7 @@ class ClickTest {
         click("Back")
         state = state.copy(people = people)
         rule.waitForIdle()
+        click("Devices")
         click("Pair another device")
         rule.waitForIdle()
         rule.onNodeWithText("Copy connections").performScrollTo()
@@ -348,8 +354,10 @@ class ClickTest {
         state = DeskState(link = ready, places = places, people = listOf(Person("liv", "Liv")))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
+        click("Devices")
         click("Liv")
         expect("picks liv true", "Can pick a folder")
+        click("Back")
         click("Back")
         click("Saving files")
         done.clear()
@@ -430,6 +438,7 @@ class ClickTest {
         type("this device", "Desktop")
         assertEquals(listOf("call null Desktop"), done)
         click("Back")
+        click("Devices")
         click("Galaxy S25 FE")
         state = state.copy(myName = "Desktop")
         done.clear()
@@ -517,5 +526,112 @@ class ClickTest {
         click("Done")
         state = DeskState(link = ready, files = listOf(file), flashes = 1)
         expect("send", "Send")
+    }
+
+    private fun see() = rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
+    private val crowd = listOf("Phone", "Laptop", "Nick's S23", "Nick's tablet", "Liv", "Poppy", "Tabitha").mapIndexed { i, n -> Person("p$i", n, -1 - i, LinkState.Ready(n, true)) }
+
+    @Test fun `people share a circle, everyone else is one click away, and the code is there`() {
+        state = DeskState(link = LinkState.Searching, people = crowd, files = listOf(file), front = app.filex.Front().own("p2", "Nick").own("p3", "Nick").let { it.pin(it.key("p2"), true) })
+        see()
+        rule.onNodeWithText("Tabitha").assertDoesNotExist()
+        rule.onNodeWithText("Nick's S23").assertDoesNotExist()
+        click("Nick")
+        expect("aim -4", "Nick's tablet")
+        click("Back")
+        expect("aim -1", "Phone")
+        click("Everyone else")
+        node("Tabitha").performScrollTo()
+        expect("aim -7", "Tabitha")
+        expect("hand false", "QR code")
+        state = state.copy(hand = app.filex.Handing("http://192.168.1.2:5000/0123456789abcdef0123456789abcdef", 1, others = true))
+        rule.waitForIdle()
+        rule.onNodeWithText("Scan to get 1 file").assertExists()
+        expect("hand true", "Use my other network")
+        expect("unhand", "Done")
+        // With only one around, there's still a way to the code.
+        state = DeskState(link = LinkState.Searching, people = crowd.take(1), files = listOf(file))
+        expect("aim null", "Back")
+        state = state.copy(open = true)
+        rule.waitForIdle()
+        expect("hand false", "QR code")
+    }
+
+    @Test fun `who has a circle and whose a device is can be changed, and one device forgotten`() {
+        state = DeskState(link = LinkState.Searching, people = crowd)
+        see()
+        click("Settings")
+        click("Devices")
+        click("Send screen")
+        for (n in listOf("Phone", "Laptop", "Liv", "Poppy", "Tabitha")) { node(n).performScrollTo(); click(n) }
+        assertEquals("only four", listOf("p0", "p1", "p4", "p5"), state.front.pins)
+        node("QR code").performScrollTo()
+        click("QR code")
+        assertEquals(false, state.front.code)
+        click("Back")
+        node("Poppy").performScrollTo()
+        click("Poppy")
+        click("Me")
+        assertEquals(mapOf("p5" to "Me"), state.front.owners)
+        rule.onNodeWithContentDescription("Whose Poppy is").performScrollTo().performTextReplacement("Nick")
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.waitForIdle()
+        assertEquals("Nick", state.front.owners["p5"])
+        node("Forget this device").performScrollTo()
+        click("Forget this device")
+        done.clear()
+        node("Keep it").performScrollTo()
+        click("Keep it")
+        assertEquals("not before it's sure", emptyList<String>(), done)
+        click("Forget this device")
+        node("Forget Poppy").performScrollTo()
+        expect("forget p5", "Forget Poppy")
+        state = state.copy(people = crowd.filter { it.peer != "p5" })
+        rule.waitForIdle()
+        rule.onNodeWithText("Pair another device").assertExists()
+    }
+
+    @Test fun `folders are shared with those who may, and files picked from theirs`() {
+        val music = app.filex.core.Shared("m", "Music")
+        state = DeskState(link = ready, people = crowd.take(2))
+        see()
+        rule.onNodeWithText("Get files").assertDoesNotExist()
+        click("Settings")
+        click("Shared folders")
+        rule.onNodeWithText("Who can get files from here").assertDoesNotExist()
+        expect("share", "Share a folder")
+        state = state.copy(shared = listOf(music to "E:/FLACs"))
+        rule.waitForIdle()
+        expect("may p0 true", "Phone")
+        expect("unshare m", "Remove")
+        click("Done")
+        state = state.copy(offers = mapOf("p0" to listOf(music)))
+        rule.waitForIdle()
+        expect("open p0", "Get files")
+        state = state.copy(offers = mapOf("p0" to listOf(music), "p1" to listOf(music)))
+        rule.waitForIdle()
+        click("Get files")
+        expect("open p1", "Laptop")
+        val b = app.filex.core.Browse("p1", "Laptop", listOf(music), music, listOf("Bibio"))
+        state = state.copy(browse = b)
+        rule.waitForIdle()
+        rule.onNodeWithText("Looking").assertExists()
+        state = state.copy(browse = b.copy(entries = listOf(app.filex.core.Entry("Disc", folder = true), app.filex.core.Entry("a.flac", 4_000, 1_000), app.filex.core.Entry("b.flac", 4_000, 2_000))))
+        rule.waitForIdle()
+        expect("enter Disc", "Disc")
+        expect("pick a.flac", "a.flac")
+        rule.onNodeWithContentDescription("Pick Disc").performClick()
+        assertEquals("pick Disc", done.last())
+        click("Newest first")
+        rule.onNodeWithText("Sort by name").assertExists()
+        expect("get back", "Back")
+        state = state.copy(browse = state.browse!!.copy(picked = setOf("Disc", "a.flac")))
+        rule.waitForIdle()
+        expect("get", "Get 2")
+        state = state.copy(browse = b.copy(entries = emptyList(), problem = "It didn't answer"))
+        rule.waitForIdle()
+        rule.onNodeWithText("It didn't answer").assertExists()
+        expect("get close", "Cancel")
+        rule.onNodeWithText("Choose files").assertExists()
     }
 }

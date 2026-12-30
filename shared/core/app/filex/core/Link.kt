@@ -166,6 +166,7 @@ class Link(
         fun onPeerGoods(data: ByteArray) = Unit
         /** For [Introducer]. */
         fun onPeerHello(data: ByteArray) = Unit
+        fun onPeerFinds(data: ByteArray) = Unit
         /** From far away: whether files go straight to the other device, instead of through Tor. */
         fun onStraight(on: Boolean) = Unit
         /** From far away: files that the other person would like to send, or null when they don't any more. */
@@ -196,6 +197,8 @@ class Link(
 
     /** Parcels that the person has said yes to, and files that were saved from them. */
     private val agreed = HashSet<String>()
+    /** What this device asked for itself. See [Finder]. */
+    private val expected = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     /** Parcels that the person was asked about, whatever they said. */
     private val askedFor = HashSet<String>()
 
@@ -237,6 +240,9 @@ class Link(
     }
 
     /** Ends this connection, and goes back to waiting for one. */
+    /** Whether it goes a long way, so anything nearer is better. */
+    val isFar get() = far
+
     fun disconnect() {
         conn?.let(::drop)
     }
@@ -276,6 +282,15 @@ class Link(
 
     /** Something about pairing with others, for [Introducer] on the other device. */
     fun passHello(data: ByteArray) { conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.pass(HELLO, data) {} }
+
+    /** Something about getting files, for [Finder] on the other device. */
+    fun passFinds(data: ByteArray) { conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.pass(FINDS, data) {} }
+
+    /** This parcel was asked for here, so nobody has to say yes to it. */
+    fun expect(parcel: String) {
+        expected += parcel
+        synchronized(expected) { while (expected.size > 50) expected.remove(expected.first()) }
+    }
 
     /** A picture or files from the clipboard, for [Carrier] on the other device. False when that isn't connected. */
     fun passGoods(data: ByteArray, sent: () -> Unit = {}): Boolean {
@@ -777,6 +792,7 @@ class Link(
                     STRAIGHT -> onStraight(data)
                     GOODS -> events.onPeerGoods(data)
                     HELLO -> events.onPeerHello(data)
+                    FINDS -> events.onPeerFinds(data)
                     THERE -> if (data.size > 1) onThere(data)
                     STAGE -> events.onPeerStage(decodeStage(data))
                     PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
@@ -894,7 +910,7 @@ class Link(
             events.onAsked(ask?.copy(again = !askedFor.add(asking)))
             expect(ask?.bytes ?: 0)
         }
-        override fun asks(parcel: String) = (far && parcel !in agreed && asks()).also { if (it) asking = parcel }
+        override fun asks(parcel: String) = (far && parcel !in agreed && parcel !in expected && asks()).also { if (it) asking = parcel }
         private var asking = ""
         override fun knows(parcel: String) = parcel in agreed
         override fun had(tag: Long) = tag in saves
@@ -1511,7 +1527,7 @@ class Link(
             when (data[0]) {
                 ASK -> {
                     // Whoever has to be let in first doesn't get to know what's here before that.
-                    if (far && asks() && j.optString("p") !in agreed || !disk.skips) return control.post(THERE, byteArrayOf(ANSWER) + JSONObject().put("r", round).put("w", true).toString().toByteArray())
+                    if (far && asks() && j.optString("p").let { it !in agreed && it !in expected } || !disk.skips) return control.post(THERE, byteArrayOf(ANSWER) + JSONObject().put("r", round).put("w", true).toString().toByteArray())
                     val from = j.optInt("i")
                     val all = j.optJSONArray("f") ?: return
                     val metas = List(minOf(all.length(), BATCH)) { n ->
@@ -1744,6 +1760,8 @@ class Link(
         private const val UPDATE = 23
         /** About pairing with others. See [Introducer]. */
         private const val HELLO = 27
+        /** About getting files. See [Finder]. */
+        private const val FINDS = 28
         /** Which files are there already. */
         private const val THERE = 26
         private const val SKIPS: Byte = 0

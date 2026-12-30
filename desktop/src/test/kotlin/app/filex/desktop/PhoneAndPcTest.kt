@@ -92,6 +92,8 @@ class PhoneAndPcTest {
         override fun onPeerDrag(position: Float) { drag = position }
         val clipped = java.util.concurrent.CopyOnWriteArrayList<String>()
         override fun onPeerClip(text: String) { clipped += text }
+        val found = java.util.concurrent.CopyOnWriteArrayList<String>()
+        override fun onPeerFinds(data: ByteArray) { found += String(data) }
         @Volatile var free = true
         val door = LanDoor({ exec.execute(it) }, callPortHere, linkPort) { s, first -> link.attach(s, first) }
         val link: Link = Link(
@@ -2085,5 +2087,123 @@ class PhoneAndPcTest {
         assertEquals("There", s.spotsOf(a).single().name)
         s.forgetAll()
         assertEquals("the places stay, and who could pick them doesn't", listOf(3, 0, 0), listOf(s.places.size, s.spots(a).size, s.spotsOf(a).size))
+    }
+
+    // --- Getting files ---------------------------------------------------------------------
+
+    private fun Pc.has(folder: String, vararg files: Pair<String, ByteArray>): File = tmp.newFolder().let { File(it, folder) }.also { f ->
+        for ((name, data) in files) File(f, name).apply { parentFile.mkdirs(); writeBytes(data) }
+        on { share(f) }
+    }
+
+    @Test fun `files can be got from another computer, byte for byte, and only from what's shared with this one`() {
+        val (a, b) = twoPcs().pair()
+        val song = Random.nextBytes(2_000_000)
+        val deep = Random.nextBytes(300_000)
+        val from = b.has("Music", "Album/1.flac" to song, "Album/Disc 2/2.flac" to deep, "note.txt" to "hi".toByteArray())
+        Thread.sleep(500)
+        assertTrue("shared, but with nobody", a.state.offers.isEmpty())
+        b.on { get.setMayGet(a.store.myId, true) }
+        until("offered") { a.state.gets.size == 1 }
+        a.on { get.open(b.store.myId) }
+        until("the only folder is open") { a.state.browse?.entries != null }
+        assertEquals(listOf("Album" to true, "note.txt" to false), a.state.browse!!.entries!!.map { it.name to it.folder })
+        a.on { get.enter("Album") }
+        until("inside") { a.state.browse?.run { path == listOf("Album") && entries != null } == true }
+        assertEquals(listOf("Disc 2", "1.flac"), a.state.browse!!.entries!!.map { it.name })
+        a.on { get.back() }
+        until("back") { a.state.browse?.run { path.isEmpty() && entries != null } == true }
+        a.on { get.pick("Album"); get.pick("note.txt"); get.get() }
+        until("all of it", 40) { a.got("Album/Disc 2/2.flac") != null && a.got("note.txt") != null && a.got("Album/1.flac") != null }
+        assertNull(a.state.browse)
+        assertArrayEquals(song, a.got("Album/1.flac"))
+        assertArrayEquals(deep, a.got("Album/Disc 2/2.flac"))
+        assertArrayEquals("nothing has changed over there", song, File(from, "Album/1.flac").readBytes())
+        until("done") { a.state.progress?.finished != false && b.state.progress?.finished != false }
+        // Something else that's chosen there comes first, and then these.
+        a.on { get.open(b.store.myId) }
+        until("open") { a.state.browse?.entries != null }
+        b.on { finish(); get.setMayGet(a.store.myId, false) }
+        until("closed again") { a.state.offers.isEmpty() && a.state.browse?.problem != null }
+        a.on { get.pick("note.txt"); get.get() }
+        Thread.sleep(700)
+        assertTrue(b.state.run { queue.isEmpty() && (progress == null || progress!!.finished) })
+    }
+
+    @Test fun `far away, what was asked for comes without a question, and nothing else does`() {
+        val net = Internet()
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(a to b, b to a)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.rename(other.store.myId, "Other")
+            me.store.setComputer(other.store.myId, true)
+            me.store.setFar(other.store.myId, true)
+        }
+        val data = Random.nextBytes(900_000)
+        b.has("Work", "plan.pdf" to data)
+        b.on { get.setMayGet(a.store.myId, true) }
+        listOf(a, b).forEach { it.on { start() } }
+        until("offered", 40) { a.state.gets.size == 1 }
+        a.on { get.open(b.store.myId) }
+        until("open", 30) { a.state.browse?.entries?.size == 1 }
+        a.on { get.pick("plan.pdf"); get.get() }
+        until("it's here", 40) { a.got("plan.pdf") != null }
+        assertArrayEquals(data, a.got("plan.pdf"))
+        until("done") { a.state.progress?.finished != false && b.state.people.single().waiting == 0 }
+        a.on { finish() }
+        b.choose("other.bin", 1_000)
+        b.on { aim(state.away.single().id); settle(true); send() }
+        until("that one has to be asked about", 30) { a.state.scene == Scene.ASKED }
+    }
+
+    @Test fun `someone who may not look gets nothing, whatever they say`() {
+        val (phone, pc) = paired()
+        val f = pc.has("Private", "a.txt" to "secret".toByteArray())
+        val id = pc.store.shared.single().first.id
+        fun ask(text: String): String? {
+            phone.found.clear()
+            phone.on { link.passFinds(text.toByteArray()) }
+            for (i in 0..40) phone.found.firstOrNull()?.let { return it } ?: Thread.sleep(25)
+            return null
+        }
+        val asks = listOf("""{"q":1,"l":["$id"]}""", """{"q":2,"g":["$id"],"w":["a.txt"]}""")
+        for (q in asks) assertTrue(q, "secret" !in ask(q)!! && "a.txt" !in phone.found[0] && "\"no\"" in phone.found[0])
+        pc.on { get.setMayGet(phone.myId, true) }
+        until("told") { phone.found.any { "Private" in it } }
+        assertTrue("a.txt" in ask(asks[0])!!)
+        for (way in listOf("\"..\"", "\"../..\"", "\"a.txt\"", "\"C:\"", "\"\"", "\".\"", "null", "5", "[\"..\"]", "\"..\\\\..\"")) for (kind in listOf("l", "g")) {
+            val said = ask("""{"q":3,"$kind":["$id",$way],"w":["a.txt"]}""")
+            assertTrue("$kind $way: $said", said != null && "\"no\"" in said)
+        }
+        for (name in listOf("..", "../../a.txt", "", "nothing")) assertTrue(name, "\"no\"" in ask("""{"q":4,"g":["$id"],"w":["$name"]}""")!!)
+        // Nonsense doesn't break anything.
+        for (bad in listOf("", "x", "{", "[]", "{}", """{"l":5}""", """{"g":["$id"]}""", """{"q":"x","l":{}}""", """{"s":5}""", """{"s":[5,null,{"i":"","n":""}]}""", """{"r":1,"p":"0123456789abcdef"}""")) ask(bad).also { assertTrue(pc.ready()) }
+        // Lots at once are turned away, not queued up without end.
+        phone.on { repeat(500) { link.passFinds("""{"q":$it,"l":["$id"]}""".toByteArray()) } }
+        Thread.sleep(1_500)
+        assertTrue("a.txt" in ask(asks[0])!!)
+        pc.on { forget(phone.myId) }
+        until("cut off at once") { !pc.ready() }
+        assertNull(pc.store.secret(phone.myId))
+        assertFalse(pc.store.mayGet(phone.myId))
+        Thread.sleep(2_000)
+        assertFalse("and it can't come back", pc.ready())
+        assertTrue(f.exists())
+    }
+
+    @Test fun `forgetting one device leaves the others alone`() {
+        val (desktop, laptop, phone) = busyDesk(1)
+        until("done") { desktop.state.progress?.finished == true }
+        desktop.on { finish(); setFront(state.front.own(phone.myId, "Liv").own(laptop.store.myId, "Me")) }
+        desktop.on { forget(phone.myId) }
+        until("gone") { desktop.state.connected.size == 1 }
+        assertEquals(listOf(laptop.store.myId), desktop.state.people.map { it.peer })
+        assertEquals(mapOf(laptop.store.myId to "Me"), Store(desktop.home).front.owners)
+        assertTrue(desktop.ready())
+        val data = desktop.choose("still.bin", 50_000)
+        desktop.on { aim(state.connected.single().id); settle(true); send() }
+        until("the other one still works") { laptop.got("still.bin") != null }
+        assertArrayEquals(data, laptop.got("still.bin"))
     }
 }

@@ -1,5 +1,8 @@
 package app.filex
 
+import app.filex.core.Entry
+import app.filex.core.Shared
+import app.filex.core.Shelves
 import android.Manifest
 import android.app.ActivityManager
 import android.content.ClipData
@@ -220,5 +223,63 @@ class TogetherTest {
         shell("input keyevent BACK")
         updates.listFiles()!!.forEach { it.delete() }
         show()
+    }
+
+    @Test fun filesAreGotBothWaysAndPutOnAPage() {
+        val desk = s.computers.single().peer!!
+        val plan = Random.nextBytes(3_000_000)
+        val name = "plan ${System.nanoTime()}.pdf"
+        pc.shares = mapOf(name to plan)
+        pc.on { finder.tell() }
+        until("offered") { s.gets.map { it.first } == listOf(desk) }
+        main { get.open(desk) }
+        until("open") { s.browse?.entries?.singleOrNull()?.name == name }
+        main { get.pick(name); get.get() }
+        until("here") { s.recent.firstOrNull()?.files?.singleOrNull()?.name == name && s.progress?.finished != false }
+        val saved = android.net.Uri.parse(s.recent.first().files.single().ref)
+        assertArrayEquals(plan, app.contentResolver.openInputStream(saved)!!.use { it.readBytes() })
+        app.contentResolver.delete(saved, null, null)
+        main { finish() }
+
+        // The other way round, and nothing before the person here says so.
+        val (photo, bytes) = file("photo.jpg", 700_000)
+        val before = app.engine.shelves
+        app.engine.shelves = object : Shelves {
+            override fun shared(peer: String) = if (Prefs(app).mayGet(peer)) listOf(Shared("c", "Camera")) else emptyList()
+            override fun list(id: String, path: List<String>) = listOf(Entry("photo.jpg", bytes.size.toLong()))
+            override fun collect(id: String, path: List<String>, names: Set<String>) = listOf(OutFile(photo, "photo.jpg", "image/jpeg", bytes.size.toLong()))
+        }
+        try {
+            Thread.sleep(500)
+            assertTrue(pc.offered.isEmpty())
+            main { get.setMayGet(desk, true) }
+            until("offered there") { pc.offered.isNotEmpty() }
+            // Also while Filex isn't on the screen.
+            shell("input keyevent HOME")
+            pc.on { finder.open(offered.keys.single()) }
+            until("open there") { pc.browse?.entries?.size == 1 }
+            pc.on { finder.pick("photo.jpg"); finder.get {} }
+            until("there") { pc.saved["photo.jpg"]?.size == bytes.size }
+            assertArrayEquals(bytes, pc.saved["photo.jpg"])
+            assertEquals("no folder over there, whatever was picked before", "", pc.places["photo.jpg"])
+            until("done") { s.progress?.finished != false && s.queue.isEmpty() }
+        } finally {
+            app.engine.shelves = before
+        }
+        show()
+        until("on the screen") { s.allowed }
+        main { finish(); add(listOf(photo)) }
+        until("chosen") { s.files.size == 1 && !s.adding }
+        main { disarm(); hand() }
+        until("a page") { s.hand?.url != null }
+        val url = java.net.URI(s.hand!!.url!!)
+        fun get(path: String) = java.net.Socket(url.host, url.port).use { it.getOutputStream().write("GET $path HTTP/1.1\r\n\r\n".toByteArray()); it.getInputStream().readBytes() }
+        val got = get(url.path + "/0")
+        assertTrue(String(got, 0, 12) == "HTTP/1.1 200")
+        assertArrayEquals(bytes, got.copyOfRange(got.size - bytes.size, got.size))
+        assertTrue(String(get("/x/0")).startsWith("HTTP/1.1 404"))
+        until("it says so") { s.hand?.taken?.files == 1 }
+        main { unhand() }
+        assertTrue("gone", runCatching { get(url.path) }.isFailure)
     }
 }

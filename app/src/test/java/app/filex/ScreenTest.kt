@@ -149,7 +149,7 @@ class ScreenTest {
             }
         }
         val out = File("build/screens").apply { mkdirs() }
-        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING, Page.FOLDER + Kind.MUSIC).withIndex()) {
+        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICES, Page.FRONT, Page.SHARED, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING, Page.FOLDER + Kind.MUSIC).withIndex()) {
             look = Look(mode = mode)
             page = p
             rule.waitForIdle()
@@ -438,12 +438,16 @@ class ScreenTest {
         rule.onNodeWithText("Back").performClick()
         state = UiState(people = family.map { it.copy(id = 0) })
         rule.onNodeWithText("Far away").assertDoesNotExist()
+        rule.onNodeWithText("Devices").performClick()
         rule.onNodeWithText("Mum").performClick()
         rule.onNode(hasText("Far away") and isToggleable()).performScrollTo().performClick()
         state = UiState(people = family)
         rule.onNode(hasText("Far away") and isToggleable()).performScrollTo().performClick()
-        // The phone's own way back leads to the list first.
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        // The phone's own way back leads to the lists first.
+        repeat(2) {
+            rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+            rule.waitForIdle()
+        }
         rule.onAllNodesWithText("Far away").onLast().performClick()
         rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
         rule.onNodeWithText("Always").performScrollTo().performClick()

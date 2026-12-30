@@ -1,5 +1,6 @@
 package app.filex.desktop
 
+import app.filex.GetActions
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -279,6 +280,8 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows, setMenu = desk::setMenu, setOnMenu = desk::setOnMenu,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
+                get = desk.get.run { GetActions(open, into, enter, back, pick, get, again, close, { pickFolder(window, desk.state.folder, "Share a folder", "Share this folder")?.let(desk::share) }, unshare, setMayGet) },
+                hand = desk::hand, unhand = desk::unhand, setFront = desk::setFront, forget = desk::forget,
                 addPlace = { pickFolder(window, desk.state.folder, "Add a folder", "Use this folder")?.let(desk::addPlace) },
                 renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, putIn = desk::putIn, settle = desk::settle, call = desk::call,
                 move = { to -> (to?.let { it.spot.name to it.folder } ?: pickFolder(window, desk.state.folder, "Move to", "Move here")?.let { it.name to it })?.let { (name, folder) -> desk.move(name, folder) } },

@@ -1,5 +1,12 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[75]
+Get files from your other devices, nearby or far away. Choose which folders to share, and with which devices, in Settings under Shared folders. Then Get files is on the home screen of those devices.
+For people without Filex there's a QR code. They scan it on the same Wi-Fi, or your hotspot, and download your files from a page in their browser.
+At most six circles when you choose who files are for. Say whose each device is, on its page in Settings, and all of theirs share one circle. Choose who's always there under Devices, Send screen.
+Devices have a list of their own in Settings, grouped by person, and you can forget just one of them.
+Phone: Add folders of your own, for others to pick when they send you something. They're in Settings, under Saving files.
+Phone: Settings doesn't bounce up and down any more when you flick to the end.
 [74]
 Every folder has its own choice now for files that are there already: keep both, replace or skip. Tap a folder in Settings, under Saving files. They all start with what you had before.
 PC: The right-click menu has Someone else now. It opens Filex with your files, and you pick who gets them.

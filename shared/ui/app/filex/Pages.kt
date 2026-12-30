@@ -38,6 +38,9 @@ import androidx.compose.ui.unit.sp
 /** The pages behind the settings. One that's about a device starts with [DEVICE], and its number follows. The same goes for a folder. */
 object Page {
     const val SAVING = "saving"
+    const val SHARED = "shared"
+    const val FRONT = "front"
+    const val DEVICES = "devices"
     const val COPYING = "copying"
     const val FAR = "far"
     const val COMPUTERS = "computers"
@@ -48,8 +51,13 @@ object Page {
     const val FOLDER = "folder "
 
     /** Where Back leads to. */
-    fun before(page: String?) = if (page?.startsWith(FOLDER) == true) SAVING else null
-    fun depth(page: String?) = if (page == null) 0 else if (before(page) == null) 1 else 2
+    fun before(page: String?) = when {
+        page == null -> null
+        page.startsWith(FOLDER) -> SAVING
+        page.startsWith(DEVICE) || page == PAIRING || page == FRONT -> DEVICES
+        else -> null
+    }
+    fun depth(page: String?) = generateSequence(page) { before(it) }.count()
 }
 
 /** A short list, which [page] is null for, and one page at a time that opens from it. What's at the top stays there. */

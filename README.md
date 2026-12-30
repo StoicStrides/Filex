@@ -51,6 +51,19 @@ the edge, and behind it the screen breaks into pieces of glass, differently ever
 **Look**, has **Solid** for those who'd rather not. A phone that's saving its battery or getting warm draws simpler
 glass, and a PC without a graphics chip none at all.
 
+**Who it's for:** there are at most six circles. On a device's page in **Settings**, say whose it is, and all of that person's
+devices share one: tap it, then the device. **Devices**, **Send screen** has who always gets a circle. Whoever you sent to last
+fills the rest, and **Everyone else** has all the others.
+
+**Get files** brings something here from another device, nearby or far away. Over there, share the folder first, in **Settings**
+under **Shared folders**, and turn on who may look in it. Nobody can until then. They can look and copy, and never change or
+delete anything. Links that lead out of a shared folder aren't followed, and hidden files aren't shown.
+
+**QR code** is for someone without Filex, like on an iPhone. It puts the files you've chosen on a small page, which they open by
+scanning the code. Both have to be on the same Wi-Fi, or on a hotspot of one of you. The link is random every time, and the page
+is gone when you press **Done**. A browser can't do Filex's encryption, so somebody who runs or listens in on that network could
+see the files: don't use it on public Wi-Fi.
+
 **Recent**, at the top, has what arrived lately, to open it or find its folder. The list stays on that device.
 
 **Send something else** while files are on their way, to the same device or another one. It waits in a queue and goes by
@@ -93,9 +106,9 @@ Settings, on either, choose **Copy connections**, the device that gets them, and
 is asked once. Whoever isn't there is asked the next time. The device in between passes on what the two need to agree on a
 secret, but can't work it out.
 
-**Where files go:** in Settings on the PC, under **Saving files**, add folders like "Memories" or "Uni work". On a device's
+**Where files go:** in Settings on the PC or the phone, under **Saving files**, add folders like "Memories" or "Uni work". On a device's
 page, turn on **Can pick a folder**. When
-one of those devices picks this PC, nearby or far away and even while it's off, it asks which folder the files go to: all of
+one of those devices picks this one, nearby or far away and even while it's off, it asks which folder the files go to: all of
 them at once, or split up by type, by format or one by one. It starts with what was picked the last time, and only sees the
 names. If a folder is on a drive that isn't there, the files go to the usual one.
 
@@ -155,7 +168,9 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 - Android shows a network permission because even a direct link between two phones needs it.
   `WifiDirect.kt` and `Lan.kt` refuse addresses on the internet, and `TorNode.kt` only talks to Tor on the
   device itself, which is set to refuse everything but private addresses.
-- Everything between the phones is encrypted. The announcement that lets them find each other is a
+- The page behind a **QR code** is the one thing that isn't encrypted. It only exists while the code is on the screen, only on
+  the network that you're on, and only for whoever has the link.
+- Everything else between devices is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 
 - The phone app asks to see your photos and where they were taken, only to show them behind the **Photos** button and to pass

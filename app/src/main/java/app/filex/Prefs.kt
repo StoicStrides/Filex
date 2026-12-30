@@ -1,5 +1,6 @@
 package app.filex
 
+import app.filex.core.Shared
 import android.content.Context
 import android.net.Uri
 import android.provider.Settings
@@ -90,8 +91,10 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
 
     override fun rename(id: String, name: String) = p.edit { putString(names + id, name) }
 
+    fun forget(id: String) = p.edit { for (about in ABOUT + peer + names) remove(about + id) }
+
     fun forgetAll() = p.edit {
-        for (id in everyone) for (about in listOf("spots:", "went:", "nick:")) remove(about + id)
+        for (id in everyone) for (about in ABOUT) remove(about + id)
         p.all.keys.filter { it.startsWith(peer) || it.startsWith(names) }.forEach(::remove)
     }
 
@@ -166,6 +169,38 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         set(v) = p.edit { putStringSet("movedTo", v.mapTo(HashSet(), Uri::toString)) }
 
     fun setPlace(kind: Kind, folder: Uri?) = p.edit { putString("place:$kind", folder?.toString()) }
+
+    /** The folders that the person added, for others to pick. */
+    var own: List<Own>
+        get() = p.getString("own", null).orEmpty().split('\n').mapNotNull { line ->
+            line.split('\t').takeIf { it.size == 4 }?.let { (id, name, twice, folder) -> Own(Spot(id, name), Uri.parse(folder), Twice.entries.firstOrNull { it.name == twice } ?: Twice.BOTH) }
+        }
+        set(v) = p.edit { putString("own", v.joinToString("\n") { "${it.spot.id}\t${it.spot.name}\t${it.twice.name}\t${it.folder}" }.ifEmpty { null }) }
+
+    /** Whether a device may pick one of those. The person's own devices may, until they say something else. */
+    fun mayPick(id: String) = p.getBoolean("picks:$id", id in noAsk)
+    fun setMayPick(id: String, may: Boolean) = p.edit { putBoolean("picks:$id", may) }
+
+    override fun spots(id: String): List<Spot> = own.takeIf { it.isNotEmpty() && mayPick(id) }?.let { all -> listOf(Spot("", "Sorted by type")) + all.map { it.spot } }.orEmpty()
+
+    /** Whether something is still saved in [folder]. Android lets go of the others. */
+    fun uses(folder: Uri) = Kind.entries.any { place(it) == folder } || own.any { it.folder == folder } || shared.any { it.second == folder }
+
+    /** The folders that others can get files from, and who may do that. Nobody, until the person says so. */
+    var shared: List<Pair<Shared, Uri>>
+        get() = p.getString("shared", null).orEmpty().split('\n').mapNotNull { line -> line.split('\t').takeIf { it.size == 3 }?.let { Shared(it[0], it[1]) to Uri.parse(it[2]) } }
+        set(v) = p.edit { putString("shared", v.joinToString("\n") { (s, f) -> "${s.id}\t${s.name}\t$f" }.ifEmpty { null }) }
+    fun mayGet(id: String) = p.getBoolean("gets:$id", false)
+    fun setMayGet(id: String, may: Boolean) = p.edit { if (may) putBoolean("gets:$id", true) else remove("gets:$id") }
+
+    /** Who's on the screen where the person says who files are for. */
+    var front: Front
+        get() = Front.read(p.getString("front", null))
+        set(v) = p.edit { putString("front", v.write()) }
+
+    private companion object {
+        val ABOUT = listOf("spots:", "went:", "nick:", "picks:", "gets:")
+    }
 
     private val peer get() = if (computers) "computer:" else "peer:"
     private val names get() = if (computers) "computerName:" else "name:"
