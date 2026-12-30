@@ -47,18 +47,21 @@ class SheetTest {
         val done = wait("Done")
         Thread.sleep(1_500)
         val rest = find("Done")!!.top
+        // A list that's longer than the screen.
+        tap(wait("Devices"))
+        wait("Back")
+        Thread.sleep(800)
         val (w, h) = tools.targetContext.resources.displayMetrics.run { widthPixels to heightPixels }
         val seen = ArrayList<List<Int>>()
         for (n in 0 until 4) {
-            if (find("Done") == null) { tap(wait("Settings")); wait("Done"); Thread.sleep(1_500) }
             shell("input swipe ${w / 2} ${h * 3 / 4} ${w / 2} ${h / 4} 60")
             shell("input swipe ${w / 2} ${h * 3 / 4} ${w / 2} ${h / 5} 40")
             Thread.sleep(1_200)
             seen += List(12) { Thread.sleep(80); find("Done")?.top ?: -1 }
-            shell("input swipe ${w / 2} ${h / 2} ${w / 2} ${h / 2 + h / 6} 400")
         }
         android.util.Log.w("Filex", "SHEET rest $rest first ${done.top} then $seen")
         assertTrue("it's at $rest, and then $seen", seen.flatten().all { it == rest })
         assertEquals(rest, find("Done")!!.top)
+        assertTrue("all the way down", find("Pair another device") != null)
     }
 }

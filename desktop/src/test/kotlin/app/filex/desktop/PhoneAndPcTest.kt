@@ -673,7 +673,8 @@ class PhoneAndPcTest {
             override fun host(seed: ByteArray, onStreams: (Streams) -> Unit): AutoCloseable {
                 val at = Onion.address(seed)
                 hosts[at] = onStreams
-                return AutoCloseable { hosts.remove(at) }
+                // Not the one that somebody else has put there since.
+                return AutoCloseable { hosts.remove(at, onStreams) }
             }
             override fun dial(address: String, seconds: Long, lane: Int): Streams {
                 val host = hosts[address]?.takeIf { up } ?: throw java.io.IOException("nobody there")

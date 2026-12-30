@@ -51,7 +51,8 @@ class OpenFolders(private val store: Store, private val private: File) : Shelves
     private fun inside(root: Path, folder: File): List<File> {
         val mine = runCatching { private.toPath().toRealPath() }.getOrNull()
         return (folder.listFiles() ?: throw IOException("can't look inside")).filter { f ->
-            !f.isHidden && f.canRead() && (f.isFile || f.isDirectory) && f.name.lowercase() !in NOT_WORTH_SENDING &&
+            // Windows doesn't hide the ones with a dot, and those are where programs keep their keys.
+            !f.isHidden && !f.name.startsWith(".") && f.canRead() && (f.isFile || f.isDirectory) && f.name.lowercase() !in NOT_WORTH_SENDING &&
                 runCatching { f.toPath().toRealPath() }.getOrNull()?.let { it.startsWith(root) && (mine == null || !it.startsWith(mine)) } == true
         }
     }

@@ -531,14 +531,42 @@ class ClickTest {
     private fun see() = rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
     private val crowd = listOf("Phone", "Laptop", "Nick's S23", "Nick's tablet", "Liv", "Poppy", "Tabitha").mapIndexed { i, n -> Person("p$i", n, -1 - i, LinkState.Ready(n, true)) }
 
+    /** In a window that's really drawn, because the circles grow, and the clock above doesn't let them do that here. */
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun `a circle for a person leads to their devices and back`() {
+        val aimed = ArrayList<Int?>()
+        val people = DeskState(link = LinkState.Searching, people = crowd, files = listOf(file), front = app.filex.Front().own("p2", "Nick").own("p3", "Nick").let { it.pin(it.key("p2"), true) })
+        fun <T> on(f: () -> T): T { var r: T? = null; javax.swing.SwingUtilities.invokeAndWait { r = f() }; @Suppress("UNCHECKED_CAST") return r as T }
+        val scene = on {
+            androidx.compose.ui.ImageComposeScene(480, 760, androidx.compose.ui.unit.Density(1f), coroutineContext = kotlinx.coroutines.Dispatchers.Main) {
+                DeskScreen(people, DeskActions(aim = { aimed += it }), glass = false)
+            }
+        }
+        var time = 0L
+        fun run(ms: Int) = repeat(ms / 20) { time += 20_000_000; on { scene.render(time) }; Thread.sleep(3) }
+        fun tap(x: Float, y: Float) {
+            for (what in listOf(androidx.compose.ui.input.pointer.PointerEventType.Move, androidx.compose.ui.input.pointer.PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventType.Release)) {
+                on { scene.sendPointerEvent(what, androidx.compose.ui.geometry.Offset(x, y)) }
+                run(60)
+            }
+            run(900)
+        }
+        run(1_500)
+        tap(90f, 110f)
+        assertEquals("only opens", emptyList<Int?>(), aimed)
+        tap(240f, 145f)
+        assertEquals("the tablet", listOf<Int?>(-4), aimed)
+        tap(390f, 172f)
+        tap(240f, 110f)
+        assertEquals("and back, where the next one is the phone", listOf<Int?>(-4, -1), aimed)
+        on { scene.close() }
+    }
+
     @Test fun `people share a circle, everyone else is one click away, and the code is there`() {
         state = DeskState(link = LinkState.Searching, people = crowd, files = listOf(file), front = app.filex.Front().own("p2", "Nick").own("p3", "Nick").let { it.pin(it.key("p2"), true) })
         see()
         rule.onNodeWithText("Tabitha").assertDoesNotExist()
         rule.onNodeWithText("Nick's S23").assertDoesNotExist()
-        click("Nick")
-        expect("aim -4", "Nick's tablet")
-        click("Back")
         expect("aim -1", "Phone")
         click("Everyone else")
         node("Tabitha").performScrollTo()

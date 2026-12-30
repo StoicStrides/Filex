@@ -504,4 +504,41 @@ class LaunchTest {
     @Test fun `the app opens and asks for permission`() {
         rule.onNodeWithText("Allow").assertExists()
     }
+
+    @Test fun `on the phone, everyone else, the code and the other devices' files are where they should be`() {
+        val done = ArrayList<String>()
+        val people = List(7) { Person("p$it", "Phone $it", -1 - it, LinkState.Ready("Phone $it", true)) }
+        val file = states.getValue("05-chosen").files
+        var state by mutableStateOf(UiState(link = LinkState.Searching, people = people, files = file))
+        rule.setContent {
+            FilexScreen(state, Actions(
+                armPc = { done += "to $it" }, gather = { done += "gather" }, hand = { done += "hand $it" }, unhand = { done += "unhand" },
+                get = GetActions(open = { done += "open $it" }, pick = { done += "pick $it" }, get = { done += "get" }, back = { done += "back" }),
+            ))
+        }
+        rule.onNodeWithText("Phone 6").assertDoesNotExist()
+        rule.onNodeWithText("Everyone else").performClick()
+        rule.onNodeWithText("Phone 6").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Everyone else").performClick()
+        rule.onNodeWithText("Several phones").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("QR code").performClick()
+        assertEquals(listOf("to -7", "gather", "hand false"), done)
+        state = state.copy(hand = Handing("http://192.168.1.2:5000/0123456789abcdef0123456789abcdef", 3))
+        rule.onNodeWithText("Scan to get 3 files").assertExists()
+        rule.onNodeWithText("Done").performClick()
+        done.clear()
+        val music = app.filex.core.Shared("m", "Music")
+        state = UiState(link = LinkState.Ready("Liv", true), people = people)
+        rule.onNodeWithText("Get files").assertDoesNotExist()
+        state = state.copy(offers = mapOf("p1" to listOf(music)))
+        rule.onNodeWithText("Get files").performClick()
+        state = state.copy(browse = app.filex.core.Browse("p1", "Phone 1", listOf(music), music, entries = listOf(app.filex.core.Entry("a.flac", 4_000, 1_000)), picked = setOf("a.flac")))
+        rule.onNodeWithText("a.flac").performClick()
+        rule.onNodeWithText("Get 1").performClick()
+        rule.waitForIdle()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(listOf("open p1", "pick a.flac", "get", "back"), done)
+    }
 }
