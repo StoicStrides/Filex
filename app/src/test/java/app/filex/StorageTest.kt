@@ -139,8 +139,11 @@ class StorageTest {
         places[Kind.FILES] = tree("Docs")
         fun save(what: String) = assertTrue(storage.save(tmp.newFile().apply { writeText(what) }, Msg.Meta(1, "plan.txt", "text/plain", what.length.toLong())))
         val prefs = Prefs(app)
-        prefs.twice = Twice.REPLACE
+        prefs.setTwice(Kind.FILES, Twice.REPLACE)
         try {
+            // Music has its own way.
+            assertEquals(listOf(Twice.BOTH, Twice.BOTH, Twice.REPLACE), Kind.entries.map(prefs::twice))
+            assertTrue(storage.skips)
             storage.begins("")
             save("new")
             assertEquals(log(), listOf("plan.txt"), all("Docs"))
@@ -150,7 +153,7 @@ class StorageTest {
             assertEquals(listOf("plan (1).txt", "plan.txt"), all("SD"))
             assertEquals("new", File(FakeStorage.home, "SD/plan (1).txt").readText())
         } finally {
-            prefs.twice = Twice.BOTH
+            prefs.setTwice(Kind.FILES, Twice.BOTH)
         }
     }
 

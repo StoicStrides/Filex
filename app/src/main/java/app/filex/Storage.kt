@@ -228,8 +228,7 @@ class Storage(
     /** Has a fresh look at the folders that were picked, as other apps can change them. */
     fun lookAgain() = known.clear()
 
-    override val skips get() = Prefs(context).twice != Twice.BOTH
-    private val replaces get() = Prefs(context).twice == Twice.REPLACE
+    override val skips get() = Prefs(context).run { Kind.entries.any { twice(it) != Twice.BOTH } }
 
     /** What the transfer that's going on has saved, for every connection. */
     private val batches = ConcurrentHashMap<String, Fresh>()
@@ -239,10 +238,12 @@ class Storage(
     /** Goes the same way that saving does, but makes nothing. Android only lets Filex see what it has saved itself, or what's in a picked folder. */
     override fun there(files: List<Msg.Meta>, first: Boolean): List<List<There>> {
         if (first) lookAgain()
-        val exact = replaces
+        val rules = Prefs(context).run { Kind.entries.associateWith(::twice) }
         return files.map { meta ->
-            if (meta.size < 0) return@map emptyList()
-            val tree = chosen(Kind.of(meta))
+            val kind = Kind.of(meta)
+            if (meta.size < 0 || rules[kind] == Twice.BOTH) return@map emptyList()
+            val exact = rules[kind] == Twice.REPLACE
+            val tree = chosen(kind)
             if (tree != null) return@map place(tree).find(meta.name, meta.dir, meta.size, exact).map { d -> There(d.time) { resolver.openInputStream(TreeDocs(resolver, tree).uri(d.id)) } }
             val type = meta.mime.substringBefore('/')
             val sorted = when {
@@ -264,7 +265,7 @@ class Storage(
 
     private fun save(file: File, meta: Msg.Meta, over: String): Boolean {
         val kind = Kind.of(meta)
-        val batch = batch(over).takeIf { replaces }
+        val batch = batch(over).takeIf { Prefs(context).twice(kind) == Twice.REPLACE }
         val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch, file::inputStream) } ?: usual(file, meta, kind, batch)
         result?.let { onReceived(it.copy(over = over)) }
         return result != null

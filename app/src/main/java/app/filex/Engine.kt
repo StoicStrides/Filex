@@ -225,7 +225,7 @@ class Engine(
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = prefs.twice, places = places(),
+            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = twice(), places = places(),
             news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
@@ -1232,9 +1232,11 @@ fun sendClip(text: String, quiet: Boolean = false) {
         sendClipboard(quiet = true)
     }
 
-    fun setTwice(twice: Twice) {
-        prefs.twice = twice
-        _state.update { it.copy(twice = twice) }
+    private fun twice() = Kind.entries.associateWith(prefs::twice)
+
+    fun setTwice(kind: Kind, twice: Twice) {
+        prefs.setTwice(kind, twice)
+        _state.update { it.copy(twice = twice()) }
         link.tellSpots()
         hub.tellSpots()
         far.tellSpots()

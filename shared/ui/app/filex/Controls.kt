@@ -190,6 +190,13 @@ fun <T> Choice(options: List<Pair<String, T>>, selected: T, feel: Feel, onPick: 
     }
 }
 
+/** The same in a word or two, for a list of folders. */
+val Twice.short get() = when (this) {
+    Twice.BOTH -> "Keep both"
+    Twice.REPLACE -> "Replace"
+    Twice.SKIP -> "Skip"
+}
+
 /** What to do with a file when there's one with its name already. */
 @Composable
 fun AlreadyThere(twice: Twice, feel: Feel, onPick: (Twice) -> Unit) {

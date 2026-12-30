@@ -43,10 +43,10 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
         get() = p.getString("introductions", null).orEmpty()
         set(v) = p.edit { putString("introductions", v) }
 
-    /** Before there was a third one, it said whether to skip. */
-    var twice: Twice
-        get() = Twice.entries.firstOrNull { it.name == p.getString("twice", null) } ?: if (p.getBoolean("skips", false)) Twice.SKIP else Twice.BOTH
-        set(v) = p.edit { putString("twice", v.name) }
+    /** What happens to files that are there already. Before each kind had its own, there was one for all of them, and before that it said whether to skip. */
+    fun twice(kind: Kind): Twice = listOf("twice.$kind", "twice").firstNotNullOfOrNull { key -> p.getString(key, null)?.let { t -> Twice.entries.firstOrNull { it.name == t } } }
+        ?: if (p.getBoolean("skips", false)) Twice.SKIP else Twice.BOTH
+    fun setTwice(kind: Kind, v: Twice) = p.edit { putString("twice.$kind", v.name) }
 
     /** Whether what's copied here goes to computers when Filex opens, and when the last thing that went was copied. */
     var sendsClips: Boolean

@@ -149,7 +149,7 @@ class ScreenTest {
             }
         }
         val out = File("build/screens").apply { mkdirs() }
-        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING).withIndex()) {
+        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING, Page.FOLDER + Kind.MUSIC).withIndex()) {
             look = Look(mode = mode)
             page = p
             rule.waitForIdle()
@@ -318,16 +318,20 @@ class ScreenTest {
     @Test fun `folders can be chosen for sending and for saving`() {
         val done = ArrayList<String>()
         var settings by mutableStateOf(false)
-        val act = Actions(pickFolder = { done += "send" }, pickPlace = { done += "$it" }, resetPlace = { done += "reset $it" })
+        val act = Actions(pickFolder = { done += "send" }, pickPlace = { done += "$it" }, resetPlace = { done += "reset $it" }, setTwice = { kind, what -> done += "$kind $what" })
         rule.setContent {
             if (settings) SettingsContent(UiState(places = mapOf(Kind.MUSIC to "Music/Albums")), act, Page.SAVING) else FilexScreen(UiState(link = ready), act)
         }
         rule.onNodeWithText("Folder").performClick()
         settings = true
         rule.onNodeWithText("Music/Albums").performScrollTo().performClick()
+        rule.onNodeWithText("Music/Albums").performScrollTo().performClick()
         rule.onNodeWithText("Reset").performScrollTo().performClick()
+        rule.onNodeWithText("Skip it").performScrollTo().performClick()
+        rule.onNodeWithText("Back").performClick()
         rule.onNodeWithText("Files and folders").performScrollTo().performClick()
-        assertEquals(listOf("send", "MUSIC", "reset MUSIC", "FILES"), done)
+        rule.onNodeWithText("Change").performScrollTo().performClick()
+        assertEquals(listOf("send", "MUSIC", "reset MUSIC", "MUSIC SKIP", "FILES"), done)
     }
 
     @Test fun `files can go to someone far away, and wait there`() {

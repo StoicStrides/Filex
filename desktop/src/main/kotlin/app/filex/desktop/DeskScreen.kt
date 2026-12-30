@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.filex.short
 import app.filex.Page
 import app.filex.Pages
 import app.filex.Rows
@@ -203,7 +204,7 @@ class DeskActions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
-    val setTwice: (Twice) -> Unit = {},
+    val setTwice: (String, Twice) -> Unit = { _, _ -> },
     /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
     val copyTo: (String, List<String>) -> Unit = { _, _ -> },
     val stopCopying: () -> Unit = {},
@@ -606,12 +607,9 @@ private fun FolderRow(title: String, path: String, change: () -> Unit) {
 @Composable
 private fun PlaceRow(p: Place, act: DeskActions) {
     val tone = LocalTone.current
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            NameField(p.spot.name, "Name of this folder") { act.renamePlace(p.spot.id, it) }
-            Text(p.folder.path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-        }
-        Quiet("Remove", Still) { act.removePlace(p.spot.id) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
+        NameField(p.spot.name, "Name of this folder") { act.renamePlace(p.spot.id, it) }
+        Text(p.folder.path, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
     }
 }
 
@@ -650,7 +648,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
     // Whoever it was about has been forgotten.
     LaunchedEffect(page, person == null) { if (person == null && page?.startsWith(Page.DEVICE) == true) page = null }
     Cover {
-        Pages(page, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, back = { page = null }, done = close) { at ->
+        Pages(page, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, back = { page = Page.before(page) }, done = close) { at ->
             when (at) {
                 null -> {
                     Rows {
@@ -670,13 +668,16 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                 }
                 Page.SAVING -> {
                     Rows {
-                        for (p in s.places) key(p.spot.id) { PlaceRow(p, act) }
-                        FolderRow(USUAL, s.folder.path, act.pickFolder)
+                        for (p in s.places) Goto(p.spot.name, p.twice.short, Still, p.folder.path) { page = Page.FOLDER + p.spot.id }
+                        Goto(USUAL, s.twice.short, Still, s.folder.path) { page = Page.FOLDER }
                     }
                     Big("Add a folder", Still, main = false, onClick = act.addPlace)
                     Note("When you send something here from another device, it asks which of these it goes to. Who can do that is on each device's page.")
+                }
+                Page.FOLDER -> {
+                    Rows { FolderRow(USUAL, s.folder.path, act.pickFolder) }
                     Heading("When a file is already there")
-                    AlreadyThere(s.twice, Still, act.setTwice)
+                    AlreadyThere(s.twice, Still) { act.setTwice("", it) }
                 }
                 Page.COPYING -> {
                     Heading("Send what you copy here")
@@ -710,7 +711,15 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                     if (s.people.size > 1) CopyConnections(s.people, s.copying, Still, act.copyTo, act.stopCopying)
                     if (s.people.isNotEmpty()) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired devices", Still) { act.forgetAll(); close() } }
                 }
-                else -> s.people.firstOrNull { Page.DEVICE + it.peer == at }?.let { p -> AboutDevice(p, s, act) }
+                else -> {
+                    s.people.firstOrNull { Page.DEVICE + it.peer == at }?.let { p -> AboutDevice(p, s, act) }
+                    s.places.firstOrNull { Page.FOLDER + it.spot.id == at }?.let { p ->
+                        Rows { key(p.spot.id) { PlaceRow(p, act) } }
+                        Heading("When a file is already there")
+                        AlreadyThere(p.twice, Still) { act.setTwice(p.spot.id, it) }
+                        Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Remove from this list", Still) { page = Page.SAVING; act.removePlace(p.spot.id) } }
+                    }
+                }
             }
         }
     }
@@ -723,7 +732,8 @@ private fun String?.title(s: DeskState) = when (this) {
     Page.HERE -> "This PC"
     Page.LOOK -> "Look"
     Page.PAIRING -> "Pairing"
-    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name.orEmpty()
+    Page.FOLDER -> USUAL
+    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: s.places.firstOrNull { Page.FOLDER + it.spot.id == this }?.spot?.name.orEmpty()
 }
 
 /** Everything that can be different for each device. */

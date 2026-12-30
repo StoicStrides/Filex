@@ -106,7 +106,7 @@ data class UiState(
     /** Whether what's copied here goes to computers when Filex opens. */
     val sendsClips: Boolean = false,
     /** What happens to files that are there already. */
-    val twice: Twice = Twice.BOTH,
+    val twice: Map<Kind, Twice> = emptyMap(),
     /** Where this phone is on the home network, for typing in on a computer that can't find it. */
     val address: String? = null,
     val pairing: Boolean = false,

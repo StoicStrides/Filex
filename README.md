@@ -39,8 +39,8 @@ it, so say yes when it asks the first time. In a folder that you picked yourself
 
 **How many?** Up to 100,000 files at once, like a whole backup.
 
-**Already there?** Files with the same name both stay, and the new one gets a number. In **Settings**, under **Saving files**,
-choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
+**Already there?** Files with the same name both stay, and the new one gets a number. Every folder can have its own way with
+them: in **Settings**, under **Saving files**, tap one. Choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
 again. It goes by the name, the size and the date, and looks inside when only the date is different. **Replace it** leaves those out
 as well, and puts the new version in the place of the old one, once all of it has arrived. Both stay when that can't be, like while
 the old one is open in another program, and two files that arrive together never replace each other. On a phone, Filex can only
@@ -76,7 +76,8 @@ the phone can reach it. When it opens again, it's back at home.
 
 **From the right-click menu:** on Windows 11, turn on **Right-click menu** in Settings, under **This PC**. Each device's
 page says whether it's on there.
-Windows asks once if that's alright. Then right-click files or folders, and choose **Send to…**. If the device isn't there,
+Windows asks once if that's alright. Then right-click files or folders, and choose **Send to…**. **Someone else** opens
+Filex with them, to pick who gets them. If the device isn't there,
 they wait for it.
 
 A phone can be connected to several computers at once, and picks which one to send to.

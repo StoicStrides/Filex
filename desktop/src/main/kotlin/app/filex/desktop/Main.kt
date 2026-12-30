@@ -173,7 +173,11 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
-            menu.take().forEach { (peer, files) -> desk.sendTo(peer, files) }
+            menu.take().forEach { (peer, files) ->
+                desk.sendTo(peer, files)
+                // Not behind the settings.
+                visit++
+            }
             // The same as a click on the button, for the build to try it out.
             if (update.delete()) desk.update()
             if (quit.delete() && desk.mayQuit()) quit()

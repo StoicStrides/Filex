@@ -1,5 +1,8 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[72]
+Every folder has its own choice now for files that are there already: keep both, replace or skip. Tap a folder in Settings, under Saving files. They all start with what you had before.
+PC: The right-click menu has Someone else now. It opens Filex with your files, and you pick who gets them.
 [71]
 Settings are tidied up: one short list, and every device has its own page with everything about it.
 PC: Starting with Windows is more dependable. If something else on the PC has turned it off, Settings says so now.

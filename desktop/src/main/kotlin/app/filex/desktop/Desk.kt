@@ -698,6 +698,12 @@ class Desk(
 
     /** From the right-click menu: these files go to this one. Whatever is in the way goes first. */
     fun sendTo(peer: String, chosen: List<File>) {
+        if (peer == RightClick.SOMEONE) {
+            onWanted()
+            // Nobody has been picked yet, also not whoever it was the last time.
+            if (state.files.isEmpty() && !busy) state = state.copy(to = null, toPeer = null)
+            return add(chosen)
+        }
         val name = store.name(peer) ?: return
         onWanted()
         work.execute {
@@ -1048,9 +1054,10 @@ class Desk(
         state = state.copy(spots = state.spots + (peer to spots))
     }
 
-    fun setTwice(twice: Twice) {
-        store.twice = twice
-        state = state.copy(twice = twice)
+    /** What happens to files that are there already, in one folder. The usual one has no number. */
+    fun setTwice(folder: String, twice: Twice) {
+        if (folder.isEmpty()) store.twice = twice else store.places = store.places.map { if (it.spot.id == folder) it.copy(twice = twice) else it }
+        state = state.copy(twice = store.twice, places = store.places)
         hub.tellSpots()
         far?.tellSpots()
     }

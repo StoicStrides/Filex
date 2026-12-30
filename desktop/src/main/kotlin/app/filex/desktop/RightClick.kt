@@ -62,9 +62,9 @@ class RightClick(
         keep(File(menu, "program.txt"), "$program\n")
     }
 
-    /** Who's on the menu, by their id and name. */
+    /** Who's on the menu, by their id and name. After them there's always [SOMEONE], for anyone who isn't. */
     fun show(devices: List<Pair<String, String>>) {
-        keep(File(menu, "devices.txt"), devices.joinToString("") { (id, name) -> "$id\t${name.filterNot(Char::isISOControl)}\n" })
+        keep(File(menu, "devices.txt"), (devices.take(19) + (SOMEONE to "Someone else")).joinToString("") { (id, name) -> "$id\t${name.filterNot(Char::isISOControl)}\n" })
     }
 
     private fun keep(f: File, text: String) {
@@ -82,22 +82,23 @@ class RightClick(
         if (!f.delete() || !fresh || lines.size < 2) null else lines[0] to lines.drop(1).map(::File).filter { it.isAbsolute && it.exists() }
     }
 
-    private companion object {
-        const val KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages"
-        const val PLAIN = "-NoProfile -NonInteractive"
-        const val OFF = "Get-Process dllhost -ErrorAction SilentlyContinue | Where-Object { \$_.Modules.ModuleName -contains 'FilexMenu.dll' } | Stop-Process -Force; " +
+    companion object {
+        const val SOMEONE = "other"
+        private const val KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages"
+        private const val PLAIN = "-NoProfile -NonInteractive"
+        private const val OFF = "Get-Process dllhost -ErrorAction SilentlyContinue | Where-Object { \$_.Modules.ModuleName -contains 'FilexMenu.dll' } | Stop-Process -Force; " +
             "Get-AppxPackage Filex.Menu | Remove-AppxPackage"
-        val SHELL get() = "${System.getenv("SystemRoot") ?: "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        private val SHELL get() = "${System.getenv("SystemRoot") ?: "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 
-        fun quoted(f: File) = "'${f.absolutePath.replace("'", "''")}'"
+        private fun quoted(f: File) = "'${f.absolutePath.replace("'", "''")}'"
 
-        fun wait(seconds: Int, what: () -> Boolean) {
+        private fun wait(seconds: Int, what: () -> Boolean) {
             val end = System.nanoTime() + seconds * 1_000_000_000L
             while (!what() && System.nanoTime() < end) Thread.sleep(500)
         }
 
         /** Returns once the person has answered: false when they said no. */
-        fun asAdmin(program: String, words: String): Boolean {
+        private fun asAdmin(program: String, words: String): Boolean {
             val shell = Native("shell32")
             val said = Native("ole32").numbers("CoInitializeEx", 'I', "LI").invokeWithArguments(0L, 6) as Int
             val how = shell.numbers("ShellExecuteW", 'L', "LLLLLI").invokeWithArguments(

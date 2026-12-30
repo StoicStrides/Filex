@@ -163,7 +163,7 @@ class Actions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
-    val setTwice: (Twice) -> Unit = {},
+    val setTwice: (Kind, Twice) -> Unit = { _, _ -> },
     /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
     val copyTo: (String, List<String>) -> Unit = { _, _ -> },
     val stopCopying: () -> Unit = {},

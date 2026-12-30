@@ -47,7 +47,7 @@ class ClickTest {
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, paste = { done += "paste" }, copyText = { done += "copy ${it.name}"; true }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += if (it.glow == state.look.glow) "glass ${it.glass}" else it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
-        setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setTwice = { done += "twice $it" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
+        setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setTwice = { folder, what -> done += "twice $folder $what" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
         queue = app.filex.QueueActions(pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" }, addPlace = { done += "add place" },
         renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" }, setMenu = { done += "menu $it" }, setOnMenu = { who, on -> done += "on menu $who $on" },
@@ -164,7 +164,7 @@ class ClickTest {
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         for ((page, all) in listOf(
-            "Look" to listOf("Ocean" to "Ocean"), "Saving files" to listOf("Usual folder" to "folder", "Add a folder" to "add place"),
+            "Look" to listOf("Ocean" to "Ocean"), "Saving files" to listOf("Add a folder" to "add place"),
             "Copy and paste" to listOf("Text" to "clips true false", "Everything" to "clips true true"), "This PC" to listOf("Start Filex" to "starts true", "Quit" to "stays false"),
         )) {
             click(page)
@@ -303,12 +303,17 @@ class ClickTest {
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         click("Settings")
         click("Saving files")
+        click("Usual folder")
         rule.onNodeWithText("Skip it").performScrollTo()
-        expect("twice SKIP", "Skip it")
-        expect("twice REPLACE", "Replace it")
+        expect("twice  SKIP", "Skip it")
+        expect("twice  REPLACE", "Replace it")
+        expect("folder", "Change")
         state = state.copy(twice = app.filex.core.Twice.REPLACE)
         rule.waitForIdle()
         rule.onNodeWithText("The new one takes its place, and the old one is gone.").assertExists()
+        // Back to the list of folders first, which says what each of them does.
+        click("Back")
+        rule.onNodeWithText("Replace").assertExists()
         click("Back")
         state = state.copy(people = people)
         rule.waitForIdle()

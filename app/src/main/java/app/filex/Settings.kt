@@ -1,5 +1,6 @@
 package app.filex
 
+import app.filex.core.Twice
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -97,9 +98,9 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, close: () -
     val gone = page?.startsWith(Page.DEVICE) == true && s.people.none { Page.DEVICE + it.peer == page }
     // Whoever it was about has been forgotten.
     LaunchedEffect(gone) { if (gone) page = null }
-    BackHandler(page != null) { page = null }
+    BackHandler(page != null) { page = Page.before(page) }
     // Always as tall, so that the sheet doesn't jump from page to page.
-    Pages(page, { it.title(s) }, PaddingValues(horizontal = 24.dp), feel, Modifier.fillMaxHeight(0.92f).navigationBarsPadding().imePadding(), back = { page = null }, done = close) { at ->
+    Pages(page, { it.title(s) }, PaddingValues(horizontal = 24.dp), feel, Modifier.fillMaxHeight(0.92f).navigationBarsPadding().imePadding(), back = { page = Page.before(page) }, done = close) { at ->
         when (at) {
             null -> {
                 Rows {
@@ -119,10 +120,8 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, close: () -
                 )
             }
             Page.SAVING -> {
-                Rows { for (kind in Kind.entries) PlaceFor(kind, s, act) }
+                Rows { for (kind in Kind.entries) Goto(kind.title, s.twice(kind).short, feel, s.places[kind] ?: kind.usual) { page = Page.FOLDER + kind } }
                 Note("An album keeps its own folder, and goes with your music.")
-                Heading("When a file is already there")
-                AlreadyThere(s.twice, feel, act.setTwice)
             }
             Page.FAR -> {
                 Heading("Which network")
@@ -159,7 +158,14 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, close: () -
                 Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all paired phones", feel) { act.forgetAll(); close() } }
                 if (s.hasPc) Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Forget all computers", feel) { act.forgetPcs(); close() } }
             }
-            else -> s.people.firstOrNull { Page.DEVICE + it.peer == at }?.let { p ->
+            else -> s.people.firstOrNull { Page.DEVICE + it.peer == at }.let { p ->
+                if (p == null) {
+                    val kind = Kind.entries.firstOrNull { Page.FOLDER + it == at } ?: return@let
+                    Rows { PlaceFor(kind, s, act) }
+                    Heading("When a file is already there")
+                    AlreadyThere(s.twice(kind), feel) { act.setTwice(kind, it) }
+                    return@let
+                }
                 Rows { key(p.peer) { Named(p.name, if (p.computer) "Computer" else "Phone", "Name of ${p.name}") { act.call(p.peer, it) } } }
                 FarPerson(p, s.standing(p), feel, act.setFar, act.setNoAsk, act.setStraight)
                 Note("Send over the internet, encrypted, through Tor. Turn it on for each other, on both devices. The same goes for Direct.")
@@ -176,8 +182,10 @@ private fun String?.title(s: UiState) = when (this) {
     Page.HERE -> "This phone"
     Page.LOOK -> "Look and feel"
     Page.PAIRING -> "Pairing"
-    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name.orEmpty()
+    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: Kind.entries.firstOrNull { Page.FOLDER + it == this }?.title.orEmpty()
 }
+
+private fun UiState.twice(kind: Kind) = twice[kind] ?: Twice.BOTH
 
 @Composable
 private fun PlaceFor(kind: Kind, s: UiState, act: Actions) {
@@ -187,7 +195,7 @@ private fun PlaceFor(kind: Kind, s: UiState, act: Actions) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(kind.title, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("Folder", color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text(s.places[kind] ?: kind.usual, color = tone.soft, fontSize = 14.sp)
         }
         if (kind in s.places) Quiet("Reset", act.feel) { act.resetPlace(kind) }

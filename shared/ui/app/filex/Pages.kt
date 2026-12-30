@@ -35,7 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The pages behind the settings. One that's about a device starts with [DEVICE], and its number follows. */
+/** The pages behind the settings. One that's about a device starts with [DEVICE], and its number follows. The same goes for a folder. */
 object Page {
     const val SAVING = "saving"
     const val COPYING = "copying"
@@ -45,6 +45,11 @@ object Page {
     const val LOOK = "look"
     const val PAIRING = "pairing"
     const val DEVICE = "device "
+    const val FOLDER = "folder "
+
+    /** Where Back leads to. */
+    fun before(page: String?) = if (page?.startsWith(FOLDER) == true) SAVING else null
+    fun depth(page: String?) = if (page == null) 0 else if (before(page) == null) 1 else 2
 }
 
 /** A short list, which [page] is null for, and one page at a time that opens from it. What's at the top stays there. */
@@ -59,7 +64,7 @@ fun Pages(page: String?, title: (String?) -> String, edges: PaddingValues, feel:
         AnimatedContent(
             page, Modifier.fillMaxWidth().weight(1f),
             transitionSpec = {
-                val way = if (targetState == null) -1 else 1
+                val way = if (Page.depth(targetState) < Page.depth(initialState)) -1 else 1
                 (slideInHorizontally(tween(260)) { way * it / 5 } + fadeIn(tween(200))) togetherWith (slideOutHorizontally(tween(260)) { -way * it / 5 } + fadeOut(tween(110)))
             },
             label = "page",
@@ -75,15 +80,18 @@ fun Pages(page: String?, title: (String?) -> String, edges: PaddingValues, feel:
 @Composable
 fun Rows(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().surface(22.dp, LocalTone.current.card).padding(vertical = 4.dp), content = content)
 
-/** Leads to another page. [value] says how things are now, so that often there's no need to go there. */
+/** Leads to another page. [value] says how things are now, so that often there's no need to go there. [detail] is below the title. */
 @Composable
-fun Goto(title: String, value: String?, feel: Feel, onClick: () -> Unit) {
+fun Goto(title: String, value: String?, feel: Feel, detail: String? = null, onClick: () -> Unit) {
     val tone = LocalTone.current
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button) { feel.press(); onClick() }.heightIn(min = 54.dp).padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f), color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            Text(title, color = tone.ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, color = tone.soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        }
         if (value != null) Text(value, Modifier.widthIn(max = 190.dp).padding(start = 10.dp), color = tone.soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(
             Modifier.padding(start = 12.dp).size(7.dp, 12.dp).drawBehind {
