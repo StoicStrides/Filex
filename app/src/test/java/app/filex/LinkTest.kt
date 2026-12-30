@@ -569,6 +569,25 @@ class LinkTest {
         assertEquals("nothing left behind", 0, b.inbox.list()!!.size)
     }
 
+    @Test fun `a file that's still being saved when it's sent again doesn't come twice`() {
+        val (a, b) = paired()
+        val f = file("film.mkv", 300_000)
+        // On a slow drive, with all of it here already.
+        b.slowSave = 1_500
+        a.on { link.session!!.send(listOf(f)) }
+        until("all there") { b.progress?.doneBytes == 300_000L }
+        a.cut()
+        until("noticed") { a.progress?.finished == true }
+        until("back", 20) { a.ready(true) && b.ready(true) }
+        assertEquals("still being saved", 0, b.saves.get())
+        a.on { assertTrue(link.session!!.send(a.unsent!!)) }
+        until("sent", 40) { a.progress?.outcome == Outcome.DONE }
+        Thread.sleep(500)
+        assertEquals(1, b.saves.get())
+        assertArrayEquals(f.ref as ByteArray, b.saved["film.mkv"])
+        assertEquals("nothing left behind", 0, b.inbox.list()!!.size)
+    }
+
     @Test fun `whatever goes wrong nearby, it ends, and what's called sent is there and right`() {
         hold = 1_500
         val mishaps = listOf<(Phone, Phone) -> Unit>(

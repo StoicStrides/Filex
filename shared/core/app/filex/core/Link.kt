@@ -9,7 +9,6 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -145,6 +144,7 @@ class Link(
     /** From far away: the shorter way there, and whether the person allows that with this one. */
     private val straight: Straight? = null,
     private val goesStraight: () -> Boolean = { false },
+    private val saves: Saves = Saves(),
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -198,7 +198,6 @@ class Link(
     private val agreed = HashSet<String>()
     /** Parcels that the person was asked about, whatever they said. */
     private val askedFor = HashSet<String>()
-    private val savedTags = Collections.synchronizedSet(LinkedHashSet<Long>())
 
     /** Saves files one by one. It outlives a connection, so that the next one knows what was saved. */
     private val saver = ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS, LinkedBlockingQueue()) { Thread(it, "filex-save").apply { isDaemon = true } }
@@ -215,8 +214,8 @@ class Link(
             disk.inbox.listFiles { f -> !f.name.endsWith(PART) && !Basket.isMark(f) && f.name != TAGS || f.lastModified() < old }?.forEach { it.delete() }
             // Also from before Filex was closed, or something could come twice.
             val tags = runCatching { File(disk.inbox, TAGS).readLines().mapNotNull(String::toLongOrNull) }.getOrDefault(emptyList())
-            savedTags += tags.takeLast(MOST_TAGS)
-            if (tags.size > MOST_TAGS * 2) runCatching { File(disk.inbox, TAGS).writeText(tags.takeLast(MOST_TAGS).joinToString("") { "$it\n" }) }
+            saves += tags.takeLast(Saves.MOST)
+            if (tags.size > Saves.MOST * 2) runCatching { File(disk.inbox, TAGS).writeText(tags.takeLast(Saves.MOST).joinToString("") { "$it\n" }) }
         } else {
             disk.inbox.deleteRecursively()
         }
@@ -688,7 +687,7 @@ class Link(
             disk.inbox.listFiles { f -> f.name.endsWith(PART) && Basket.sound(f) > 0 }.orEmpty().sortedByDescending { it.lastModified() }.take(MOST_PARTS).forEach { f ->
                 runCatching { parts.put(JSONObject().put("k", f.name.removeSuffix(PART)).put("b", Basket.sound(f)).put("h", f.inputStream().use { hash(it, Basket.sound(f)).second.hex })) }
             }
-            val saved = JSONArray(synchronized(savedTags) { savedTags.toList() })
+            val saved = JSONArray(saves.all)
             val text = JSONObject().put("p", parts).put("s", saved).toString().toByteArray()
             main { if (conn === this) control.post(HAVE, text) }
         }
@@ -898,7 +897,7 @@ class Link(
         override fun asks(parcel: String) = (far && parcel !in agreed && asks()).also { if (it) asking = parcel }
         private var asking = ""
         override fun knows(parcel: String) = parcel in agreed
-        override fun had(tag: Long) = tag in savedTags
+        override fun had(tag: Long) = tag in saves
         override val describes get() = true
         override fun agreed(parcel: String) {
             saver.execute { disk.begins(parcel) }
@@ -1596,11 +1595,11 @@ class Link(
             val tag = tags.remove(id) ?: meta.tag
             val sure = allowed(meta)
             saver.execute {
-                val ok = runCatching { disk.save(file, sure) }.getOrDefault(false)
-                if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
-                if (ok && tag != 0L) synchronized(savedTags) {
-                    savedTags += tag
-                    if (savedTags.size > MOST_TAGS) savedTags.iterator().run { next(); remove() }
+                // Asked again right here, because when it came for the second time, the first one may still have been on its way to its place.
+                val ok = saves.once(tag) {
+                    runCatching { disk.save(file, sure) }.getOrDefault(false).also { ok ->
+                        if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
+                    }
                 }
                 file.delete()
                 main { if (conn === this) done(ok) }
@@ -1792,7 +1791,6 @@ class Link(
         const val TAGS = "saved"
         private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
         private const val MOST_PARTS = 20
-        private const val MOST_TAGS = 5_000
         private const val FAR_REST_BEAT_MS = 150_000L
         /** Even a slow route through Tor answers sooner than this. */
         private const val CHECK_MS = 10_000L

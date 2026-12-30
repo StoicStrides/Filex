@@ -73,11 +73,12 @@ class Hub(
                     out.onLink(state)
                 }
             },
-            quietMs, direct = true, pairsByItself = false, free = { free(id) },
+            quietMs, direct = true, pairsByItself = false, free = { free(id) }, saves = saves,
         )
     }
 
     private val slots = java.util.concurrent.CopyOnWriteArrayList<Slot>()
+    private val saves = Saves()
     private var next = 1
     private var resting = false
     var running = false
