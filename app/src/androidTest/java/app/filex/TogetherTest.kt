@@ -49,6 +49,8 @@ class TogetherTest {
 
     @Before fun open() {
         Lan.allowLoopback = true
+        // The emulator draws glass without a graphics chip, and falls over now and then.
+        main { setLook(state.value.look.copy(glass = false)) }
         show()
         until("the screen is there") { s.allowed }
         main { readNewsIfAny(); pairPc() }

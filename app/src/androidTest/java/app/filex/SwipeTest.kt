@@ -39,7 +39,11 @@ class SwipeTest {
         while (!f()) if (System.nanoTime() > end) throw AssertionError("never happened: $what, with ${app.engine.state.value.words()}") else Thread.sleep(50)
     }
 
-    @Before fun open() { Lan.allowLoopback = true }
+    @Before fun open() {
+        Lan.allowLoopback = true
+        // The emulator draws glass without a graphics chip, and falls over now and then.
+        main { setLook(state.value.look.copy(glass = false)) }
+    }
     @After fun close() {
         pc.on { hub.stop() }
         main { finish(); clearFiles(); forgetPcs() }
