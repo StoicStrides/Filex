@@ -58,6 +58,10 @@ class HubTest {
         /** How long it takes to read a piece, in milliseconds. */
         @Volatile var pause = 0L
         @Volatile var progress: Progress? = null
+        @Volatile var unsent: List<OutFile>? = null
+        /** How long it takes to put a file in its place, and how often that was done. */
+        @Volatile var slowSave = 0L
+        val saves = java.util.concurrent.atomic.AtomicInteger()
         /** What's there already is left out, and it takes a while to find that out. */
         @Volatile var skips = false
         val hub: Hub = Hub(
@@ -71,7 +75,7 @@ class HubTest {
                     }
                     override val skips get() = this@Pc.skips
                     override fun there(files: List<Msg.Meta>, first: Boolean) = files.map { f -> saved[f.name]?.let { listOf(There(1) { open(it) }) }.orEmpty() }
-                    override fun save(file: File, meta: Msg.Meta): Boolean { saved[meta.name] = file.readBytes(); return true }
+                    override fun save(file: File, meta: Msg.Meta): Boolean { Thread.sleep(slowSave); saves.incrementAndGet(); saved[meta.name] = file.readBytes(); return true }
                 }
             },
             free = { true },
@@ -80,7 +84,7 @@ class HubTest {
                     override fun onLink(state: LinkState) = Unit
                     override fun onBump() = Unit
                     override fun onProgress(progress: Progress) { this@Pc.progress = progress }
-                    override fun onUnsent(unsent: List<OutFile>) = Unit
+                    override fun onUnsent(unsent: List<OutFile>) { this@Pc.unsent = unsent }
                     override fun onPeerStage(stage: Stage?) = Unit
                     override fun onPeerPreview(index: Int, image: ByteArray) = Unit
                     override fun onPeerDrag(position: Float) = Unit
@@ -105,6 +109,32 @@ class HubTest {
             val (x, y) = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { s -> Socket(s.inetAddress, s.localPort).let { it to s.accept() } }
             to.on { hub.attach(end(y), false, computer = true) }
             from.on { hub.attach(end(x), true, computer = true) }
+        }
+    }
+
+    @Test fun `a file that was saved, or still is being saved, doesn't come twice over another connection`() {
+        for (slow in listOf(1_000L, 12_000L)) {
+            val (a, b) = Pc('a', 2_000) to Pc('b', 2_000)
+            val old = Way().connect(a, b)
+            until("connected") { a.ready == 1 && b.ready == 1 }
+            b.slowSave = slow
+            val f = OutFile(ByteArray(300_000) { it.toByte() }, "film.mkv", "", 300_000)
+            // The answer never gets there.
+            a.on { assertTrue(hub.ready.single().link.session!!.send(listOf(f))) }
+            until("all there") { b.progress?.doneBytes == 300_000L }
+            old.dead = true
+            until("noticed", 20) { a.unsent != null && a.ready == 0 }
+            Way().connect(a, b)
+            until("back", 20) { a.ready == 1 && b.ready == 1 }
+            if (slow == 1_000L) until("saved") { b.saves.get() == 1 } else assertEquals("still being saved", 0, b.saves.get())
+            val rest = a.unsent!!
+            assertEquals("it can't know", 1, rest.size)
+            a.progress = null
+            a.on { assertTrue(hub.ready.single().link.session!!.send(rest)) }
+            until("sent", 30) { a.progress?.outcome == app.filex.core.Outcome.DONE }
+            Thread.sleep(300)
+            assertEquals("with $slow ms", 1, b.saves.get())
+            assertArrayEquals(f.ref as ByteArray, b.saved["film.mkv"])
         }
     }
 

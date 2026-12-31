@@ -1,5 +1,11 @@
 package app.filex
 
+import app.filex.core.Grounds
+import app.filex.core.Found
+import app.filex.core.Watch
+import app.filex.core.Entry
+import app.filex.core.Shared
+import app.filex.core.Shelves
 import android.Manifest
 import android.app.ActivityManager
 import android.content.ClipData
@@ -49,6 +55,8 @@ class TogetherTest {
 
     @Before fun open() {
         Lan.allowLoopback = true
+        // The emulator draws glass without a graphics chip, and falls over now and then.
+        main { setLook(state.value.look.copy(glass = false)) }
         show()
         until("the screen is there") { s.allowed }
         main { readNewsIfAny(); pairPc() }
@@ -178,7 +186,7 @@ class TogetherTest {
             return p
         }
         assertEquals(6, send(files, "first").doneFiles)
-        main { setTwice(Twice.SKIP) }
+        main { Kind.entries.forEach { setTwice(it, Twice.SKIP) } }
         Thread.sleep(500)
         try {
             assertEquals("by the date", 0 to 6, send(files, "again").let { it.count to it.already })
@@ -189,7 +197,7 @@ class TogetherTest {
             assertEquals("changed inside", 3 to 3, send(new, "changed").let { it.count to it.already })
             assertEquals("found under its number", 0 to 6, send(new, "changed again").let { it.count to it.already })
         } finally {
-            main { setTwice(Twice.BOTH) }
+            main { Kind.entries.forEach { setTwice(it, Twice.BOTH) } }
             for (r in s.recent.flatMap { it.files }) runCatching { app.contentResolver.delete(android.net.Uri.parse(r.ref), null, null) }
         }
     }
@@ -218,5 +226,90 @@ class TogetherTest {
         shell("input keyevent BACK")
         updates.listFiles()!!.forEach { it.delete() }
         show()
+    }
+
+    @Test fun filesAreGotBothWaysAndPutOnAPage() {
+        val desk = s.computers.single().peer!!
+        val plan = Random.nextBytes(3_000_000)
+        val name = "plan ${System.nanoTime()}.pdf"
+        pc.shares = mapOf(name to plan)
+        pc.on { finder.tell() }
+        until("offered") { s.gets.map { it.first } == listOf(desk) }
+        main { get.open(desk) }
+        until("open") { s.browse?.entries?.singleOrNull()?.name == name }
+        main { get.pick(name); get.get() }
+        until("here") { s.recent.firstOrNull()?.files?.singleOrNull()?.name == name && s.progress?.finished != false }
+        val saved = android.net.Uri.parse(s.recent.first().files.single().ref)
+        assertArrayEquals(plan, app.contentResolver.openInputStream(saved)!!.use { it.readBytes() })
+        app.contentResolver.delete(saved, null, null)
+        main { finish() }
+
+        // The other way round, and nothing before the person here says so.
+        val (photo, bytes) = file("photo.jpg", 700_000)
+        val before = app.engine.shelves
+        app.engine.shelves = object : Shelves {
+            override fun shared(peer: String) = if (Prefs(app).mayGet(peer)) listOf(Shared("c", "Camera")) else emptyList()
+            override fun list(id: String, path: List<String>) = listOf(Entry("photo.jpg", bytes.size.toLong()))
+            override fun collect(id: String, path: List<String>, names: Set<String>) = listOf(OutFile(photo, "photo.jpg", "image/jpeg", bytes.size.toLong()))
+        }
+        try {
+            Thread.sleep(500)
+            assertTrue(pc.offered.isEmpty())
+            main { get.setMayGet(desk, true) }
+            until("offered there") { pc.offered.isNotEmpty() }
+            // Also while Filex isn't on the screen.
+            shell("input keyevent HOME")
+            pc.on { finder.open(offered.keys.single()) }
+            until("open there") { pc.browse?.entries?.size == 1 }
+            pc.on { finder.pick("photo.jpg"); finder.get {} }
+            until("there") { pc.saved["photo.jpg"]?.size == bytes.size }
+            assertArrayEquals(bytes, pc.saved["photo.jpg"])
+            assertEquals("no folder over there, whatever was picked before", "", pc.places["photo.jpg"])
+            until("done") { s.progress?.finished != false && s.queue.isEmpty() }
+        } finally {
+            app.engine.shelves = before
+        }
+        show()
+        until("on the screen") { s.allowed }
+        main { finish(); add(listOf(photo)) }
+        until("chosen") { s.files.size == 1 && !s.adding }
+        main { disarm(); hand() }
+        until("a page") { s.hand?.url != null }
+        val url = java.net.URI(s.hand!!.url!!)
+        fun get(path: String) = java.net.Socket(url.host, url.port).use { it.getOutputStream().write("GET $path HTTP/1.1\r\n\r\n".toByteArray()); it.getInputStream().readBytes() }
+        val got = get(url.path + "/0")
+        assertTrue(String(got, 0, 12) == "HTTP/1.1 200")
+        assertArrayEquals(bytes, got.copyOfRange(got.size - bytes.size, got.size))
+        assertTrue(String(get("/x/0")).startsWith("HTTP/1.1 404"))
+        until("it says so") { s.hand?.taken?.files == 1 }
+        main { unhand() }
+        assertTrue("gone", runCatching { get(url.path) }.isFailure)
+    }
+
+    @Test fun aWatchedFolderSendsWhatsNew() {
+        val desk = s.computers.single().peer!!
+        val (old, _) = file("old.jpg", 1_000)
+        val (photo, bytes) = file("new.jpg", 900_000)
+        val there = java.util.concurrent.ConcurrentHashMap<String, Found>()
+        fun found(uri: Any, name: String, size: Int) { there[name] = Found(OutFile(uri, name, "image/jpeg", size.toLong()), name, 1_000) }
+        val before = app.engine.grounds
+        app.engine.watchMs = 500
+        app.engine.grounds = object : Grounds { override fun look(folder: String) = there.values.toList() }
+        try {
+            found(old, "old.jpg", 1_000)
+            main { adopt(Watch("w", "Camera", "content://x/tree/y", desk)) }
+            Thread.sleep(1_500)
+            shell("input keyevent HOME")
+            found(photo, "new.jpg", bytes.size)
+            until("it got there by itself") { pc.saved["new.jpg"]?.size == bytes.size }
+            assertArrayEquals(bytes, pc.saved["new.jpg"])
+            assertFalse("what was there before stays", pc.saved.containsKey("old.jpg"))
+            until("it says so") { s.watched["w"]?.sent == 1 && s.watched["w"]?.waiting == 0 }
+        } finally {
+            main { watch.stop("w") }
+            app.engine.grounds = before
+        }
+        show()
+        until("on the screen") { s.allowed }
     }
 }

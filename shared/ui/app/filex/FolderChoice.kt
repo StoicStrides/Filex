@@ -48,12 +48,16 @@ fun Going.words(files: List<OutFile>) = spots(files).let { s -> s.singleOrNull()
 
 /** Asks which folder on [other] the files go to: all of them at once, or split up as far as the person likes. */
 @Composable
-fun FolderChoice(other: String, files: List<OutFile>, going: Going, feel: Feel, put: (List<OutFile>, String) -> Unit, done: () -> Unit, most: Dp = 460.dp) {
+fun FolderChoice(title: String, files: List<OutFile>, going: Going, feel: Feel, put: (List<OutFile>, String) -> Unit, done: () -> Unit, most: Dp = 460.dp, back: () -> Unit) {
     val tone = LocalTone.current
     val batches = remember(files) { files.batches() }
     var apart by remember { mutableStateOf(going.spots(files).size > 1) }
+    val split = apart && batches.size > 1
+    val step = { if (split) apart = false else back() }
+    OnBack(go = step)
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-        Text("Where on $other?", Modifier.fillMaxWidth(), color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.fillMaxWidth()) { Corner("Back", feel, step) }
+        Text(title, Modifier.fillMaxWidth(), color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         AnimatedContent(apart, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "apart") { split ->
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
                 val card = Modifier.fillMaxWidth().heightIn(max = most).surface(22.dp, tone.card)

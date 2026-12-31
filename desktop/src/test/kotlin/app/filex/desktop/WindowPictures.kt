@@ -117,12 +117,13 @@ class WindowPictures {
             File(out, "p-recent.png").writeBytes(scene.render(100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
             scene.close()
         }
-        if ('9' !in which) return
-        val scene = ImageComposeScene(480, 2350, Density(1f)) {
-            androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, myName = "DESKTOP-4F2K", places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100), DeskActions(), "0.3.5") {} }
+        if ('9' in which) for ((n, page) in listOf(null, "device n", "saving", "copying", "here", "look", "pairing").withIndex()) {
+            val scene = ImageComposeScene(480, 840, Density(1f)) {
+                androidx.compose.runtime.CompositionLocalProvider(app.filex.LocalTone provides app.filex.Dark) { DeskSettings(DeskState(folder = folder, myName = "DESKTOP-4F2K", places = places, devices = listOf(phone, laptop), people = listOf(nick, mum, Person("l", "Laptop", -3, LinkState.Ready("Laptop", true), computer = true, noAsk = true)), farPossible = true, tor = 100, sharesClips = true, menu = true, startsWithWindows = true), DeskActions(), "0.3.5", page) {} }
+            }
+            for (t in 0..20) scene.render(t * 100_000_000L).close()
+            File(out, "9-settings-$n.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+            scene.close()
         }
-        for (t in 0..20) scene.render(t * 100_000_000L).close()
-        File(out, "9-settings.png").writeBytes(scene.render(2_100_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
-        scene.close()
     }
 }

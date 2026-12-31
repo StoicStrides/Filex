@@ -1,5 +1,27 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[79]
+There's a way back from every step, even while files are on their way. Filex asks before it stops anything.
+Get files lets you choose which of your folders they go into. The usual one is in Settings, under Saving files.
+Watched folders send new files to another device by themselves. Set one up in Settings, under Watched folders. It only ever adds files over there, and never deletes any.
+PC: In a wide window, your devices are on the left, and recent files and watched folders on the right. Drop files right onto a device, or right-click it.
+PC: Settings has its list beside the page. All of this can be turned off in Settings, under Layout, and goes away by itself in a narrow window.
+PC: Keys: Enter to go on, Esc to go back, Ctrl+O for files, Ctrl+Shift+O for a folder, and Ctrl+comma for Settings.
+[77]
+Get files from your other devices, nearby or far away. Choose which folders to share, and with which devices, in Settings under Shared folders. Then Get files is on the home screen of those devices.
+For people without Filex there's a QR code. They scan it on the same Wi-Fi, or your hotspot, and download your files from a page in their browser.
+At most six circles when you choose who files are for. Say whose each device is, on its page in Settings, and all of theirs share one circle. Choose who's always there under Devices, Send screen.
+Devices have a list of their own in Settings, grouped by person, and you can forget just one of them.
+Phone: Add folders of your own, for others to pick when they send you something. They're in Settings, under Saving files.
+Phone: Settings doesn't bounce up and down any more when you flick to the end.
+[74]
+Every folder has its own choice now for files that are there already: keep both, replace or skip. Tap a folder in Settings, under Saving files. They all start with what you had before.
+PC: The right-click menu has Someone else now. It opens Filex with your files, and you pick who gets them.
+When a connection drops at a bad moment, a file no longer ends up saved twice.
+[71]
+Settings are tidied up: one short list, and every device has its own page with everything about it.
+PC: Starting with Windows is more dependable. If something else on the PC has turned it off, Settings says so now.
+PC: Updates don't put a shortcut on the desktop any more. Filex is in the Start menu.
 [69]
 PC: Right-click files or folders in Windows 11 and send them straight to a device. Turn it on in Settings, under Right-click menu, and pick which devices are on it.
 PC: Devices with Don't ask on don't open Filex any more when they send something. It has its own place in Settings now, also for devices that are only nearby.

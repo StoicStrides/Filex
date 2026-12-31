@@ -39,8 +39,8 @@ it, so say yes when it asks the first time. In a folder that you picked yourself
 
 **How many?** Up to 100,000 files at once, like a whole backup.
 
-**Already there?** Files with the same name both stay, and the new one gets a number. In **Settings**, under **When a file is
-already there**, choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
+**Already there?** Files with the same name both stay, and the new one gets a number. Every folder can have its own way with
+them: in **Settings**, under **Saving files**, tap one. Choose **Skip it** to leave out the ones that are exactly the same, for example when you send a whole folder
 again. It goes by the name, the size and the date, and looks inside when only the date is different. **Replace it** leaves those out
 as well, and puts the new version in the place of the old one, once all of it has arrived. Both stay when that can't be, like while
 the old one is open in another program, and two files that arrive together never replace each other. On a phone, Filex can only
@@ -48,8 +48,27 @@ replace what it saved itself, or what's in a folder that you picked. It's up to 
 
 **Glass:** buttons, cards and sheets are drawn like glass that bends the light behind them. When you bump, a pulse runs around
 the edge, and behind it the screen breaks into pieces of glass, differently every time. They fold back as the files go across. **Settings**, under
-**Buttons and cards**, has **Solid** for those who'd rather not. A phone that's saving its battery or getting warm draws simpler
+**Look**, has **Solid** for those who'd rather not. A phone that's saving its battery or getting warm draws simpler
 glass, and a PC without a graphics chip none at all.
+
+**Who it's for:** there are at most six circles. On a device's page in **Settings**, say whose it is, and all of that person's
+devices share one: tap it, then the device. **Devices**, **Send screen** has who always gets a circle. Whoever you sent to last
+fills the rest, and **Everyone else** has all the others.
+
+**Get files** brings something here from another device, nearby or far away. Over there, share the folder first, in **Settings**
+under **Shared folders**, and turn on who may look in it. Nobody can until then. They can look and copy, and never change or
+delete anything. Links that lead out of a shared folder aren't followed, and hidden files aren't shown.
+
+Before you get them, you choose which folder here they go into. The usual one is in **Settings**, under **Saving files**.
+
+**Watched folders** send what's new in a folder to another device, into a folder there. Set one up in **Settings**. What's in
+there already stays where it is, unless you ask for that too. Files go once they're finished and the other device is there, over
+the internet only if you turn that on. It's one way: deleting a file here never deletes it there.
+
+**QR code** is for someone without Filex, like on an iPhone. It puts the files you've chosen on a small page, which they open by
+scanning the code. Both have to be on the same Wi-Fi, or on a hotspot of one of you. The link is random every time, and the page
+is gone when you press **Done**. A browser can't do Filex's encryption, so somebody who runs or listens in on that network could
+see the files: don't use it on public Wi-Fi.
 
 **Recent**, at the top, has what arrived lately, to open it or find its folder. The list stays on that device.
 
@@ -58,8 +77,8 @@ itself. If a device isn't there when it's its turn, the others go first.
 
 Your paired devices also show up by name in Android's share menu. Once files are on their way, Filex can be swiped away.
 
-Every device can have another name: in **Settings**, under **Names**, tap one to change it. The first one is what this
-device is called on the others.
+Every device has its own page in **Settings**, with everything that can be different for it. Tap its name there to change
+it. What this device is called on the others is under **This phone** or **This PC**.
 
 Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colour, thickness, haptics and theme are in **Settings**.
 
@@ -67,20 +86,27 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colou
 
 1. Under **Actions**, download **Filex-Windows** and run the `Filex-Setup.msi` inside it. For a PC with
    an ARM processor, like Snapdragon, take **Filex-Windows-ARM** instead.
-2. On the phone, open **Settings** in Filex and tap **Pair a computer**. Both need the same home network.
+2. On the phone, open **Settings** in Filex, then **Pair another device**, and tap **Pair a computer**. Both need the same home network.
 3. Check that both show the same code.
 
 Drop files on the window to send them to the phone, or choose files on the phone and swipe up.
 They arrive in `Downloads\Filex`. After something arrives it can be moved. Closing the window keeps Filex by the clock, so
 the phone can reach it. When it opens again, it's back at home.
 
-**From the right-click menu:** on Windows 11, turn on **Right-click menu** in Settings, and pick which devices are on it.
-Windows asks once if that's alright. Then right-click files or folders, and choose **Send to…**. If the device isn't there,
+**In a wide window**, your devices are on the left. Drop files right onto one, or right-click it for more. Recent files and
+watched folders are on the right. A narrow window has only the middle. **Layout** in Settings turns each of these off.
+
+**Keys:** Enter goes on, Esc goes back, Ctrl+O chooses files, Ctrl+Shift+O a folder, Ctrl+V pastes, and Ctrl+comma opens Settings.
+
+**From the right-click menu:** on Windows 11, turn on **Right-click menu** in Settings, under **This PC**. Each device's
+page says whether it's on there.
+Windows asks once if that's alright. Then right-click files or folders, and choose **Send to…**. **Someone else** opens
+Filex with them, to pick who gets them. If the device isn't there,
 they wait for it.
 
 A phone can be connected to several computers at once, and picks which one to send to.
 
-**Without opening Filex:** in Settings on the phone, set **When Filex is closed** to **Stay connected**. On the
+**Without opening Filex:** in Settings on the phone, under **Computers**, set **When Filex is closed** to **Stay connected**. On the
 PC, Filex can start along with Windows.
 
 **From one PC to another:** in Settings, click **Pair another PC** on both, and check that both show the same code.
@@ -91,8 +117,9 @@ Settings, on either, choose **Copy connections**, the device that gets them, and
 is asked once. Whoever isn't there is asked the next time. The device in between passes on what the two need to agree on a
 secret, but can't work it out.
 
-**Where files go:** in Settings on the PC, add folders like "Memories" or "Uni work", and turn on who can pick one. When
-one of those devices picks this PC, nearby or far away and even while it's off, it asks which folder the files go to: all of
+**Where files go:** in Settings on the PC or the phone, under **Saving files**, add folders like "Memories" or "Uni work". On a device's
+page, turn on **Can pick a folder**. When
+one of those devices picks this one, nearby or far away and even while it's off, it asks which folder the files go to: all of
 them at once, or split up by type, by format or one by one. It starts with what was picked the last time, and only sees the
 names. If a folder is on a drive that isn't there, the files go to the usual one.
 
@@ -100,8 +127,8 @@ names. If a folder is on a drive that isn't there, the files go to the usual one
 on either. Text goes as a small file, with **Copy** next to it where it arrives. Nothing that's marked as private, like a
 password from a password manager, can be pasted.
 
-**Copy and paste:** in Settings on the PC, choose **Send text** or **Send everything**, which also takes pictures, and files
-up to 100 MB. Another PC needs the same setting. Below it, turn off any device that shouldn't get it. On the phone, text and
+**Copy and paste:** in Settings on the PC, choose **Text** or **Everything**, which also takes pictures, and files
+up to 100 MB. Another PC needs the same setting. A device that shouldn't get it can be turned off on its page. On the phone, text and
 pictures can be pasted, and files are saved. The other way takes one tap,
 because Android doesn't let apps read the clipboard in the background: use the **Send clipboard** tile, or
 select text and choose **Send to PC**. It can also go whenever you open Filex, if you turn that on in the phone's settings.
@@ -109,7 +136,7 @@ What password managers mark as private is never sent from the PC.
 
 ## Far away
 
-For any phone or PC that you've paired nearby: in **Settings**, under **Far away**, turn each other on, on both devices.
+For any phone or PC that you've paired nearby: in **Settings**, on its page, turn on **Far away**, on both devices.
 
 **Never been in the same place?** Click **Pair far away** in Settings on both. One of you sends the other the code on
 the screen, and the other types it in. Then call each other: if you both see the same number, say yes. A code works
@@ -123,7 +150,7 @@ no server. Both phones work out a private address from the secret that they agre
 Tor's relays pass everything on, but they can't read it or tell who it's from and for. Files are split over
 seven routes at once, which reaches about 5 MB/s when both internet connections allow it.
 
-**Direct** is faster. Turn it on for each other, below the name in Settings. The two devices still find each other through
+**Direct** is faster. Turn it on for each other, below Far away. The two devices still find each other through
 Tor, but then one of them asks the router at home for a way in, and the files go straight there, encrypted as always. You can
 see each other's internet address then, which gives away the provider and roughly the area. It takes one router that has UPnP
 or NAT-PMP turned on, at either end. If Windows asks, allow Filex. Whenever it isn't possible, everything goes through Tor.
@@ -152,7 +179,9 @@ can be reached while Filex is running. On Windows, Tor is the Tor Project's own 
 - Android shows a network permission because even a direct link between two phones needs it.
   `WifiDirect.kt` and `Lan.kt` refuse addresses on the internet, and `TorNode.kt` only talks to Tor on the
   device itself, which is set to refuse everything but private addresses.
-- Everything between the phones is encrypted. The announcement that lets them find each other is a
+- The page behind a **QR code** is the one thing that isn't encrypted. It only exists while the code is on the screen, only on
+  the network that you're on, and only for whoever has the link.
+- Everything else between devices is encrypted. The announcement that lets them find each other is a
   random number that changes each time Filex starts.
 
 - The phone app asks to see your photos and where they were taken, only to show them behind the **Photos** button and to pass

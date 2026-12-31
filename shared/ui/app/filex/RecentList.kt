@@ -75,7 +75,7 @@ fun RecentList(all: List<Recent>, feel: Feel, open: (Kept) -> String?, folder: (
 
 private fun Kept.verb() = if (name.endsWith(".apk", true) || name.endsWith(".msi", true)) "Install" else "Open"
 
-internal fun whenWas(at: Long, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+fun whenWas(at: Long, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): String {
     val t = Instant.ofEpochMilli(at).atZone(zone)
     val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(t)
     return when (t.toLocalDate()) {

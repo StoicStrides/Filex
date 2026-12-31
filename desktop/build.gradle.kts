@@ -50,7 +50,8 @@ compose.desktop.application {
             // Installs for this person only, so it doesn't need an administrator.
             perUserInstall = true
             menu = true
-            shortcut = true
+            // One on the desktop would come back with every update.
+            shortcut = false
             // Lets a newer version replace the one that's installed. Must never change.
             upgradeUuid = "5d0c7f0e-2d5b-4a0c-9a53-6a7c1f6e8b21"
         }

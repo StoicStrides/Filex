@@ -1,10 +1,18 @@
 package app.filex.desktop
 
+import androidx.compose.ui.input.key.isShiftPressed
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.window.WindowPlacement
+import app.filex.WaysBack
+import app.filex.WatchActions
+import app.filex.GetActions
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -20,7 +28,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.key as pressed
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -82,7 +90,8 @@ fun main(args: Array<String>) {
     // Opening Filex again brings the running one to the front. The lock goes when the program does.
     val lock = RandomAccessFile(File(home, "lock"), "rw").channel.tryLock()
     if (lock == null) {
-        show.createNewFile()
+        // Windows starts it in the background, which is no reason to open the one that's running.
+        if ("--quiet" !in args) show.createNewFile()
         return
     }
     show.delete()
@@ -135,8 +144,10 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
     var visit by remember { mutableStateOf(0) }
     val menu = remember { RightClick(home) }
     val room = remember { GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }
+    // As big as the person left it, if that still fits.
+    val before = remember { desk.store.window }
     val place = rememberWindowState(
-        width = 480.dp, height = minOf(840, room.height - 40).dp, position = WindowPosition(androidx.compose.ui.Alignment.Center),
+        width = (before?.first ?: 480).coerceIn(400, maxOf(400, room.width)).dp, height = (before?.second ?: 840).coerceIn(560, maxOf(560, room.height - 40)).dp, position = WindowPosition(androidx.compose.ui.Alignment.Center),
     )
     val s = desk.state
     // Windows shuts down, or an update is about to replace Filex.
@@ -171,7 +182,11 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         while (true) {
             delay(700)
             if (show.delete()) bringBack()
-            menu.take().forEach { (peer, files) -> desk.sendTo(peer, files) }
+            menu.take().forEach { (peer, files) ->
+                desk.sendTo(peer, files)
+                // Not behind the settings.
+                visit++
+            }
             // The same as a click on the button, for the build to try it out.
             if (update.delete()) desk.update()
             if (quit.delete() && desk.mayQuit()) quit()
@@ -181,12 +196,24 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
             }
         }
     }
-    Tray(
+    // While someone is still signing in, Windows can be too busy to take the icon, and doesn't say so. So it's put there again.
+    var icons by remember { mutableStateOf(0) }
+    if (quiet) LaunchedEffect(Unit) {
+        for (wait in listOf(15_000L, 45_000L)) {
+            delay(wait)
+            icons++
+        }
+    }
+    key(icons) { Tray(
         icon, tray, tooltip = "Filex" + if (s.names.isEmpty()) "" else ", connected to ${s.names.list()}", onAction = ::bringBack,
     ) {
         Item("Open Filex", onClick = ::bringBack)
         Item("Quit") { if (desk.mayQuit()) quit() }
-    }
+    } }
+    val ways = remember { WaysBack() }
+    // Set below, once there's a window to put them in front of.
+    var choose by remember { mutableStateOf({}) }
+    var chooseFolder by remember { mutableStateOf({}) }
     Window(
         onCloseRequest = {
             if (!desk.state.staysOpen) {
@@ -205,7 +232,7 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         state = place, visible = visible, title = "Filex", icon = icon,
         onPreviewKeyEvent = { e ->
             // Files copied in Explorer can be pasted.
-            if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V) {
+            if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.pressed == Key.V) {
                 val copied = runCatching { filesIn(Toolkit.getDefaultToolkit().systemClipboard.getContents(null)) }.getOrDefault(emptyList())
                 desk.add(copied)
                 copied.isNotEmpty()
@@ -215,12 +242,24 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         },
         onKeyEvent = { e ->
             // And so can everything else. A field that someone types in gets it first.
-            (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.V).also { if (it) desk.paste() }
+            fun ctrl(key: Key, shift: Boolean = false) = e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.isShiftPressed == shift && e.pressed == key
+            if (e.type == KeyEventType.KeyDown && e.pressed == Key.Escape) ways.go()
+            else if (e.type == KeyEventType.KeyDown && (e.pressed == Key.Enter || e.pressed == Key.NumPadEnter)) ways.on?.invoke() != null
+            else if (ctrl(Key.O)) true.also { choose() }
+            else if (ctrl(Key.O, shift = true)) true.also { chooseFolder() }
+            else if (ctrl(Key.Comma)) ways.settings?.invoke() != null
+            else (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.pressed == Key.V).also { if (it) desk.paste() }
         },
     ) {
         LaunchedEffect(Unit) {
             window.minimumSize = Dimension(400, 560)
             window.feelFingers()
+        }
+        LaunchedEffect(Unit) {
+            snapshotFlow { place.size.takeIf { place.placement == WindowPlacement.Floating && !place.isMinimized } }.collectLatest { size ->
+                delay(800)
+                if (size != null) desk.store.window = size.width.value.toInt() to size.height.value.toInt()
+            }
         }
         LaunchedEffect(wanted) {
             if (wanted == 0) return@LaunchedEffect
@@ -250,13 +289,7 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
         val act = remember {
             fun openFile(f: File) = openLike(f) { SwingUtilities.invokeLater { desk.cantOpen(f.name) } }
             DeskActions(
-                choose = {
-                    desk.add(
-                        // It opens where the person was the last time.
-                        windowsPick(window, "Choose files to send", "Choose", null, many = true, folders = false)
-                            ?: FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }.files.toList(),
-                    )
-                },
+                choose = { desk.add(pickFiles(window)) },
                 chooseFolder = { pickFolders(window, desk.state.folder, "Choose folders to send", "Choose").takeIf { it.isNotEmpty() }?.let(desk::add) },
                 clear = desk::clear, drag = desk::drag, send = desk::send, cancel = desk::cancel, finish = desk::finish,
                 answerCode = desk::answerCode, tryAddress = desk::tryAddress, pairNew = { desk.pairNew() }, pairPc = { desk.pairNew(computer = true) },
@@ -265,6 +298,12 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
                 setLook = desk::setLook, setStaysOpen = desk::setStaysOpen,
                 setSharesClips = desk::setSharesClips, setStartsWithWindows = desk::setStartsWithWindows, setMenu = desk::setMenu, setOnMenu = desk::setOnMenu,
                 pickFolder = { pickFolder(window, desk.state.folder, "Save files in", "Use this folder")?.let(desk::setFolder) },
+                get = desk.get.run { GetActions(open, into, enter, back, pick, get, again, put, close, { pickFolder(window, desk.state.folder, "Share a folder", "Share this folder")?.let(desk::share) }, unshare, setMayGet) },
+                hand = desk::hand, unhand = desk::unhand, setFront = desk::setFront, forget = desk::forget,
+                watch = desk.watch.run { WatchActions({ pickFolder(window, desk.state.folder, "Watch a folder", "Watch this folder")?.let(desk::watch) }, set, stop, everything) },
+                setInto = desk::setInto, setSides = desk::setSides, dropOn = desk::dropOn,
+                sendFiles = { peer -> pickFiles(window).takeIf { it.isNotEmpty() }?.let { desk.dropOn(peer, it) } },
+                sendFolder = { peer -> pickFolders(window, desk.state.folder, "Choose folders to send", "Choose").takeIf { it.isNotEmpty() }?.let { desk.dropOn(peer, it) } },
                 addPlace = { pickFolder(window, desk.state.folder, "Add a folder", "Use this folder")?.let(desk::addPlace) },
                 renamePlace = desk::renamePlace, removePlace = desk::removePlace, setMayPick = desk::setMayPick, putIn = desk::putIn, settle = desk::settle, call = desk::call,
                 move = { to -> (to?.let { it.spot.name to it.folder } ?: pickFolder(window, desk.state.folder, "Move to", "Move here")?.let { it.name to it })?.let { (name, folder) -> desk.move(name, folder) } },
@@ -275,15 +314,16 @@ private fun run(desk: Desk, home: File, show: File, quit: File, update: File, qu
                 showFolder = { showLike(desk.state.received.lastOrNull()?.let { it.folder ?: it.file } ?: desk.state.folder) },
             )
         }
+        LaunchedEffect(act) { choose = { if (ways.idle) act.choose() }; chooseFolder = { if (ways.idle) act.chooseFolder() } }
         Box(Modifier.fillMaxSize().dragAndDropTarget({ e -> e.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }, drop)) {
-            DeskScreen(s, act, over, version, fast, visit) { desk.peerDrag.floatValue }
+            DeskScreen(s, act, over, version, fast, visit, ways) { desk.peerDrag.floatValue }
         }
     }
 }
 
-private fun filesIn(t: Transferable?): List<File> =
-    if (t?.isDataFlavorSupported(DataFlavor.javaFileListFlavor) != true) emptyList()
-    else (t.getTransferData(DataFlavor.javaFileListFlavor) as List<*>).filterIsInstance<File>()
+/** It opens where the person was the last time. */
+private fun pickFiles(window: Frame): List<File> = windowsPick(window, "Choose files to send", "Choose", null, many = true, folders = false)
+    ?: FileDialog(window, "Choose files to send", FileDialog.LOAD).apply { isMultipleMode = true; isVisible = true }.files.toList()
 
 private fun pickFolder(window: Frame, now: File, title: String, yes: String) = pickFolders(window, now, title, yes, many = false).firstOrNull()
 

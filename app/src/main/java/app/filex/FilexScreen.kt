@@ -1,5 +1,6 @@
 package app.filex
 
+import androidx.compose.runtime.DisposableEffect
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -102,11 +103,25 @@ class Actions(
     /** Saves the same kind of thing there from now on. */
     val alwaysThere: () -> Unit = {},
     val pickPlace: (Kind) -> Unit = {},
+    /** The person's own folders, that others can pick from, and who those others are. */
+    val addOwn: () -> Unit = {},
+    val renameOwn: (String, String) -> Unit = { _, _ -> },
+    val setOwnTwice: (String, Twice) -> Unit = { _, _ -> },
+    val removeOwn: (String) -> Unit = {},
+    val setMayPick: (String, Boolean) -> Unit = { _, _ -> },
     /** Sends some of the files to a folder on the computer, and goes on once that's done, or back to it. */
     val putIn: (List<OutFile>, String) -> Unit = { _, _ -> },
     val settle: (Boolean) -> Unit = {},
     /** Gives a device another name, or this one when there's no device. */
     val call: (String?, String) -> Unit = { _, _ -> },
+    val get: GetActions = GetActions(),
+    /** Shows a code that leads to a page with the chosen files, on the other network if it says so. */
+    val hand: (Boolean) -> Unit = {},
+    val unhand: () -> Unit = {},
+    val setFront: (Front) -> Unit = {},
+    val watch: WatchActions = WatchActions(),
+    val setInto: (String) -> Unit = {},
+    val forget: (String) -> Unit = {},
     val resetPlace: (Kind) -> Unit = {},
     val clearFiles: () -> Unit = {},
     /** Shows the files on both phones, ready to swipe, without a bump. */
@@ -163,7 +178,7 @@ class Actions(
     val readNews: () -> Unit = {},
     /** Whether a download for every device is for updating them, or just a file. */
     val passOn: (Boolean) -> Unit = {},
-    val setTwice: (Twice) -> Unit = {},
+    val setTwice: (Kind, Twice) -> Unit = { _, _ -> },
     /** Connects one device with others that this one is paired with, or stops that, and answers when another device asks. */
     val copyTo: (String, List<String>) -> Unit = { _, _ -> },
     val stopCopying: () -> Unit = {},
@@ -188,7 +203,7 @@ fun FilexScreen(s: UiState, act: Actions, peerDrag: () -> Float = { 1000f }) {
     val busy = s.scene == Scene.SENDING || s.scene == Scene.GETTING || s.scene == Scene.SHARING || s.scene == Scene.GATHERING || s.scene == Scene.PEER_ARMED
     val clock = rememberClock(busy, s, LocalWindowInfo.current.isWindowFocused)
     MaterialTheme(scheme) {
-        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors) {
+        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors, LocalBack provides { on, go -> BackHandler(on, go) }) {
             Box(Modifier.fillMaxSize().stirs(clock)) { Stage(s, act, peerDrag) }
         }
     }
@@ -203,7 +218,45 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var recent by rememberSaveable { mutableStateOf(false) }
     var queue by rememberSaveable { mutableStateOf(false) }
+    var getting by rememberSaveable { mutableStateOf(false) }
+    // Everyone below each other, and the person whose devices have the circles.
+    var everyone by rememberSaveable { mutableStateOf(false) }
+    var inside by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(s.choosing) { if (!s.choosing) { everyone = false; inside = null } }
+    val aim: (Target) -> Unit = { t ->
+        when {
+            t.person -> inside = t.peer
+            t.id == Target.MORE -> everyone = true
+            t.id == Target.SEVERAL -> act.gather()
+            t.id == Target.CODE -> act.hand(false)
+            t.id == Engine.PHONE -> act.arm()
+            else -> act.armPc(t.id)
+        }
+    }
     val moving = scene == Scene.SENDING || scene == Scene.GETTING
+    // Someone wants to choose another folder, and can still leave it as it is.
+    var changing by rememberSaveable { mutableStateOf(false) }
+    var stopping by rememberSaveable { mutableStateOf(false) }
+    // Once it has really stopped, there's nothing to say about that.
+    var stopped by remember { mutableStateOf(false) }
+    LaunchedEffect(scene) {
+        if (!moving) stopping = false
+        if (stopped && !moving) {
+            stopped = false
+            if (scene == Scene.TROUBLE || scene == Scene.GOT) act.finish()
+        }
+    }
+    val back: (() -> Unit)? = when (scene) {
+        Scene.CHOSEN -> ({ if (inside != null) inside = null else act.clearFiles() })
+        Scene.SEARCHING -> if (s.choosing) act.clearFiles else null
+        Scene.ARMED -> ({ if (s.picks) { changing = false; act.settle(false) } else act.disarm() })
+        Scene.SENDING, Scene.GETTING -> ({ stopping = true })
+        Scene.SENT, Scene.GOT, Scene.TROUBLE -> act.finish.takeIf { s.moving == null }
+        Scene.GATHERING, Scene.SHARED -> act.disperse
+        Scene.MEET -> act.stopMeeting
+        Scene.PAIR_PC -> act.stopPairingPc
+        else -> null
+    }
     LaunchedEffect(moving) { if (!moving) queue = false }
     val theirs = scene == Scene.PEER_ARMED || scene == Scene.ASKED || scene == Scene.GETTING || scene == Scene.GOT
     // The sender's colours flow into the phone that receives.
@@ -217,7 +270,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
         val fit = (maxHeight.value / 880f).coerceIn(0.6f, 1.1f)
-        val targets = if (s.choosing) s.targets else emptyList()
+        val targets = if (s.choosing) circles(s.targets, s.front, inside, several = true).shown else emptyList()
         // Lower down while there are names above it.
         val stops = s.stops
         val above = if (scene == Scene.GATHERING || scene == Scene.SHARING) s.friends.size else if (s.choosing) targets.size else if (scene == Scene.SENDING && stops.isNotEmpty()) stops.size else -1
@@ -370,13 +423,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 }
                 if (scene == Scene.GATHERING || scene == Scene.SHARING || scene == Scene.SHARED) Friends(s.friends, colors, act.feel, scene == Scene.GATHERING, rest / high, act.tap)
                 IntoFolders(scene == Scene.SENDING || scene == Scene.GETTING, stops, colors, into, if (scene == Scene.SENDING) 0.185f else 0.49f)
-                if (s.choosing) Targets(targets, colors, act.feel) { id ->
-                    when (id) {
-                        Engine.PHONE -> act.arm()
-                        Target.SEVERAL -> act.gather()
-                        else -> act.armPc(id)
-                    }
-                }
+                if (s.choosing) Targets(targets, colors, act.feel, aim)
                 if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.SHARED && scene != Scene.CODE && scene != Scene.PAIR_PC && scene != Scene.MEET) key(s.cardsKey) {
                     Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, act.feel)
                 }
@@ -384,6 +431,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         ) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                    if (back != null) Corner("Back", act.feel, back)
                     Text(
                         linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp, fontWeight = FontWeight.Medium,
@@ -396,20 +444,40 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 if (scene == Scene.GOT) Arrived(s, act)
                 if (scene == Scene.IDLE || scene == Scene.SEARCHING && s.queue.isNotEmpty() || scene == Scene.CHOSEN) Waiting(s, act)
                 Spacer(Modifier.height(22.dp))
-                Controls(s, scene, act, { queue = true }) { launchFiles(-high) }
+                Controls(s, scene, act, { changing = true; act.settle(false) }, { queue = true }, { if (s.gets.size == 1) act.get.open(s.gets[0].first) else getting = true }) { launchFiles(-high) }
                 Spacer(Modifier.height(14.dp))
             }
         }
     }
-    BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else if (s.moving == null) act.finish() }
-    BackHandler(scene == Scene.MEET, act.stopMeeting)
-    BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
+    BackHandler(back != null) { back?.invoke() }
+    val over = Modifier.safeDrawingPadding()
+    fun slideIn() = slideInVertically { it / 4 } + fadeIn()
+    fun slideOut() = slideOutVertically { it / 4 } + fadeOut()
+    BackHandler(everyone) { everyone = false }
+    AnimatedVisibility(everyone && s.choosing, enter = slideIn(), exit = slideOut()) {
+        Everyone(s.targets, s.front, act.feel, over, { everyone = false; act.gather() }, { everyone = false; act.hand(false) }, { everyone = false }) { id -> everyone = false; if (id == Engine.PHONE) act.arm() else act.armPc(id) }
+    }
+    // The device is picked first, unless there's only one.
+    LaunchedEffect(s.browse != null) { if (s.browse != null) getting = false }
+    val looks = s.browse != null || getting && s.gets.isNotEmpty()
+    BackHandler(looks) { if (s.browse == null) getting = false else act.get.back() }
+    AnimatedVisibility(looks && scene != Scene.CODE && scene != Scene.ASKED, enter = slideIn(), exit = slideOut()) { GetSheet(s.browse, s.gets, act.feel, act.get, over) { getting = false; act.get.close() } }
+    val hand = remember { mutableStateOf(s.hand) }.also { if (s.hand != null) it.value = s.hand }.value
+    BackHandler(s.hand != null, act.unhand)
+    AnimatedVisibility(s.hand != null, enter = slideIn(), exit = slideOut()) {
+        val view = LocalView.current
+        DisposableEffect(Unit) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
+        hand?.let { CodeSheet(it, null, act.feel, over, { act.hand(hand.url != null) }, act.unhand) }
+    }
     if (settings) Settings(s, act) { settings = false }
-    if (s.asksFolder) Where(s, act)
+    if (s.asksFolder) Where(s, act) { if (changing) act.settle(true) else act.disarm() }
+    AnimatedVisibility(stopping && moving, enter = slideIn(), exit = slideOut()) {
+        Stopping(scene == Scene.SENDING, act.feel, over, { stopping = false }) { stopping = false; stopped = true; act.cancel() }
+    }
     val queues = queue && moving || s.next != null
     BackHandler(queues) { if (s.next != null) act.queue.clear() else queue = false }
     AnimatedVisibility(queues, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
-        QueueSheet(s.queue, s.next, s.nextGoing, s.targets.filter { it.id != Target.SEVERAL }, { s.near(it) != null }, act.feel, act.queue, Modifier.safeDrawingPadding(), { queue = false }) {
+        QueueSheet(s.queue, s.next, s.nextGoing, s.targets, { s.near(it) != null }, act.feel, act.queue, Modifier.safeDrawingPadding(), { queue = false }) {
             Kinds(s, act, main = true)
         }
     }
@@ -535,7 +603,7 @@ private fun Waiting(s: UiState, act: Actions) {
 }
 
 @Composable
-private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, launchFiles: () -> Unit) {
+private fun Controls(s: UiState, scene: Scene, act: Actions, change: () -> Unit, queue: () -> Unit, gets: () -> Unit, launchFiles: () -> Unit) {
     val feel = act.feel
     // Goes back to how it was once something has been added.
     var adding by rememberSaveable(s.files.size) { mutableStateOf(false) }
@@ -550,9 +618,8 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
                 Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
-                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", feel) { act.settle(false) }
+                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", feel, change)
                 SwipeHint(feel, launchFiles)
-                Quiet("Not now", feel, act.disarm)
             }
             Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, s.trouble, feel, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
@@ -588,11 +655,8 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
                 Big("Not now", feel, main = false, onClick = act.finish)
             }
             else -> AnimatedContent(s.files.isEmpty() || adding, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "add") { kinds ->
-                if (kinds) Kinds(s, act, main = s.files.isEmpty())
-                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) { Big("Clear", feel, main = false, onClick = act.clearFiles) }
-                    Box(Modifier.weight(1f)) { Big("Add more", feel, main = false) { adding = true } }
-                }
+                if (kinds) Kinds(s, act, main = s.files.isEmpty(), gets.takeIf { s.files.isEmpty() && s.gets.isNotEmpty() })
+                else Big("Add more", feel, main = false) { adding = true }
             }
         }
     }
@@ -600,13 +664,16 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
 
 /** What there is to choose from. */
 @Composable
-private fun Kinds(s: UiState, act: Actions, main: Boolean) = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun Kinds(s: UiState, act: Actions, main: Boolean, gets: (() -> Unit)? = null) = Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { Big("Photos", act.feel, main = main, onClick = act.pickMedia) }
         Box(Modifier.weight(1f)) { Big("Files", act.feel, main = false, onClick = act.pickFiles) }
         Box(Modifier.weight(1f)) { Big("Folder", act.feel, main = false, onClick = act.pickFolder) }
     }
-    if (s.pastes) Quiet("Paste", act.feel, act.paste)
+    if (s.pastes || gets != null) Row {
+        if (s.pastes) Quiet("Paste", act.feel, act.paste)
+        if (gets != null) Quiet("Get files", act.feel, gets)
+    }
 }
 
 @Composable

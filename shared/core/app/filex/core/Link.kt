@@ -9,7 +9,6 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -145,6 +144,7 @@ class Link(
     /** From far away: the shorter way there, and whether the person allows that with this one. */
     private val straight: Straight? = null,
     private val goesStraight: () -> Boolean = { false },
+    private val saves: Saves = Saves(),
 ) {
     interface Events {
         fun onLink(state: LinkState)
@@ -166,6 +166,7 @@ class Link(
         fun onPeerGoods(data: ByteArray) = Unit
         /** For [Introducer]. */
         fun onPeerHello(data: ByteArray) = Unit
+        fun onPeerFinds(data: ByteArray) = Unit
         /** From far away: whether files go straight to the other device, instead of through Tor. */
         fun onStraight(on: Boolean) = Unit
         /** From far away: files that the other person would like to send, or null when they don't any more. */
@@ -196,9 +197,10 @@ class Link(
 
     /** Parcels that the person has said yes to, and files that were saved from them. */
     private val agreed = HashSet<String>()
+    /** What this device asked for itself. See [Finder]. */
+    private val expected = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     /** Parcels that the person was asked about, whatever they said. */
     private val askedFor = HashSet<String>()
-    private val savedTags = Collections.synchronizedSet(LinkedHashSet<Long>())
 
     /** Saves files one by one. It outlives a connection, so that the next one knows what was saved. */
     private val saver = ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS, LinkedBlockingQueue()) { Thread(it, "filex-save").apply { isDaemon = true } }
@@ -215,8 +217,8 @@ class Link(
             disk.inbox.listFiles { f -> !f.name.endsWith(PART) && !Basket.isMark(f) && f.name != TAGS || f.lastModified() < old }?.forEach { it.delete() }
             // Also from before Filex was closed, or something could come twice.
             val tags = runCatching { File(disk.inbox, TAGS).readLines().mapNotNull(String::toLongOrNull) }.getOrDefault(emptyList())
-            savedTags += tags.takeLast(MOST_TAGS)
-            if (tags.size > MOST_TAGS * 2) runCatching { File(disk.inbox, TAGS).writeText(tags.takeLast(MOST_TAGS).joinToString("") { "$it\n" }) }
+            saves += tags.takeLast(Saves.MOST)
+            if (tags.size > Saves.MOST * 2) runCatching { File(disk.inbox, TAGS).writeText(tags.takeLast(Saves.MOST).joinToString("") { "$it\n" }) }
         } else {
             disk.inbox.deleteRecursively()
         }
@@ -238,6 +240,9 @@ class Link(
     }
 
     /** Ends this connection, and goes back to waiting for one. */
+    /** Whether it goes a long way, so anything nearer is better. */
+    val isFar get() = far
+
     fun disconnect() {
         conn?.let(::drop)
     }
@@ -277,6 +282,19 @@ class Link(
 
     /** Something about pairing with others, for [Introducer] on the other device. */
     fun passHello(data: ByteArray) { conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.pass(HELLO, data) {} }
+
+    /** Something about getting files, for [Finder] on the other device. */
+    fun passFinds(data: ByteArray) { conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.pass(FINDS, data) {} }
+
+    /** Places that the person here picked for files that they asked for, so those may go there. */
+    private val picked = java.util.Collections.synchronizedSet(HashSet<String>())
+    fun welcome(places: List<String>) { picked += places }
+
+    /** This parcel was asked for here, so nobody has to say yes to it. */
+    fun expect(parcel: String) {
+        expected += parcel
+        synchronized(expected) { while (expected.size > 50) expected.remove(expected.first()) }
+    }
 
     /** A picture or files from the clipboard, for [Carrier] on the other device. False when that isn't connected. */
     fun passGoods(data: ByteArray, sent: () -> Unit = {}): Boolean {
@@ -688,7 +706,7 @@ class Link(
             disk.inbox.listFiles { f -> f.name.endsWith(PART) && Basket.sound(f) > 0 }.orEmpty().sortedByDescending { it.lastModified() }.take(MOST_PARTS).forEach { f ->
                 runCatching { parts.put(JSONObject().put("k", f.name.removeSuffix(PART)).put("b", Basket.sound(f)).put("h", f.inputStream().use { hash(it, Basket.sound(f)).second.hex })) }
             }
-            val saved = JSONArray(synchronized(savedTags) { savedTags.toList() })
+            val saved = JSONArray(saves.all)
             val text = JSONObject().put("p", parts).put("s", saved).toString().toByteArray()
             main { if (conn === this) control.post(HAVE, text) }
         }
@@ -778,6 +796,7 @@ class Link(
                     STRAIGHT -> onStraight(data)
                     GOODS -> events.onPeerGoods(data)
                     HELLO -> events.onPeerHello(data)
+                    FINDS -> events.onPeerFinds(data)
                     THERE -> if (data.size > 1) onThere(data)
                     STAGE -> events.onPeerStage(decodeStage(data))
                     PREVIEW -> if (data.size in 2..MAX_PREVIEW + 1) events.onPeerPreview(data[0].toInt(), data.copyOfRange(1, data.size))
@@ -895,10 +914,10 @@ class Link(
             events.onAsked(ask?.copy(again = !askedFor.add(asking)))
             expect(ask?.bytes ?: 0)
         }
-        override fun asks(parcel: String) = (far && parcel !in agreed && asks()).also { if (it) asking = parcel }
+        override fun asks(parcel: String) = (far && parcel !in agreed && parcel !in expected && asks()).also { if (it) asking = parcel }
         private var asking = ""
         override fun knows(parcel: String) = parcel in agreed
-        override fun had(tag: Long) = tag in savedTags
+        override fun had(tag: Long) = tag in saves
         override val describes get() = true
         override fun agreed(parcel: String) {
             saver.execute { disk.begins(parcel) }
@@ -1512,7 +1531,7 @@ class Link(
             when (data[0]) {
                 ASK -> {
                     // Whoever has to be let in first doesn't get to know what's here before that.
-                    if (far && asks() && j.optString("p") !in agreed || !disk.skips) return control.post(THERE, byteArrayOf(ANSWER) + JSONObject().put("r", round).put("w", true).toString().toByteArray())
+                    if (far && asks() && j.optString("p").let { it !in agreed && it !in expected } || !disk.skips) return control.post(THERE, byteArrayOf(ANSWER) + JSONObject().put("r", round).put("w", true).toString().toByteArray())
                     val from = j.optInt("i")
                     val all = j.optJSONArray("f") ?: return
                     val metas = List(minOf(all.length(), BATCH)) { n ->
@@ -1589,18 +1608,18 @@ class Link(
         }
 
         /** Only where this device lets that one put things. */
-        private fun allowed(meta: Msg.Meta) = if (meta.place.isEmpty() || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
+        private fun allowed(meta: Msg.Meta) = if (meta.place.isEmpty() || meta.place in picked || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
 
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
             val file = arrived.remove(id) ?: return done(false)
             val tag = tags.remove(id) ?: meta.tag
             val sure = allowed(meta)
             saver.execute {
-                val ok = runCatching { disk.save(file, sure) }.getOrDefault(false)
-                if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
-                if (ok && tag != 0L) synchronized(savedTags) {
-                    savedTags += tag
-                    if (savedTags.size > MOST_TAGS) savedTags.iterator().run { next(); remove() }
+                // Asked again right here, because when it came for the second time, the first one may still have been on its way to its place.
+                val ok = saves.once(tag) {
+                    runCatching { disk.save(file, sure) }.getOrDefault(false).also { ok ->
+                        if (ok && tag != 0L && far) runCatching { File(disk.inbox, TAGS).appendText("$tag\n") }
+                    }
                 }
                 file.delete()
                 main { if (conn === this) done(ok) }
@@ -1745,6 +1764,8 @@ class Link(
         private const val UPDATE = 23
         /** About pairing with others. See [Introducer]. */
         private const val HELLO = 27
+        /** About getting files. See [Finder]. */
+        private const val FINDS = 28
         /** Which files are there already. */
         private const val THERE = 26
         private const val SKIPS: Byte = 0
@@ -1792,7 +1813,6 @@ class Link(
         const val TAGS = "saved"
         private const val KEEP_MS = 7 * 24 * 60 * 60 * 1000L
         private const val MOST_PARTS = 20
-        private const val MOST_TAGS = 5_000
         private const val FAR_REST_BEAT_MS = 150_000L
         /** Even a slow route through Tor answers sooner than this. */
         private const val CHECK_MS = 10_000L

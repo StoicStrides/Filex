@@ -99,6 +99,8 @@ class ClipsTest {
         check("from another device", clips.picture())
 
         copy(13 to words("hello"), *yes)
+        // Java still goes by what it had there itself, until it hears that somebody else has copied something.
+        for (n in 0 until 40) if (clips.read() == null) Thread.sleep(50)
         assertEquals("hello", clips.read())
         copy(13 to words("hunter2"), format("CanIncludeInClipboardHistory") to number(0))
         assertNull("a password stays here", clips.read())

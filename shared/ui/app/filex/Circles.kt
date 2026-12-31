@@ -52,14 +52,17 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /** Someone, or a computer, that the chosen files can go to. [id] is their connection's number, or [SEVERAL]. */
-data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true, val screen: Boolean = false, val peer: String? = null) {
+data class Target(val id: Int, val name: String, val words: String, val there: Boolean = true, val screen: Boolean = false, val peer: String? = null, /** Several devices, and [peer] is what [Front] calls whoever has them. */ val person: Boolean = false) {
     companion object {
         const val SEVERAL = Int.MIN_VALUE
+        const val MORE = SEVERAL + 1
+        const val CODE = SEVERAL + 2
+        internal fun person(key: String) = Int.MIN_VALUE / 2 - (key.hashCode() and 0xFFFFFF)
     }
 }
 
 /** What a circle has in it. */
-internal enum class Mark { LETTER, SCREEN, SEVERAL, FOLDER }
+internal enum class Mark { LETTER, SCREEN, SEVERAL, FOLDER, CODE }
 
 /** A circle with a name below it. [share] is how far its files have come, while they're on their way. */
 internal class Spot(
@@ -84,21 +87,23 @@ internal fun places(n: Int, wide: Dp, tall: Dp): List<Pair<Dp, Dp>> {
 
 /** Everyone that the chosen files can go to. */
 @Composable
-fun Targets(targets: List<Target>, colors: List<Color>, feel: Feel, onTap: (Int) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
+fun Targets(targets: List<Target>, colors: List<Color>, feel: Feel, onTap: (Target) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val places = places(targets.size, maxWidth, maxHeight)
-    val big = if (targets.size <= 4) 68.dp else 56.dp
+    // Two rows don't fit under each other in a low window, unless they're smaller.
+    val low = targets.size > 4 && maxHeight < 660.dp
+    val big = if (targets.size <= 4) 68.dp else if (low) 44.dp else 56.dp
     targets.forEachIndexed { i, t ->
         key(t.id) {
             val x by animateDpAsState(places[i].first, spring(0.7f, 220f), label = "x")
             val y by animateDpAsState(places[i].second, spring(0.7f, 220f), label = "y")
-            val mark = if (t.id == Target.SEVERAL) Mark.SEVERAL else if (t.screen) Mark.SCREEN else Mark.LETTER
-            Circle(Spot(t.name, t.words, mark, t.there), colors, big, i, feel, Modifier.offset(x - 48.dp, y - big / 2)) { onTap(t.id) }
+            val mark = if (t.id == Target.SEVERAL || t.id == Target.MORE) Mark.SEVERAL else if (t.id == Target.CODE) Mark.CODE else if (t.screen) Mark.SCREEN else Mark.LETTER
+            Circle(Spot(t.name, t.words, mark, t.there), colors, big, i, feel, Modifier.offset(x - 48.dp, y - big / 2), short = low) { onTap(t) }
         }
     }
 }
 
 @Composable
-internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Feel, at: Modifier, onTap: () -> Unit) {
+internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Feel, at: Modifier, short: Boolean = false, onTap: () -> Unit) {
     val tone = LocalTone.current
     val color = colors[index % 4]
     val second = colors[(index + 2) % 4]
@@ -143,7 +148,7 @@ internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Fee
                 if (full > 0) drawCircle(Brush.linearGradient(listOf(color, second)), r * full, alpha = full)
                 drawCircle(color.copy(alpha = if (f.share != null) 0.25f else 0.9f), r, style = Stroke(line))
                 if (f.share != null) drawArc(color, -90f, 360f * share, false, Offset(center.x - r, center.y - r), Size(2 * r, 2 * r), style = Stroke(line * 1.4f, cap = StrokeCap.Round))
-                if (full > 0) tick(full) else if (f.mark == Mark.SCREEN) screen(tone.ink) else if (f.mark == Mark.SEVERAL) several(colors) else if (f.mark == Mark.FOLDER) folder(tone.ink, color, second, share)
+                if (full > 0) tick(full) else if (f.mark == Mark.SCREEN) screen(tone.ink) else if (f.mark == Mark.SEVERAL) several(colors) else if (f.mark == Mark.CODE) code(tone.ink) else if (f.mark == Mark.FOLDER) folder(tone.ink, color, second, share)
             }
             if (full < 0.5f && f.mark == Mark.LETTER) Text(f.name.take(1).uppercase(), color = tone.ink, fontSize = (big.value * 0.38f).sp, fontWeight = FontWeight.Bold)
         }
@@ -151,7 +156,7 @@ internal fun Circle(f: Spot, colors: List<Color>, big: Dp, index: Int, feel: Fee
             f.name, Modifier.padding(top = 6.dp), color = tone.ink.copy(alpha = if (f.quiet) 0.5f else 1f), fontSize = 13.sp, lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
-        Text(f.words, color = tone.soft, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        if (!short) Text(f.words, color = tone.soft, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 
@@ -159,6 +164,13 @@ private fun DrawScope.screen(ink: Color) {
     val u = size.minDimension / 68f
     drawRoundRect(ink, center + Offset(-14f * u, -12f * u), Size(28f * u, 18f * u), CornerRadius(3.5f * u), style = Stroke(3f * u))
     drawLine(ink, center + Offset(-7f * u, 12f * u), center + Offset(7f * u, 12f * u), 3f * u, StrokeCap.Round)
+}
+
+/** The corners of a QR code. */
+private fun DrawScope.code(ink: Color) {
+    val u = size.minDimension / 68f
+    for ((x, y) in listOf(-13f to -13f, 3f to -13f, -13f to 3f)) drawRoundRect(ink, center + Offset(x * u, y * u), Size(10f * u, 10f * u), CornerRadius(2f * u), style = Stroke(3f * u))
+    for ((x, y) in listOf(2f to 2f, 10f to 2f, 6f to 6f, 2f to 10f, 10f to 10f)) drawRect(ink, center + Offset(x * u, y * u), Size(4f * u, 4f * u))
 }
 
 /** A folder that fills up from the bottom, as far as [share] goes. */

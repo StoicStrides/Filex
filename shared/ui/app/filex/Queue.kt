@@ -57,6 +57,8 @@ fun List<Queued>.putBack(rest: Queued, p: Progress, now: Long) = when (p.outcome
 
 /** What the screens can do with the queue. */
 class QueueActions(
+    /** Someone else after all. */
+    val unpick: () -> Unit = {},
     val pick: (Target) -> Unit = {},
     val putIn: (List<OutFile>, String) -> Unit = { _, _ -> },
     /** The folders are picked. */
@@ -107,17 +109,19 @@ fun QueueSheet(
     val tone = LocalTone.current
     Cover { BoxWithConstraints(Modifier.fillMaxSize().then(modifier).padding(horizontal = 26.dp), Alignment.TopCenter) {
         val most = (maxHeight - 190.dp).coerceIn(120.dp, 420.dp)
+        // With a folder still to choose, that has a way back of its own.
+        OnBack(next?.to == null, if (next == null) close else act.clear)
         val step = if (next == null) 0 else if (next.to == null) 1 else 2
         AnimatedContent(step, transitionSpec = { (fadeIn(tween(220)) + slideInVertically { it / 12 }) togetherWith fadeOut(tween(120)) }, label = "queue") { at ->
             // What it was about stays while it goes away.
             var files by rememberSaveable { mutableStateOf(0) }
             LaunchedEffect(next) { if (next != null) files = next.files.size }
             if (at == 2) Box(Modifier.fillMaxSize(), Alignment.Center) {
-                if (next?.to != null && going != null) Box(Modifier.widthIn(max = 480.dp)) { FolderChoice(next.to.name, next.files, going, feel, act.putIn, act.settle, most) }
+                if (next?.to != null && going != null) Box(Modifier.widthIn(max = 480.dp)) { FolderChoice("Where on ${next.to.name}?", next.files, going, feel, act.putIn, act.settle, most, act.unpick) }
             } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 Row(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(top = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Text(if (at == 1) "Who's it for?" else "Queue", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    if (at == 1) Quiet("Cancel", feel, act.clear) else Quiet("Done", feel, close)
+                    if (at == 1) Quiet("Cancel", feel, act.clear) else Quiet("Back", feel, close)
                 }
                 Column(Modifier.widthIn(max = 480.dp), Arrangement.spacedBy(10.dp)) {
                     if (at == 1) {

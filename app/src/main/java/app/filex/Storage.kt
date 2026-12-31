@@ -228,8 +228,7 @@ class Storage(
     /** Has a fresh look at the folders that were picked, as other apps can change them. */
     fun lookAgain() = known.clear()
 
-    override val skips get() = Prefs(context).twice != Twice.BOTH
-    private val replaces get() = Prefs(context).twice == Twice.REPLACE
+    override val skips get() = Prefs(context).run { Kind.entries.any { twice(it) != Twice.BOTH } || own.any { it.twice != Twice.BOTH } }
 
     /** What the transfer that's going on has saved, for every connection. */
     private val batches = ConcurrentHashMap<String, Fresh>()
@@ -239,10 +238,16 @@ class Storage(
     /** Goes the same way that saving does, but makes nothing. Android only lets Filex see what it has saved itself, or what's in a picked folder. */
     override fun there(files: List<Msg.Meta>, first: Boolean): List<List<There>> {
         if (first) lookAgain()
-        val exact = replaces
+        val prefs = Prefs(context)
+        val rules = Kind.entries.associateWith(prefs::twice)
+        val own = prefs.own.associateBy { it.spot.id }
         return files.map { meta ->
-            if (meta.size < 0) return@map emptyList()
-            val tree = chosen(Kind.of(meta))
+            val kind = Kind.of(meta)
+            val picked = own[meta.place]
+            val twice = picked?.twice ?: rules[kind]
+            if (meta.size < 0 || twice == Twice.BOTH) return@map emptyList()
+            val exact = twice == Twice.REPLACE
+            val tree = picked?.folder ?: chosen(kind)
             if (tree != null) return@map place(tree).find(meta.name, meta.dir, meta.size, exact).map { d -> There(d.time) { resolver.openInputStream(TreeDocs(resolver, tree).uri(d.id)) } }
             val type = meta.mime.substringBefore('/')
             val sorted = when {
@@ -263,10 +268,17 @@ class Storage(
     override fun save(file: File, meta: Msg.Meta) = save(file, meta, "")
 
     private fun save(file: File, meta: Msg.Meta, over: String): Boolean {
+        // It's moved away further down.
+        val size = file.length()
         val kind = Kind.of(meta)
-        val batch = batch(over).takeIf { replaces }
-        val result = chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch, file::inputStream) } ?: usual(file, meta, kind, batch)
-        result?.let { onReceived(it.copy(over = over)) }
+        val prefs = Prefs(context)
+        fun batch(twice: Twice) = batch(over).takeIf { twice == Twice.REPLACE }
+        // Whoever sent it picked a folder. When that one is gone, it goes where it would have gone otherwise, and by the rules there.
+        val picked = prefs.own.firstOrNull { it.spot.id == meta.place }
+            ?.let { put(it.folder, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch(it.twice), file::inputStream) }
+        val batch = batch(prefs.twice(kind))
+        val result = picked ?: chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch, file::inputStream) } ?: usual(file, meta, kind, batch)
+        result?.let { onReceived(it.copy(over = over, size = size)) }
         return result != null
     }
 

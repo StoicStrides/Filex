@@ -44,7 +44,8 @@ class KeepingTest {
 
     @Test fun aNewFileTakesThePlaceOfTheOldOne() {
         val prefs = Prefs(app)
-        val before = prefs.twice
+        val before = Kind.entries.map(prefs::twice)
+        fun every(twice: Twice) = Kind.entries.forEach { prefs.setTwice(it, twice) }
         val got = ArrayList<Received>()
         val storage = Storage(app, { null }) { got += it }
         storage.inbox.mkdirs()
@@ -61,11 +62,11 @@ class KeepingTest {
                         .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to File(c.getString(1)).readText() else null }.toMap() }
                 }
                 fun number(n: Int) = "again$mark ($n).$end"
-                prefs.twice = Twice.BOTH
+                every(Twice.BOTH)
                 storage.begins("")
                 save("one"); save("two")
                 assertEquals(mapOf(name to "one", number(1) to "two"), all())
-                prefs.twice = Twice.REPLACE
+                every(Twice.REPLACE)
                 storage.begins("")
                 val new = save("three")
                 assertEquals("replaced", mapOf(name to "three", number(1) to "two"), all())
@@ -77,7 +78,7 @@ class KeepingTest {
                 assertEquals(mapOf(name to "five", number(1) to "two", number(2) to "four"), all())
             }
         } finally {
-            prefs.twice = before
+            Kind.entries.forEachIndexed { n, kind -> prefs.setTwice(kind, before[n]) }
             got.forEach { runCatching { app.contentResolver.delete(it.uri, null, null) } }
         }
     }

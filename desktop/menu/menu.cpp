@@ -162,7 +162,8 @@ public:
         // With only one of them, there's nothing to choose.
         if (found.size() == 1) {
             id = found[0].first;
-            title = L"Send to " + shown(found[0].second);
+            // Then it's for someone else, and Filex asks who. See RightClick.kt.
+            title = id == L"other" ? L"Send with Filex" : L"Send to " + shown(found[0].second);
         } else {
             title = L"Send to\x2026";
             all = std::move(found);

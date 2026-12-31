@@ -1,5 +1,9 @@
 package app.filex
 
+import app.filex.core.Watched
+import app.filex.core.Watch
+import app.filex.core.Browse
+import app.filex.core.Shared
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import app.filex.core.Ask
@@ -33,7 +37,7 @@ data class Received(
     val uri: Uri, val name: String, val mime: String,
     val dir: String = "", val where: String = "", val kind: Kind = Kind.FILES,
     /** The connection that it came over. */
-    val over: String = "",
+    val over: String = "", val size: Long = -1,
 ) {
     val isApp get() = name.endsWith(".apk", ignoreCase = true)
     /** What it says may be all that matters. */
@@ -106,7 +110,7 @@ data class UiState(
     /** Whether what's copied here goes to computers when Filex opens. */
     val sendsClips: Boolean = false,
     /** What happens to files that are there already. */
-    val twice: Twice = Twice.BOTH,
+    val twice: Map<Kind, Twice> = emptyMap(),
     /** Where this phone is on the home network, for typing in on a computer that can't find it. */
     val address: String? = null,
     val pairing: Boolean = false,
@@ -141,6 +145,19 @@ data class UiState(
     val myName: String = "",
     /** The folders that the person picked for saving things in. */
     val places: Map<Kind, String> = emptyMap(),
+    /** Those that others can pick for what they send. */
+    val own: List<Own> = emptyList(),
+    /** Those that others can get files from, with what people call the folder. */
+    val shared: List<Pair<Shared, String>> = emptyList(),
+    /** The folders on devices that are connected, by who they belong to, and what the person sees while looking there. */
+    val offers: Map<String, List<Shared>> = emptyMap(), val browse: Browse? = null,
+    val front: Front = Front(),
+    /** Folders whose new files go to another device, and how each of them is doing. */
+    val watches: List<Watch> = emptyList(), val watched: Map<String, Watched> = emptyMap(),
+    /** Where files that this phone asks for usually go. */
+    val into: String = "",
+    /** A page with the chosen files, for someone without Filex. */
+    val hand: Handing? = null,
     /** Goes up by one with every bump, to set off the glow. */
     val bumps: Int = 0,
     val threshold: Float = BumpDetector.NORMAL,
@@ -214,11 +231,13 @@ data class UiState(
 
     val targets: List<Target>
         get() {
-            val near = (link as? LinkState.Ready)?.let { Target(Engine.PHONE, it.name, if (it.fast) "Nearby" else if (it.joining) "Connecting" else "Nearby, slow") }
-            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer", screen = true) } +
-                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer) } +
-                Target(Target.SEVERAL, "Several phones", "Nearby")
+            val near = (link as? LinkState.Ready)?.let { Target(Engine.PHONE, it.name, if (it.fast) "Nearby" else if (it.joining) "Connecting" else "Nearby, slow", peer = nearby) }
+            return listOfNotNull(near) + computers.map { Target(it.id, it.name, "Computer", screen = true, peer = it.peer) } +
+                away.map { Target(it.id, it.name, if (it.link is LinkState.Ready) "Far away" else "Not here yet", it.link is LinkState.Ready, it.computer, it.peer) }
         }
+
+    /** Which devices have something to get. */
+    val gets get() = offers.keys.map { p -> p to (people.firstOrNull { it.peer == p }?.name ?: "Other device") }.sortedBy { it.second }
 
     /** The places that the chosen files can go to on the computer that they're for. */
     val toPeer get() = if (via == Engine.PHONE) nearby else if (via > 0) pcs.firstOrNull { it.id == via }?.peer else people.firstOrNull { it.id == via }?.peer
@@ -243,6 +262,7 @@ data class UiState(
 
     /** What people call the folder where something of this kind is saved. */
     private fun folderFor(p: Part): String {
+        own.firstOrNull { it.spot.id == p.place }?.let { return it.spot.name }
         val kind = if (p.kind == "audio") Kind.MUSIC else if (p.kind == "image" || p.kind == "video") Kind.PICTURES else Kind.FILES
         return places[kind]?.substringAfterLast('/') ?: when (p.kind) {
             "audio" -> "Music"

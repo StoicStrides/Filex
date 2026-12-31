@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
@@ -135,6 +136,27 @@ class ScreenTest {
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             rule.runOnUiThread { view.draw(Canvas(bitmap)) }
             File(out, "$name-${mode.name.lowercase()}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    @Test fun `every page of the settings draws`() {
+        var look by mutableStateOf(Look())
+        var page by mutableStateOf<String?>(null)
+        val s = UiState(people = family, hasPc = true, myName = "Oppo", version = "0.6")
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalTone provides if (look.mode == Mode.DARK) Dark else Light, LocalClock provides rememberClock(false), LocalGlassy provides true, LocalLight provides look.colors) {
+                Room(look.colors, androidx.compose.ui.Modifier) { androidx.compose.runtime.key(page) { SettingsContent(s.copy(look = look), Actions(), page) } }
+            }
+        }
+        val out = File("build/screens").apply { mkdirs() }
+        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICES, Page.FRONT, Page.SHARED, Page.WATCHES, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING, Page.FOLDER + Kind.MUSIC).withIndex()) {
+            look = Look(mode = mode)
+            page = p
+            rule.waitForIdle()
+            val view = rule.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(Canvas(bitmap)) }
+            File(out, "s$n-settings-${mode.name.lowercase()}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
 
@@ -296,16 +318,20 @@ class ScreenTest {
     @Test fun `folders can be chosen for sending and for saving`() {
         val done = ArrayList<String>()
         var settings by mutableStateOf(false)
-        val act = Actions(pickFolder = { done += "send" }, pickPlace = { done += "$it" }, resetPlace = { done += "reset $it" })
+        val act = Actions(pickFolder = { done += "send" }, pickPlace = { done += "$it" }, resetPlace = { done += "reset $it" }, setTwice = { kind, what -> done += "$kind $what" })
         rule.setContent {
-            if (settings) SettingsContent(UiState(places = mapOf(Kind.MUSIC to "Music/Albums")), act) else FilexScreen(UiState(link = ready), act)
+            if (settings) SettingsContent(UiState(places = mapOf(Kind.MUSIC to "Music/Albums")), act, Page.SAVING) else FilexScreen(UiState(link = ready), act)
         }
         rule.onNodeWithText("Folder").performClick()
         settings = true
         rule.onNodeWithText("Music/Albums").performScrollTo().performClick()
+        rule.onNodeWithText("Music/Albums").performScrollTo().performClick()
         rule.onNodeWithText("Reset").performScrollTo().performClick()
+        rule.onNodeWithText("Skip it").performScrollTo().performClick()
+        rule.onNodeWithText("Back").performClick()
         rule.onNodeWithText("Files and folders").performScrollTo().performClick()
-        assertEquals(listOf("send", "MUSIC", "reset MUSIC", "FILES"), done)
+        rule.onNodeWithText("Change").performScrollTo().performClick()
+        assertEquals(listOf("send", "MUSIC", "reset MUSIC", "MUSIC SKIP", "FILES"), done)
     }
 
     @Test fun `files can go to someone far away, and wait there`() {
@@ -372,7 +398,7 @@ class ScreenTest {
 
     @Test fun `devices can be given another name`() {
         val done = ArrayList<String>()
-        rule.setContent { SettingsContent(UiState(myName = "PMA110", people = family.take(1)), Actions(call = { who, name -> done += "$who is $name" })) }
+        rule.setContent { SettingsContent(UiState(myName = "PMA110", people = family.take(1)), Actions(call = { who, name -> done += "$who is $name" }), Page.HERE) }
         rule.onNodeWithContentDescription("Name of this device").performScrollTo().performTextReplacement("Oppo")
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
@@ -406,22 +432,115 @@ class ScreenTest {
         val done = ArrayList<String>()
         var state by mutableStateOf(UiState())
         rule.setContent { SettingsContent(state, Actions(setFar = { p, on -> done += "$p $on" }, setFarMobile = { done += "mobile $it" }, setFarAlways = { done += "always $it" }, meet = { done += "meet" })) }
-        rule.onNodeWithText("Send over the internet", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Far away").assertDoesNotExist()
+        rule.onNodeWithText("Pair a device").performClick()
         rule.onNodeWithText("Pair far away").performScrollTo().performClick()
+        rule.onNodeWithText("Back").performClick()
         state = UiState(people = family.map { it.copy(id = 0) })
-        rule.onNodeWithText("Mobile data too").assertDoesNotExist()
-        rule.onNode(hasText("Mum") and isToggleable()).performScrollTo().performClick()
+        rule.onNodeWithText("Far away").assertDoesNotExist()
+        rule.onNodeWithText("Devices").performClick()
+        rule.onNodeWithText("Mum").performClick()
+        rule.onNode(hasText("Far away") and isToggleable()).performScrollTo().performClick()
         state = UiState(people = family)
-        rule.onNode(hasText("Mum") and isToggleable()).performScrollTo().performClick()
+        rule.onNode(hasText("Far away") and isToggleable()).performScrollTo().performClick()
+        // The phone's own way back leads to the lists first.
+        repeat(2) {
+            rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+            rule.waitForIdle()
+        }
+        rule.onAllNodesWithText("Far away").onLast().performClick()
         rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
         rule.onNodeWithText("Always").performScrollTo().performClick()
         assertEquals(listOf("meet", "mum true", "mum false", "mobile true", "always true"), done)
     }
 
+    @Test fun `there's a way back from every step on the phone`() {
+        val done = ArrayList<String>()
+        val file = states.getValue("05-chosen").files
+        val pc = Computer(1, LinkState.Ready("Desktop", true), "pc")
+        val start = UiState(link = LinkState.Searching, hasPc = true, pcs = listOf(pc), files = file, spots = mapOf("pc" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip"))))
+        var state by mutableStateOf(start)
+        rule.setContent { FilexScreen(state, Actions(clearFiles = { done += "clear" }, disarm = { done += "disarm" }, settle = { done += "settle $it" }, cancel = { done += "cancel" }, finish = { done += "finish" })) }
+        fun press() { rule.waitForIdle(); rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }; rule.waitForIdle() }
+        rule.onNodeWithText("Back").performClick()
+        press()
+        assertEquals(listOf("clear", "clear"), done)
+        done.clear()
+        state = start.copy(via = 1, armed = true, settled = true)
+        rule.onNodeWithText("Back").performClick()
+        press()
+        assertEquals("the folder comes before that", listOf("settle false", "settle false"), done)
+        done.clear()
+        state = start.copy(via = 1, armed = true, settled = true, spots = emptyMap())
+        rule.onNodeWithText("Back").performClick()
+        assertEquals(listOf("disarm"), done)
+        done.clear()
+        state = start.copy(via = 1, progress = Progress(true, 1, 4_000))
+        press()
+        rule.onNodeWithText("Stop sending?").assertExists()
+        rule.onNodeWithText("Keep going").performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<String>(), done)
+        rule.onNodeWithText("Back").performClick()
+        rule.onNodeWithText("Stop and go back").performClick()
+        assertEquals(listOf("cancel"), done)
+        state = state.copy(progress = Progress(true, 1, 4_000, outcome = Outcome.CANCELLED))
+        rule.waitForIdle()
+        assertEquals(listOf("cancel", "finish"), done)
+    }
+
+    @Test fun `the folder step on the phone can be left without choosing`() {
+        val done = ArrayList<String>()
+        val pc = Computer(1, LinkState.Ready("Desktop", true), "pc")
+        val state = UiState(link = LinkState.Searching, hasPc = true, pcs = listOf(pc), via = 1, armed = true, files = states.getValue("05-chosen").files, spots = mapOf("pc" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip"))))
+        rule.setContent { WhereContent(state, Actions(putIn = { f, spot -> done += "${f.size} to $spot" }), back = { done += "back" }) { done += "done" } }
+        rule.onNodeWithText("Where on Desktop?").assertExists()
+        rule.onNodeWithText("Back").performClick()
+        rule.onNodeWithText("Trip").performClick()
+        assertEquals(listOf("back", "${state.files.size} to t", "done"), done)
+    }
+
+    @Test fun `on the phone, everyone else, the code and the other devices' files are where they should be`() {
+        val done = ArrayList<String>()
+        val people = List(7) { Person("p$it", "Phone $it", -1 - it, LinkState.Ready("Phone $it", true)) }
+        val file = states.getValue("05-chosen").files
+        var state by mutableStateOf(UiState(link = LinkState.Searching, people = people, files = file))
+        rule.setContent {
+            FilexScreen(state, Actions(
+                armPc = { done += "to $it" }, gather = { done += "gather" }, hand = { done += "hand $it" }, unhand = { done += "unhand" },
+                get = GetActions(open = { done += "open $it" }, pick = { done += "pick $it" }, get = { done += "get" }, back = { done += "back" }),
+            ))
+        }
+        rule.onNodeWithText("Phone 6").assertDoesNotExist()
+        rule.onNodeWithText("Everyone else").performClick()
+        rule.onNodeWithText("Phone 6").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Everyone else").performClick()
+        rule.onNodeWithText("Several phones").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("QR code").performClick()
+        assertEquals(listOf("to -7", "gather", "hand false"), done)
+        state = state.copy(hand = Handing("http://192.168.1.2:5000/0123456789abcdef0123456789abcdef", 3))
+        rule.onNodeWithText("Scan to get 3 files").assertExists()
+        rule.onNodeWithText("Done").performClick()
+        done.clear()
+        val music = app.filex.core.Shared("m", "Music")
+        state = UiState(link = LinkState.Ready("Liv", true), people = people)
+        rule.onNodeWithText("Get files").assertDoesNotExist()
+        state = state.copy(offers = mapOf("p1" to listOf(music)))
+        rule.onNodeWithText("Get files").performClick()
+        state = state.copy(browse = app.filex.core.Browse("p1", "Phone 1", listOf(music), music, entries = listOf(app.filex.core.Entry("a.flac", 4_000, 1_000)), picked = setOf("a.flac")))
+        rule.onNodeWithText("a.flac").performClick()
+        rule.onNodeWithText("Get 1").performClick()
+        rule.waitForIdle()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        assertEquals(listOf("open p1", "pick a.flac", "get", "back"), done)
+    }
+
     @Test fun `files from someone can come in without asking`() {
         val done = ArrayList<String>()
         var state by mutableStateOf(UiState(people = listOf(Person("mum", "Mum"))))
-        rule.setContent { SettingsContent(state, Actions(setNoAsk = { who, on -> done += "$who $on" })) }
+        rule.setContent { SettingsContent(state, Actions(setNoAsk = { who, on -> done += "$who $on" }), Page.DEVICE + "mum") }
         rule.onNodeWithText("Don't ask").assertDoesNotExist()
         state = state.copy(people = listOf(Person("mum", "Mum", -1)))
         rule.onNodeWithText("Don't ask").performScrollTo().performClick()

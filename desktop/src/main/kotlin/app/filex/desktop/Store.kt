@@ -1,5 +1,7 @@
 package app.filex.desktop
 
+import app.filex.core.Watch
+import app.filex.Front
 import app.filex.Look
 import app.filex.Mode
 import app.filex.core.Fresh
@@ -11,6 +13,7 @@ import app.filex.core.Kept
 import app.filex.core.Msg
 import app.filex.core.Peers
 import app.filex.core.Protocol
+import app.filex.core.Shared
 import app.filex.core.Spot
 import app.filex.core.There
 import app.filex.core.Twice
@@ -101,10 +104,18 @@ class Store(private val home: File) : Peers {
         get() = text("introductions").orEmpty()
         set(v) = save { setProperty("introductions", v) }
 
-    /** Before there was a third one, it said whether to skip. */
+    /** What happens to files that are in the usual folder already. Before there was a third one, it said whether to skip. */
     var twice: Twice
-        get() = Twice.entries.firstOrNull { it.name == text("twice") } ?: if (text("skips") == "true") Twice.SKIP else Twice.BOTH
-        set(v) = save { setProperty("twice", v.name) }
+        get() = kind("twice") ?: if (text("skips") == "true") Twice.SKIP else Twice.BOTH
+        set(v) {
+            // It used to be about every folder, and those that haven't got their own yet keep to what it was.
+            val was = twice
+            save {
+                for (id in text("places").orEmpty().split(',')) if (getProperty("place:$id") != null && getProperty("place.twice:$id") == null) setProperty("place.twice:$id", was.name)
+                setProperty("twice", v.name)
+            }
+        }
+    private fun kind(key: String) = text(key).let { t -> Twice.entries.firstOrNull { it.name == t } }
 
     /** Whether pictures and files go across as well, and not only text. */
     var sharesAll: Boolean
@@ -115,6 +126,13 @@ class Store(private val home: File) : Peers {
     var newsRead: Int?
         get() = text("newsRead")?.toIntOrNull() ?: 55.takeIf { before }
         set(v) = save { if (v == null) remove("newsRead") else setProperty("newsRead", "$v") }
+
+    fun forget(id: String) = save { OTHERS.forEach { remove(it + id) } }
+
+    /** Who's on the screen where the person says who files are for. */
+    var front: Front
+        get() = Front.read(text("front"))
+        set(v) = save { setProperty("front", v.write()) }
 
     fun forgetAll() = save { stringPropertyNames().filter { k -> OTHERS.any(k::startsWith) || k == "address" }.forEach(::remove) }
 
@@ -185,7 +203,7 @@ class Store(private val home: File) : Peers {
     /** The person's own places, in the order that they were added. */
     var places: List<Place>
         get() = text("places").orEmpty().split(',').mapNotNull { id ->
-            Place(Spot(id, text("place.name:$id") ?: return@mapNotNull null), File(text("place:$id") ?: return@mapNotNull null))
+            Place(Spot(id, text("place.name:$id") ?: return@mapNotNull null), File(text("place:$id") ?: return@mapNotNull null), kind("place.twice:$id") ?: twice)
         }
         set(v) = save {
             stringPropertyNames().filter { it.startsWith("place") }.forEach(::remove)
@@ -194,6 +212,7 @@ class Store(private val home: File) : Peers {
             for (it in v) {
                 setProperty("place.name:${it.spot.id}", it.spot.name)
                 setProperty("place:${it.spot.id}", it.folder.path)
+                setProperty("place.twice:${it.spot.id}", it.twice.name)
             }
         }
 
@@ -201,7 +220,7 @@ class Store(private val home: File) : Peers {
         // Types of files used to have folders. Those are places like any other now, and the sender picks.
         val old = listOf("PHOTOS", "VIDEOS", "MUSIC").mapNotNull { text("folder.$it") }.distinct().map(::File)
         val left = old.filter { f -> places.none { it.folder == f } }
-        if (left.isNotEmpty()) places = places + left.map(Place::of)
+        if (left.isNotEmpty()) places = places + left.map { Place.of(it).copy(twice = twice) }
         if (old.isNotEmpty()) save { stringPropertyNames().filter { it.startsWith("folder.") }.forEach(::remove) }
     }
 
@@ -210,6 +229,31 @@ class Store(private val home: File) : Peers {
     fun setMayPick(id: String, may: Boolean) = save { setProperty("picks:$id", may.toString()) }
     /** With the usual folder first, so that the other device can show where everything else goes. That one has no number. */
     override fun spots(id: String) = if (mayPick(id)) listOf(Spot("", folder.name.ifEmpty { folder.path })) + places.map { it.spot } else emptyList()
+
+    /** The folders that others can get files from, and who may do that. Nobody, until the person says so. */
+    var shared: List<Pair<Shared, File>>
+        get() = text("shared").orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 3).takeIf { it.size == 3 }?.let { Shared(it[0], it[1]) to File(it[2]) } }
+        set(v) = save { if (v.isEmpty()) remove("shared") else setProperty("shared", v.joinToString("\n") { (s, f) -> "${s.id}\t${s.name}\t${f.path}" }) }
+    /** The folders whose new files go to another device. */
+    var watches: List<Watch>
+        get() = Watch.read(text("watches"))
+        set(v) = save { if (v.isEmpty()) remove("watches") else setProperty("watches", Watch.write(v)) }
+
+    /** What's beside the middle in a wide window, and how big the window was. */
+    var sides: Sides
+        get() = Sides.read(text("sides"))
+        set(v) = save { setProperty("sides", v.write()) }
+    var window: Pair<Int, Int>?
+        get() = text("window")?.split('x')?.mapNotNull(String::toIntOrNull)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+        set(v) = save { if (v == null) remove("window") else setProperty("window", "${v.first}x${v.second}") }
+
+    /** Where files that were asked for go, if that's not the usual folder. */
+    var into: String
+        get() = text("into").orEmpty()
+        set(v) = save { if (v.isEmpty()) remove("into") else setProperty("into", v) }
+
+    fun mayGet(id: String) = text("gets:$id") == "true"
+    fun setMayGet(id: String, may: Boolean) = save { if (may) setProperty("gets:$id", "true") else remove("gets:$id") }
 
     /** Whether it's one of those to send to on the right-click menu. */
     fun onMenu(id: String) = text("nomenu:$id") != "true"
@@ -231,12 +275,12 @@ class Store(private val home: File) : Peers {
         set(v) = save { setProperty("folder", v.path) }
 
     private companion object {
-        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "nomenu:", "straight:", "noclips:", "picks:", "spots:", "went:", "nick:")
+        val OTHERS = listOf("peer:", "name:", "computer:", "far:", "remote:", "noask:", "nomenu:", "straight:", "noclips:", "picks:", "gets:", "spots:", "went:", "nick:")
     }
 }
 
 /** A folder on this computer with a name, for the person's other devices to pick. */
-data class Place(val spot: Spot, val folder: File) {
+data class Place(val spot: Spot, val folder: File, val twice: Twice = Twice.BOTH) {
     companion object {
         fun of(folder: File) = Place(Spot(Protocol.hex(Handshake.random(4)), name(folder.name.ifEmpty { "Drive ${folder.path.take(1)}" })), folder)
         fun name(raw: String) = raw.filterNot(Char::isISOControl).trim().take(40)
@@ -271,21 +315,25 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
     }
 
     /** The place that the sender picked. If that's on a drive that isn't there, nothing has to wait for it. */
-    private fun root(meta: Msg.Meta): File =
-        store.places.firstOrNull { it.spot.id == meta.place }?.folder?.takeIf { it.isDirectory || it.mkdirs() } ?: store.folder
+    private fun root(meta: Msg.Meta): File = place(meta)?.folder ?: store.folder
+    private fun place(meta: Msg.Meta) = store.places.firstOrNull { it.spot.id == meta.place }?.takeIf { it.folder.isDirectory || it.folder.mkdirs() }
+    /** Goes by the folder that it really ends up in. */
+    private fun twice(meta: Msg.Meta) = place(meta)?.twice ?: store.twice
 
     /** Goes around files that have the folder's name. */
     private fun inside(at: File, step: String) = (0..9_999).asSequence().map { File(at, if (it == 0) step else "$step ($it)") }.first { !it.exists() || it.isDirectory }
 
-    override val skips get() = store.twice != Twice.BOTH
+    override val skips get() = store.twice != Twice.BOTH || store.places.any { it.twice != Twice.BOTH }
     private val batch = Fresh()
     override fun begins(parcel: String) = batch.begins(parcel)
 
     /** Goes the same way that saving does, but makes nothing. The same file may be there under a number, if another one has its name. That doesn't count when it should replace that one. */
     override fun there(files: List<Msg.Meta>, first: Boolean) = files.map { meta ->
+        val twice = twice(meta)
+        if (twice == Twice.BOTH) return@map emptyList()
         val folder = meta.dir.split('/').filter(String::isNotEmpty).map(::windowsName).fold(root(meta)) { at, step -> inside(at, step) }
         if (meta.size < 0 || !folder.isDirectory) emptyList()
-        else numbered(windowsName(meta.name)).take(if (store.twice == Twice.REPLACE) 1 else MOST_NUMBERS).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.map { f -> There(f.lastModified(), f::inputStream) }.toList()
+        else numbered(windowsName(meta.name)).take(if (twice == Twice.REPLACE) 1 else MOST_NUMBERS).map { File(folder, it) }.takeWhile { it.exists() }.filter { it.isFile && it.length() == meta.size }.map { f -> There(f.lastModified(), f::inputStream) }.toList()
     }
 
     override fun save(file: File, meta: Msg.Meta): Boolean {
@@ -305,7 +353,7 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
             return false
         }
         val wanted = windowsName(meta.name)
-        val named = replace(half, File(folder, wanted)) ?: name(half, folder, wanted) ?: return false.also { half.delete() }
+        val named = File(folder, wanted).takeIf { twice(meta) == Twice.REPLACE }?.let { replace(half, it) } ?: name(half, folder, wanted) ?: return false.also { half.delete() }
         batch += named
         settle(named)
         onReceived(Arrival(named, top))
@@ -358,9 +406,9 @@ class FolderDisk(private val store: Store, home: File, place: String = "inbox", 
         }
     }
 
-    /** Puts a file that's all there in the place of [old], if that's what the person wants. Null when it can't be, like while a program has that one open. Then both stay. */
+    /** Puts a file that's all there in the place of [old]. Null when it can't be, like while a program has that one open. Then both stay. */
     private fun replace(half: File, old: File): File? {
-        if (store.twice != Twice.REPLACE || !old.isFile || old in batch) return null
+        if (!old.isFile || old in batch) return null
         return try {
             // The old one is gone after this, so the new one has to be on the drive for real, whatever happens to the power.
             FileChannel.open(half.toPath(), StandardOpenOption.WRITE).use { it.force(true) }
