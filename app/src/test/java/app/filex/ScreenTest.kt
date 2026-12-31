@@ -461,7 +461,7 @@ class ScreenTest {
         val start = UiState(link = LinkState.Searching, hasPc = true, pcs = listOf(pc), files = file, spots = mapOf("pc" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip"))))
         var state by mutableStateOf(start)
         rule.setContent { FilexScreen(state, Actions(clearFiles = { done += "clear" }, disarm = { done += "disarm" }, settle = { done += "settle $it" }, cancel = { done += "cancel" }, finish = { done += "finish" })) }
-        fun press() { rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }; rule.waitForIdle() }
+        fun press() { rule.waitForIdle(); rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }; rule.waitForIdle() }
         rule.onNodeWithText("Back").performClick()
         press()
         assertEquals(listOf("clear", "clear"), done)

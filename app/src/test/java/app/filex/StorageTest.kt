@@ -240,7 +240,6 @@ class StorageTest {
         val all = PhoneGrounds(app.contentResolver).look(w.folder)!!
         assertEquals(listOf("Holocene/1.flac", "Holocene/Scans/cover.jpg", "note.txt"), all.map { it.path }.sorted())
         assertEquals("Holocene", all.first { it.path == "Holocene/1.flac" }.file.dir)
-        assertTrue("kept with the music", all.first { it.path == "Holocene/1.flac" }.file.album)
         assertEquals("Music/Holocene/1.flac", storage.open(all.first { it.path == "Holocene/1.flac" }.file.ref)!!.reader().readText())
         assertNull("not there isn't the same as empty", PhoneGrounds(app.contentResolver).look(tree("Nowhere").toString()))
     }

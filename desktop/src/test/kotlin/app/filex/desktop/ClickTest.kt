@@ -363,7 +363,9 @@ class ClickTest {
         click("Saving files")
         done.clear()
         // Each has a page of its own.
-        click("Uni")
+        // It's also below, as one that others' files can go into.
+        rule.onAllNodesWithText("Uni")[0].performClick()
+        rule.waitForIdle()
         rule.onNodeWithContentDescription("Name of this folder").performScrollTo().performTextReplacement("Uni work")
         rule.mainClock.advanceTimeBy(1_000)
         rule.waitForIdle()
@@ -372,7 +374,7 @@ class ClickTest {
         rule.waitForIdle()
         expect("twice 2 REPLACE", "Replace it")
         click("Back")
-        click("Memories")
+        rule.onAllNodesWithText("Memories")[0].performClick(); rule.waitForIdle()
         done.clear()
         click("Remove from this list")
         assertEquals(listOf("remove 1"), done)
