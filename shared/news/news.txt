@@ -1,6 +1,6 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
-[76]
+[77]
 Get files from your other devices, nearby or far away. Choose which folders to share, and with which devices, in Settings under Shared folders. Then Get files is on the home screen of those devices.
 For people without Filex there's a QR code. They scan it on the same Wi-Fi, or your hotspot, and download your files from a page in their browser.
 At most six circles when you choose who files are for. Say whose each device is, on its page in Settings, and all of theirs share one circle. Choose who's always there under Devices, Send screen.
