@@ -1,5 +1,12 @@
 # What each version changed, with the latest first. The number is the one after the last dot, and it can't be higher than
 # the version that's being built. Lines that start with "PC:" or "Phone:" only show there.
+[78]
+There's a way back from every step, even while files are on their way. Filex asks before it stops anything.
+Get files lets you choose which of your folders they go into. The usual one is in Settings, under Saving files.
+Watched folders send new files to another device by themselves. Set one up in Settings, under Watched folders. It only ever adds files over there, and never deletes any.
+PC: In a wide window, your devices are on the left, and recent files and watched folders on the right. Drop files right onto a device, or right-click it.
+PC: Settings has its list beside the page. All of this can be turned off in Settings, under Layout, and goes away by itself in a narrow window.
+PC: Keys: Enter to go on, Esc to go back, Ctrl+O for files, Ctrl+Shift+O for a folder, and Ctrl+comma for Settings.
 [77]
 Get files from your other devices, nearby or far away. Choose which folders to share, and with which devices, in Settings under Shared folders. Then Get files is on the home screen of those devices.
 For people without Filex there's a QR code. They scan it on the same Wi-Fi, or your hotspot, and download your files from a page in their browser.

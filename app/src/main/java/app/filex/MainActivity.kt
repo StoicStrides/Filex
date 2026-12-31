@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private val pickPlace = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { folder -> vm.setPlace(placeFor, folder) } }
 
     private val pickShared = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::share) }
+    private val pickWatch = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::watch) }
     private val pickOwn = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::addOwn) }
 
     private fun add(uris: List<Uri>) = vm.add(uris)
@@ -122,7 +123,8 @@ class MainActivity : ComponentActivity() {
                         pickPlace.launch(TreeDocs.start(kind.start))
                     },
                     addOwn = { pickOwn.launch(null) }, renameOwn = vm::renameOwn, setOwnTwice = vm::setOwnTwice, removeOwn = vm::removeOwn, setMayPick = vm::setMayPick,
-                    get = GetActions(vm.get.open, vm.get.into, vm.get.enter, vm.get.back, vm.get.pick, vm.get.get, vm.get.again, vm.get.close, { pickShared.launch(null) }, vm.get.unshare, vm.get.setMayGet),
+                    get = GetActions(vm.get.open, vm.get.into, vm.get.enter, vm.get.back, vm.get.pick, vm.get.get, vm.get.again, vm.get.put, vm.get.close, { pickShared.launch(null) }, vm.get.unshare, vm.get.setMayGet),
+                    watch = WatchActions({ pickWatch.launch(null) }, vm.watch.set, vm.watch.stop, vm.watch.everything), setInto = vm::setInto,
                     hand = vm::hand, unhand = vm::unhand, setFront = vm::setFront, forget = vm::forget,
                     resetPlace = { vm.setPlace(it, null) },
                     clearFiles = vm::clearFiles,

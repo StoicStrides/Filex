@@ -268,6 +268,8 @@ class Storage(
     override fun save(file: File, meta: Msg.Meta) = save(file, meta, "")
 
     private fun save(file: File, meta: Msg.Meta, over: String): Boolean {
+        // It's moved away further down.
+        val size = file.length()
         val kind = Kind.of(meta)
         val prefs = Prefs(context)
         fun batch(twice: Twice) = batch(over).takeIf { twice == Twice.REPLACE }
@@ -276,7 +278,7 @@ class Storage(
             ?.let { put(it.folder, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch(it.twice), file::inputStream) }
         val batch = batch(prefs.twice(kind))
         val result = picked ?: chosen(kind)?.let { put(it, meta.name, meta.mime, meta.dir, kind, meta.size, meta.time, batch, file::inputStream) } ?: usual(file, meta, kind, batch)
-        result?.let { onReceived(it.copy(over = over)) }
+        result?.let { onReceived(it.copy(over = over, size = size)) }
         return result != null
     }
 

@@ -189,7 +189,7 @@ class HandoutTest {
         assertEquals("written in another way", "Nick", nick.owners["d7"])
         val pinned = nick.pin(nick.key("d6"), true).pin("d3", true)
         assertEquals(listOf("Nick", "d3", "d1", "d2", "Everyone else", "QR code"), names(pinned, *all))
-        assertEquals("a circle for a person leads to their devices", listOf("d6", "d7", "Back"), names(pinned, *all, inside = pinned.key("d6")))
+        assertEquals("a circle for a person leads to their devices", listOf("d6", "d7"), names(pinned, *all, inside = pinned.key("d6")))
         assertEquals("someone with one device goes straight there", 9, circles(all.toList(), pinned.pin(pinned.key("d8"), true), null, true).shown.first { it.name == "Liv" }.id)
         assertEquals("not a fifth", 4, (0..4).fold(Front()) { f, i -> f.pin("d$i", true) }.pins.size)
         assertEquals("the code can go", listOf("d1", "Several phones"), names(Front(code = false), all[1]))

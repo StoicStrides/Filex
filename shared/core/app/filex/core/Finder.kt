@@ -28,7 +28,15 @@ data class Browse(
     /** Null while waiting for the other device. */
     val entries: List<Entry>? = null, val more: Boolean = false,
     val picked: Set<String> = emptySet(), val getting: Boolean = false, val problem: String? = null,
+    /** The folders here to choose from, the one that they go to unless the person says otherwise, and what was said for each. */
+    val spots: List<Spot> = emptyList(), val into: String = "", val put: Map<Any, String> = emptyMap(),
 ) {
+    /** What's picked, as if it was there already, to choose where it goes. A folder stays in one piece. */
+    val files by lazy { entries.orEmpty().filter { it.name in picked }.map { e -> OutFile(e.name, e.name, mime(e.name), e.size, if (e.folder) e.name else "") } }
+    val going by lazy { Going(spots, files.associate { it.ref to (put[it.ref] ?: into) }) }
+
+    private fun mime(name: String) = java.net.URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream"
+
     val title get() = path.lastOrNull() ?: at?.name ?: name
 }
 
@@ -48,6 +56,8 @@ class Finder(
     /** What there is to look through, by who has it. Only of devices that are connected. */
     private val onOffers: (Map<String, List<Shared>>) -> Unit,
     private val onBrowse: (Browse?) -> Unit,
+    /** The folders here that files can go to, and the one that they usually do. */
+    private val mine: () -> Pair<List<Spot>, String> = { emptyList<Spot>() to "" },
     private val waitMs: Long = 40_000,
 ) {
     /** Everyone who's connected. One of them can be here twice, near and far. */
@@ -109,7 +119,8 @@ class Finder(
 
     fun open(peer: String) {
         val shared = offers.entries.firstOrNull { links[it.key] == peer }?.value?.takeIf { it.isNotEmpty() } ?: return
-        browse = Browse(peer, nameOf(peer), shared)
+        val (spots, into) = mine()
+        browse = Browse(peer, nameOf(peer), shared, spots = spots, into = into.takeIf { id -> spots.any { it.id == id } }.orEmpty())
         shared.singleOrNull()?.let(::into)
     }
 
@@ -125,7 +136,7 @@ class Finder(
     fun back(): Boolean {
         val b = browse ?: return false
         if (b.path.isNotEmpty()) look { it.copy(path = it.path.dropLast(1)) }
-        else if (b.at != null && b.shared.size > 1) { waiting = null; browse = Browse(b.peer, b.name, b.shared) }
+        else if (b.at != null && b.shared.size > 1) { waiting = null; browse = Browse(b.peer, b.name, b.shared, spots = b.spots, into = b.into) }
         else return false
         return true
     }
@@ -137,8 +148,13 @@ class Finder(
         if (!b.getting) browse = b.copy(picked = if (name in b.picked) b.picked - name else b.picked + name)
     }
 
+    /** Says where some of what's picked goes. */
+    fun put(files: List<OutFile>, spot: String) {
+        browse = browse?.let { b -> b.copy(put = b.put + files.map { it.ref to spot }) }
+    }
+
     private fun look(to: (Browse) -> Browse) {
-        val b = to(browse ?: return).copy(entries = null, more = false, picked = emptySet(), getting = false, problem = null)
+        val b = to(browse ?: return).copy(entries = null, more = false, picked = emptySet(), put = emptyMap(), getting = false, problem = null)
         browse = b
         ask(JSONObject().put("l", way(b))) { j ->
             val e = j?.optJSONArray("e")
@@ -156,7 +172,9 @@ class Finder(
         val b = browse ?: return
         if (b.picked.isEmpty() || b.getting || b.entries == null) return
         browse = b.copy(getting = true, problem = null)
-        ask(JSONObject().put("g", way(b)).put("w", JSONArray(b.picked.toList())), 3 * waitMs) { j ->
+        val to = b.files.map { it.ref.toString() to b.going.spot(it) }.filter { it.second.isNotEmpty() }
+        way(b.peer)?.welcome(to.map { it.second })
+        ask(JSONObject().put("g", way(b)).put("w", JSONArray(b.picked.toList())).put("to", JSONObject(to.toMap())), 3 * waitMs) { j ->
             val now = browse ?: return@ask
             val parcel = j?.optString("p").orEmpty()
             if (!parcel.matches(PARCEL)) {
@@ -221,7 +239,8 @@ class Finder(
             }
             j.has("g") -> answer(link, peer, j, j.optJSONArray("g")) { id, path ->
                 val names = j.getJSONArray("w").let { w -> List(w.length()) { w.getString(it) } }.filter(::fine).toSet()
-                val files = if (names.isEmpty()) emptyList() else shelves.collect(id, path, names)
+                val to = j.optJSONObject("to")
+                val files = (if (names.isEmpty()) emptyList() else shelves.collect(id, path, names)).map { f -> f.copy(place = to?.optString(top(f.dir).ifEmpty { f.name }).orEmpty().take(40)) }
                 if (files.isEmpty() || files.size > MOST_FILES_AT_ONCE) JSONObject().put("no", if (files.isEmpty()) GONE else MANY) to null
                 else Protocol.hex(Handshake.random(8)).let { p -> JSONObject().put("p", p).put("c", files.size) to { give(peer, p, files) } }
             }

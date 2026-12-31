@@ -1,5 +1,8 @@
 package app.filex
 
+import app.filex.core.Grounds
+import app.filex.core.Found
+import app.filex.core.Watch
 import app.filex.core.Entry
 import app.filex.core.Shared
 import app.filex.core.Shelves
@@ -281,5 +284,32 @@ class TogetherTest {
         until("it says so") { s.hand?.taken?.files == 1 }
         main { unhand() }
         assertTrue("gone", runCatching { get(url.path) }.isFailure)
+    }
+
+    @Test fun aWatchedFolderSendsWhatsNew() {
+        val desk = s.computers.single().peer!!
+        val (old, _) = file("old.jpg", 1_000)
+        val (photo, bytes) = file("new.jpg", 900_000)
+        val there = java.util.concurrent.ConcurrentHashMap<String, Found>()
+        fun found(uri: Any, name: String, size: Int) { there[name] = Found(OutFile(uri, name, "image/jpeg", size.toLong()), name, 1_000) }
+        val before = app.engine.grounds
+        app.engine.watchMs = 500
+        app.engine.grounds = object : Grounds { override fun look(folder: String) = there.values.toList() }
+        try {
+            found(old, "old.jpg", 1_000)
+            main { adopt(Watch("w", "Camera", "content://x/tree/y", desk)) }
+            Thread.sleep(1_500)
+            shell("input keyevent HOME")
+            found(photo, "new.jpg", bytes.size)
+            until("it got there by itself") { pc.saved["new.jpg"]?.size == bytes.size }
+            assertArrayEquals(bytes, pc.saved["new.jpg"])
+            assertFalse("what was there before stays", pc.saved.containsKey("old.jpg"))
+            until("it says so") { s.watched["w"]?.sent == 1 && s.watched["w"]?.waiting == 0 }
+        } finally {
+            main { watch.stop("w") }
+            app.engine.grounds = before
+        }
+        show()
+        until("on the screen") { s.allowed }
     }
 }

@@ -1,5 +1,7 @@
 package app.filex
 
+import app.filex.core.Watched
+import app.filex.core.Watch
 import app.filex.core.Browse
 import app.filex.core.Shared
 import android.net.Uri
@@ -35,7 +37,7 @@ data class Received(
     val uri: Uri, val name: String, val mime: String,
     val dir: String = "", val where: String = "", val kind: Kind = Kind.FILES,
     /** The connection that it came over. */
-    val over: String = "",
+    val over: String = "", val size: Long = -1,
 ) {
     val isApp get() = name.endsWith(".apk", ignoreCase = true)
     /** What it says may be all that matters. */
@@ -150,6 +152,10 @@ data class UiState(
     /** The folders on devices that are connected, by who they belong to, and what the person sees while looking there. */
     val offers: Map<String, List<Shared>> = emptyMap(), val browse: Browse? = null,
     val front: Front = Front(),
+    /** Folders whose new files go to another device, and how each of them is doing. */
+    val watches: List<Watch> = emptyList(), val watched: Map<String, Watched> = emptyMap(),
+    /** Where files that this phone asks for usually go. */
+    val into: String = "",
     /** A page with the chosen files, for someone without Filex. */
     val hand: Handing? = null,
     /** Goes up by one with every bump, to set off the glow. */

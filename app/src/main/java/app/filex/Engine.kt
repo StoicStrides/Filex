@@ -1,5 +1,9 @@
 package app.filex
 
+import app.filex.core.Grounds
+import app.filex.core.Watcher
+import app.filex.core.Watched
+import app.filex.core.Watch
 import kotlinx.coroutines.isActive
 import app.filex.core.Chosen
 import app.filex.core.Handout
@@ -104,7 +108,12 @@ class Engine(
     private val recents = Recents(File(app.filesDir, "recent.json"), Dispatchers.IO.limitedParallelism(1).let { one -> { scope.launch(one) { it() } } })
     private val storage = Storage(app, { prefs.place(it) }) { file ->
         if (!file.over.startsWith(CLIP)) _state.update { it.copy(received = it.received.with(file)) }
-        handler.post { recents.add(file.over, nameOf(file.over), file.kept()) }
+        handler.post {
+            recents.add(file.over, nameOf(file.over), file.kept())
+            val from = file.over.removePrefix(CLIP)
+            val peer = if (from.isEmpty()) link.peerId else from.removePrefix("pc").toIntOrNull()?.takeIf { from.startsWith("pc") }?.let { hub[it]?.peerId } ?: from
+            if (peer != null && prefs.watches.isNotEmpty()) watcher.came(peer, file.name, file.size)
+        }
     }
     private val radio = nearby(
         { s, first, gathers -> if (crowd.running) crowd.attach(s, first) else link.attach(s, first, stranger = gathers) },
@@ -169,7 +178,7 @@ class Engine(
         onProgress = { percent -> _state.update { it.copy(tor = percent, trouble = node.trouble) } },
         remember = { peer, secret, computer -> (if (computer) pcs else prefs).remember(peer, secret) },
         asks = { it !in prefs.noAsk }, straight = straight, goesStraight = { it in prefs.straight },
-        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver, app::mayRead) { Kind.entries.mapNotNull(prefs::place) + prefs.own.map { it.folder } + prefs.shared.map { it.second } }),
+        shelf = Shelf(File(app.filesDir, "waiting"), HeldUris(app.contentResolver, app::mayRead) { Kind.entries.mapNotNull(prefs::place) + prefs.own.map { it.folder } + prefs.shared.map { it.second } + prefs.watches.map { Uri.parse(it.folder) } }),
     )
     private val meeting: Meeting = Meeting({ far }, { handler.post(it) }, { both.name(it) }, ::onMeet, onPaired = { peer ->
         // Pairing like this is only for reaching each other from far away, so that's on at once.
@@ -231,7 +240,7 @@ class Engine(
     private val _state = MutableStateFlow(
         UiState(
             threshold = prefs.threshold, look = prefs.look, hasPc = pcs.hasPeers,
-            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = twice(), places = places(), own = prefs.own, front = prefs.front, shared = sharedNames(),
+            background = prefs.background, takesClips = prefs.takesClips, sendsClips = prefs.sendsClips, twice = twice(), places = places(), own = prefs.own, watches = prefs.watches, into = prefs.into, front = prefs.front, shared = sharedNames(),
             news = unread(app, prefs), farMobile = prefs.farMobile, farAlways = prefs.farAlways, recent = recents.all, myName = prefs.myName,
             version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(),
         ),
@@ -268,6 +277,7 @@ class Engine(
         storage.freshOutbox().let { tidy -> scope.launch(Dispatchers.IO) { tidy() } }
         updates.start()
         introducer.start()
+        if (prefs.watches.isNotEmpty()) handler.post { watcher.set(prefs.watches) }
         scope.launch { state.map { it.idle }.distinctUntilChanged().collect { radio.watch(it && visible) } }
         scope.launch { state.map { it.holds }.distinctUntilChanged().collect { if (!it) Grip.letGo(app) } }
         // Not before it's known who there is.
@@ -539,6 +549,9 @@ class Engine(
     /** Whether the person here has stopped what's on its way. */
     private var stopped = false
     private var fromQueue = false
+    /** Those that a watched folder waits for, by their number in the queue, and the one that's on its way. */
+    private val overs = HashMap<Int, (List<OutFile>) -> Unit>()
+    private var over: ((List<OutFile>) -> Unit)? = null
 
     val queue = QueueActions(
         pick = { to ->
@@ -551,9 +564,12 @@ class Engine(
             s.next?.let { n -> s.of(n).let { of -> of.toPeer?.let { remember(it, of) } } }
             enqueue()
         },
+        unpick = { _state.update { it.copy(next = it.next?.copy(to = null, put = emptyMap())) } },
         clear = { _state.update { it.copy(next = null) } },
         take = { id ->
+            val q = _state.value.queue.firstOrNull { it.id == id }
             _state.update { s -> s.copy(queue = s.queue.filter { it.id != id }) }
+            if (q != null) overs.remove(id)?.invoke(q.files)
             keepConnected()
         },
         again = { id ->
@@ -592,7 +608,10 @@ class Engine(
         send()
         fromQueue = true
         scope.launch { loadImages() }
-        if (busy) return
+        if (busy) {
+            over = overs.remove(q.id)
+            return
+        }
         // Its connection has only just gone. It's its turn again when that's back.
         _state.update { it.copy(queue = listOf(q) + it.queue, files = emptyList(), images = emptyMap(), put = emptyMap(), settled = false, notice = null) }
     }
@@ -602,6 +621,17 @@ class Engine(
         val s = _state.value
         val waits = fromQueue && (p.outcome == Outcome.LOST || p.outcome == Outcome.BUSY)
         fromQueue = false
+        if (p.sending) over?.let { say ->
+            over = null
+            val left = if (p.outcome == Outcome.DONE && p.failedFiles == 0) emptyList() else s.files
+            // They stay in their folder, and go again from there.
+            if (left.isNotEmpty()) {
+                previews.clear()
+                _state.update { it.tidied().copy(files = emptyList(), images = emptyMap(), put = emptyMap(), settled = false) }
+            }
+            say(left)
+            return goOn()
+        }
         if (p.sending && s.via >= 0 && !s.gathering && (s.queue.isNotEmpty() || waits)) {
             val peer = s.toPeer ?: batchFor
             if (!(p.outcome == Outcome.DONE && p.failedFiles == 0) && s.files.isNotEmpty() && peer != null) {
@@ -904,7 +934,7 @@ class Engine(
     }
 
     /** The chosen files with the folder that each one goes to. Those for the same one go after each other. */
-    private fun UiState.placed() = files.map { it.copy(place = going.spot(it)) }.let { all -> all.groupBy { it.place }.values.flatten() }
+    private fun UiState.placed() = files.map { it.copy(place = it.place.ifEmpty { going.spot(it) }) }.let { all -> all.groupBy { it.place }.values.flatten() }
 
     /** Sends [files] to one of the folders on the computer. The usual one has no name. */
     fun putIn(files: List<OutFile>, spot: String) = _state.update { s -> s.copy(put = s.put + files.map { it.ref to spot }) }
@@ -1215,6 +1245,7 @@ class Engine(
                 override fun collect(id: String, path: List<String>, names: Set<String>) = shelves.collect(id, path, names)
             }, { both.name(it) ?: "Other device" }, ::give,
             onOffers = { all -> _state.update { it.copy(offers = all) } }, onBrowse = { b -> _state.update { it.copy(browse = b) } },
+            mine = { prefs.own.takeIf { it.isNotEmpty() }?.let { all -> listOf(Spot("", SORTED)) + all.map { it.spot } }.orEmpty() to prefs.into },
         )
     }
 
@@ -1225,9 +1256,81 @@ class Engine(
             return
         }
         // They go to the usual folder over there, whatever was picked for other files the last time.
-        _state.update { it.copy(queue = it.queue + Queued(++lastQueued, peer, both.name(peer) ?: "Other device", files, files.associate { f -> f.ref to "" })) }
+        _state.update { it.copy(queue = it.queue + Queued(++lastQueued, peer, both.name(peer) ?: "Other device", files, files.associate { f -> f.ref to f.place })) }
         keepConnected()
         goOn()
+    }
+
+    /** Where files that this phone asks for go, unless the person says otherwise right then. */
+    fun setInto(spot: String) {
+        prefs.into = spot
+        _state.update { it.copy(into = spot) }
+    }
+
+    // --- Watched folders ---------------------------------------------------------------------
+
+    private val watcher: Watcher by lazy {
+        Watcher(
+            File(app.filesDir, "watched"), Executors.newSingleThreadScheduledExecutor(), { handler.post(it) }, object : Grounds {
+                override fun look(folder: String) = grounds.look(folder)
+            }, ::takesWatched, ::giveWatched,
+            { all -> _state.update { it.copy(watched = all) } }, roundMs = watchMs, pollMs = 10 * watchMs,
+        )
+    }
+    internal fun adopt(w: Watch) = setWatches(prefs.watches + w)
+    /** Tests don't have that much time, and folders of their own. */
+    internal var watchMs = 30_000L
+    @Volatile internal var grounds: Grounds = PhoneGrounds(app.contentResolver)
+
+    private fun takesWatched(w: Watch): Boolean {
+        val s = _state.value
+        if (w.spot.isNotEmpty() && s.spots[w.peer].orEmpty().none { it.id == w.spot }) return false
+        if (busy || s.gathering || s.queue.any { it.peer == w.peer }) return false
+        return s.near(w.peer) != null || w.far && far.person(w.peer)?.run { idle && state is LinkState.Ready } == true
+    }
+
+    private fun giveWatched(w: Watch, files: List<OutFile>, over: (List<OutFile>) -> Unit): Boolean {
+        if (_state.value.near(w.peer) == null) {
+            val kinds = Chosen.of(files)
+            far.person(w.peer)?.send(Parcel(files, Stage(files.size, kinds.bytes, kinds.bundles.take(Link.MAX_ITEMS).map { it.item }, prefs.look.colors.map { it.toArgb() }), over = over)) ?: return false
+            return true
+        }
+        val id = ++lastQueued
+        overs[id] = over
+        _state.update { it.copy(queue = it.queue + Queued(id, w.peer, both.name(w.peer) ?: "Other device", files, files.associate { f -> f.ref to f.place })) }
+        goOn()
+        return true
+    }
+
+    val watch = WatchActions(
+        set = { w -> setWatches(prefs.watches.map { if (it.id == w.id) w else it }) },
+        stop = { id ->
+            val gone = prefs.watches.firstOrNull { it.id == id }
+            setWatches(prefs.watches.filter { it.id != id })
+            gone?.let { letGo(Uri.parse(it.folder)) }
+        },
+        everything = { watcher.everything(it) },
+    )
+
+    fun watch(folder: Uri) {
+        val all = prefs.watches
+        if (all.size >= Watch.MOST) return
+        if (all.any { Uri.parse(it.folder) == folder }) return notice("That one is watched already")
+        if (runCatching { app.contentResolver.takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isFailure) return notice("Android doesn't let Filex keep using that folder. Try another one.")
+        val own = Own.of(folder)
+        // With only one device, there's nothing to choose.
+        setWatches(all + Watch(own.spot.id, own.spot.name.ifEmpty { "Folder" }, folder.toString(), _state.value.people.singleOrNull()?.peer.orEmpty()))
+    }
+
+    /** What's watched for [peers] stays watched, but goes to nobody. */
+    private fun nobody(peers: Collection<String>) {
+        if (prefs.watches.any { it.peer in peers }) setWatches(prefs.watches.map { if (it.peer in peers) it.copy(peer = "", spot = "", far = false) else it })
+    }
+
+    private fun setWatches(all: List<Watch>) {
+        prefs.watches = all
+        _state.update { it.copy(watches = all) }
+        watcher.set(all)
     }
 
     val get = GetActions(
@@ -1236,7 +1339,7 @@ class Engine(
             val name = _state.value.browse?.name
             finder.get { n -> if (_state.value.progress == null) notice("${files(n)} from $name on the way") }
         },
-        again = { finder.again() }, close = { finder.close() },
+        again = { finder.again() }, close = { finder.close() }, put = { files, spot -> finder.put(files, spot) },
         unshare = { id ->
             val gone = prefs.shared.firstOrNull { it.first.id == id }
             setShared(prefs.shared.filter { it.first.id != id })
@@ -1346,6 +1449,7 @@ class Engine(
         (listOf(link) + hub.ready.map { it.link }).filter { it.peerId == peer }.forEach(Link::disconnect)
         setFront(prefs.front.without(listOf(peer)))
         _state.update { s -> s.copy(queue = s.queue.filter { it.peer != peer }, hasPc = pcs.hasPeers, offers = s.offers - peer) }
+        nobody(listOf(peer))
         if (pc && !pcs.hasPeers) hub.stop()
         reach()
         keepConnected()
@@ -1361,6 +1465,7 @@ class Engine(
         prefs.far = prefs.far - pcs.everyone.toSet()
         pcs.everyone.forEach(introducer::forget)
         setFront(prefs.front.without(pcs.everyone))
+        nobody(pcs.everyone)
         pcs.forgetAll()
         hub.stop()
         reach()
@@ -1489,6 +1594,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
         prefs.far = prefs.far - prefs.everyone.toSet()
         prefs.everyone.forEach(introducer::forget)
         setFront(prefs.front.without(prefs.everyone))
+        nobody(prefs.everyone)
         prefs.forgetAll()
         reach()
         keepConnected()
@@ -1527,6 +1633,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
         override fun onLink(state: LinkState) {
             updates.onLink(id, if (pc) hub[id] else link, state)
             finder.onLink(if (pc) hub[id] else link, state)
+            if (state is LinkState.Ready && prefs.watches.isNotEmpty()) watcher.hurry()
             introducer.onLink(id, if (pc) hub[id] else link, state)
             if (pc && state !is LinkState.Ready) hub[id]?.let(carrier::gone)
             val gone = mine && _state.value.armed && state !is LinkState.Ready
@@ -1630,6 +1737,7 @@ fun sendClip(text: String, quiet: Boolean = false) {
             person { it.copy(link = state, name = both.name(it.peer) ?: it.name) }
             updates.onLink(id, far[id]?.link, state)
             finder.onLink(far[id]?.link, state)
+            if (state is LinkState.Ready && prefs.watches.isNotEmpty()) watcher.hurry()
             introducer.onLink(id, far[id]?.link, state)
             keepConnected()
         }

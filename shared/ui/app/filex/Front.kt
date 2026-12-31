@@ -86,7 +86,7 @@ class Circles(val shown: List<Target>, val rest: List<Bunch>)
 fun circles(targets: List<Target>, front: Front, inside: String?, several: Boolean): Circles {
     val all = targets.bunches(front)
     all.firstOrNull { it.key == inside && it.one == null }?.let { b ->
-        return Circles(b.devices.take(MOST_INSIDE) + Target(Target.BACK, "Back", "Everyone"), emptyList())
+        return Circles(b.devices.take(MOST_INSIDE), emptyList())
     }
     fun rank(b: Bunch): Int {
         val pin = front.pins.indexOf(b.key)
@@ -108,17 +108,18 @@ fun circles(targets: List<Target>, front: Front, inside: String?, several: Boole
     )
 }
 
-private const val MOST_INSIDE = 11
+private const val MOST_INSIDE = 12
 
 /** Everyone, one below the other. [several] is for asking a few phones nearby at once. */
 @Composable
 fun Everyone(targets: List<Target>, front: Front, feel: Feel, modifier: Modifier = Modifier, several: (() -> Unit)?, code: () -> Unit, close: () -> Unit, onPick: (Int) -> Unit) = Cover {
+    OnBack(go = close)
     val tone = LocalTone.current
     Column(Modifier.fillMaxSize().then(modifier).verticalScroll(rememberScrollState()).padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 528.dp).fillMaxWidth().padding(top = 12.dp, bottom = 24.dp), Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text("Who's it for?", color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Corner("Cancel", feel, close)
+                Corner("Back", feel, close)
             }
             val (people, single) = targets.bunches(front).partition { it.one == null || front.owners.containsKey(it.devices[0].peer) }
             @Composable

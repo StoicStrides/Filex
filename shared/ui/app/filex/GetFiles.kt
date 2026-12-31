@@ -1,5 +1,8 @@
 package app.filex
 
+import app.filex.core.OutFile
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +59,8 @@ class GetActions(
     val pick: (String) -> Unit = {},
     val get: () -> Unit = {},
     val again: () -> Unit = {},
+    /** Says which folder here some of what's picked goes to. */
+    val put: (List<OutFile>, String) -> Unit = { _, _ -> },
     val close: () -> Unit = {},
     /** The folders here that others can look in, and who they are. */
     val share: () -> Unit = {},
@@ -67,11 +72,19 @@ class GetActions(
 @Composable
 fun GetSheet(browse: Browse?, devices: List<Pair<String, String>>, feel: Feel, act: GetActions, modifier: Modifier = Modifier, close: () -> Unit) {
     val tone = LocalTone.current
+    var into by remember { mutableStateOf(false) }
+    val picks = browse != null && browse.files.isNotEmpty() && !browse.getting
+    LaunchedEffect(picks) { if (!picks) into = false }
+    if (into && picks) return Cover { BoxWithConstraints(Modifier.fillMaxSize().then(modifier).padding(horizontal = 26.dp), Alignment.Center) {
+        val most = (maxHeight - 240.dp).coerceIn(120.dp, 420.dp)
+        Box(Modifier.widthIn(max = 480.dp)) { FolderChoice("Into which folder?", browse!!.files, browse.going, feel, act.put, { into = false }, most) { into = false } }
+    } }
+    OnBack(go = if (browse == null) close else act.back)
     Cover { Column(Modifier.fillMaxSize().then(modifier).padding(horizontal = 26.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = 528.dp).fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            if (browse != null && (browse.path.isNotEmpty() || browse.at != null && browse.shared.size > 1)) Corner("Back", feel, act.back)
+            Corner("Back", feel, if (browse == null) close else act.back)
             Text(browse?.title ?: "Get files from", Modifier.weight(1f), color = tone.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Corner("Cancel", feel, close)
+            if (browse != null && (browse.path.isNotEmpty() || browse.at != null && browse.shared.size > 1)) Corner("Cancel", feel, close)
         }
         when {
             browse == null -> Column(Modifier.widthIn(max = 528.dp).verticalScroll(rememberScrollState())) {
@@ -80,13 +93,13 @@ fun GetSheet(browse: Browse?, devices: List<Pair<String, String>>, feel: Feel, a
             browse.at == null -> Column(Modifier.widthIn(max = 528.dp).verticalScroll(rememberScrollState())) {
                 Rows { for (f in browse.shared) Goto(f.name, null, feel) { act.into(f) } }
             }
-            else -> Inside(browse, feel, act, Modifier.widthIn(max = 528.dp).weight(1f))
+            else -> Inside(browse, feel, act, { into = true }, Modifier.widthIn(max = 528.dp).weight(1f))
         }
     } }
 }
 
 @Composable
-private fun Inside(b: Browse, feel: Feel, act: GetActions, modifier: Modifier) = Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+private fun Inside(b: Browse, feel: Feel, act: GetActions, into: () -> Unit, modifier: Modifier) = Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
     val tone = LocalTone.current
     var newest by remember { mutableStateOf(false) }
     val all = b.entries
@@ -107,7 +120,11 @@ private fun Inside(b: Browse, feel: Feel, act: GetActions, modifier: Modifier) =
     }
     Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (b.getting) Text("Asking for them", Modifier.padding(vertical = 18.dp), color = tone.soft, fontSize = 16.sp)
-        else if (b.picked.isNotEmpty()) Big("Get ${b.picked.size}", feel, onClick = act.get)
+        else if (b.picked.isNotEmpty()) {
+            // The same choice as when something is sent.
+            if (b.spots.any { it.id.isNotEmpty() }) Quiet("Goes to ${b.going.words(b.files)}", feel, into)
+            Big("Get ${b.picked.size}", feel, onClick = act.get)
+        }
         else if ((all?.size ?: 0) > 1) Quiet(if (newest) "Sort by name" else "Newest first", feel) { newest = !newest }
     }
 }

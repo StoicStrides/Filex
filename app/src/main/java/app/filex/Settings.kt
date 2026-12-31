@@ -1,5 +1,6 @@
 package app.filex
 
+import app.filex.core.Spot
 import app.filex.core.LinkState
 import app.filex.core.Twice
 import androidx.compose.ui.unit.Velocity
@@ -81,17 +82,19 @@ fun Settings(s: UiState, act: Actions, close: () -> Unit) {
 /** Which folder on the computer the files go to. Swiping it away goes with what it says. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Where(s: UiState, act: Actions) {
+fun Where(s: UiState, act: Actions, back: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    ModalBottomSheet({ act.settle(true) }, sheetState = sheet, containerColor = LocalTone.current.back, contentWindowInsets = SheetEdges) {
-        SheetRoom { WhereContent(s, act) { scope.launch { sheet.hide() }.invokeOnCompletion { act.settle(true) } } }
+    fun away(then: () -> Unit) { scope.launch { sheet.hide() }.invokeOnCompletion { then() } }
+    // Pushed away without a choice, it goes back, and nothing is sent anywhere by mistake.
+    ModalBottomSheet(back, sheetState = sheet, containerColor = LocalTone.current.back, contentWindowInsets = SheetEdges) {
+        SheetRoom { WhereContent(s, act, { away(back) }) { away { act.settle(true) } } }
     }
 }
 
 @Composable
-fun WhereContent(s: UiState, act: Actions, done: () -> Unit = { act.settle(true) }) = Box(Modifier.padding(horizontal = 24.dp).padding(bottom = 18.dp).navigationBarsPadding()) {
-    FolderChoice(s.other, s.files, s.going, act.feel, act.putIn, done, most = (LocalConfiguration.current.screenHeightDp * 0.5f).dp)
+fun WhereContent(s: UiState, act: Actions, back: () -> Unit = {}, done: () -> Unit = { act.settle(true) }) = Box(Modifier.padding(horizontal = 24.dp).padding(bottom = 18.dp).navigationBarsPadding()) {
+    FolderChoice("Where on ${s.other}?", s.files, s.going, act.feel, act.putIn, done, (LocalConfiguration.current.screenHeightDp * 0.5f).dp, back)
 }
 
 /** What arrived lately. */
@@ -126,6 +129,7 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, modifier: M
                     if (s.people.isEmpty()) Goto("Pair a device", null, feel) { page = Page.PAIRING }
                     else Goto("Devices", s.people.howMany { s.reach(it) != AWAY }, feel) { page = Page.DEVICES }
                     Goto("Saving files", null, feel) { page = Page.SAVING }
+                    if (s.people.isNotEmpty()) Goto("Watched folders", if (s.watches.isEmpty()) "None" else "${s.watches.size}", feel) { page = Page.WATCHES }
                     if (s.people.isNotEmpty()) Goto("Shared folders", if (s.shared.isEmpty()) "None" else "${s.shared.size}", feel) { page = Page.SHARED }
                     if (s.people.any { it.on }) Goto("Far away", if (s.farMobile) "Mobile data too" else "Wi-Fi only", feel) { page = Page.FAR }
                     if (s.hasPc) Goto("Computers", if (s.background) "Stay connected" else null, feel) { page = Page.COMPUTERS }
@@ -144,7 +148,9 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, modifier: M
                 if (s.own.isNotEmpty()) Rows { for (o in s.own) Goto(o.spot.name, o.twice.short, feel, TreeDocs.label(o.folder)) { page = Page.FOLDER + o.spot.id } }
                 Big("Add a folder", feel, main = false, onClick = act.addOwn)
                 Note("When you send something here from another device, it asks which of these it goes to. Who can do that is on each device's page.")
+                IntoUsually(listOf(Spot("", SORTED)) + s.own.map { it.spot }, s.into, feel, act.setInto)
             }
+            Page.WATCHES -> WatchList(s.watching, feel, act.watch) { page = it }
             Page.DEVICES -> DeviceList(s.people, s.front, feel, s::reach) { page = it }
             Page.SHARED -> SharedFolders(s.shared, s.people, feel, act.get)
             Page.FRONT -> FrontSettings(s.people, s.front, feel, act.setFront)
@@ -197,6 +203,7 @@ fun SettingsContent(s: UiState, act: Actions, start: String? = null, modifier: M
                         Box(Modifier.fillMaxWidth(), Alignment.Center) { Quiet("Remove from this list", feel) { page = Page.SAVING; act.removeOwn(o.spot.id) } }
                         return@let
                     }
+                    s.watches.firstOrNull { Page.WATCH + it.id == at }?.let { w -> return@let WatchPage(w, TreeDocs.label(android.net.Uri.parse(w.folder)), s.watching, feel, act.watch) { page = Page.WATCHES } }
                     val kind = Kind.entries.firstOrNull { Page.FOLDER + it == at } ?: return@let
                     Rows { PlaceFor(kind, s, act) }
                     Heading("When a file is already there")
@@ -219,6 +226,7 @@ private fun String?.title(s: UiState) = when (this) {
     Page.FAR -> "Far away"
     Page.DEVICES -> "Devices"
     Page.SHARED -> "Shared folders"
+    Page.WATCHES -> "Watched folders"
     Page.FRONT -> "Send screen"
     Page.COMPUTERS -> "Computers"
     Page.HERE -> "This phone"
@@ -227,6 +235,8 @@ private fun String?.title(s: UiState) = when (this) {
     else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: s.own.firstOrNull { Page.FOLDER + it.spot.id == this }?.spot?.name
         ?: Kind.entries.firstOrNull { Page.FOLDER + it == this }?.title.orEmpty()
 }
+
+private val UiState.watching get() = Watching(watches, watched, people, { near(it) != null }, spots)
 
 private const val AWAY = "Not connected"
 private fun UiState.reach(p: Person) = if (near(p.peer) != null) "Connected" else if (p.link is LinkState.Ready) "Far away" else AWAY

@@ -1,5 +1,6 @@
 package app.filex
 
+import app.filex.core.Watch
 import app.filex.core.Spot
 import app.filex.core.Shared
 import android.content.pm.ProviderInfo
@@ -14,6 +15,7 @@ import androidx.test.core.app.ApplicationProvider
 import app.filex.core.Msg
 import app.filex.core.Twice
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -220,5 +222,26 @@ class StorageTest {
         prefs.remember("me", ByteArray(32)); prefs.rename("me", "x")
         prefs.forget("me")
         assertTrue(!prefs.mayGet("me") && prefs.secret("me") == null && prefs.name("me") == null)
+    }
+
+    @Test fun `everything in a watched folder is found, apart from what isn't worth sending`() {
+        file("Music/Holocene/1.flac")
+        file("Music/Holocene/Scans/cover.jpg")
+        file("Music/note.txt")
+        file("Music/.nomedia")
+        file("Music/half.part")
+        val prefs = Prefs(app)
+        val w = Watch("w", "Music", tree("Music").toString(), "pc", "s", far = true)
+        prefs.watches = listOf(w)
+        prefs.into = "s"
+        assertEquals(listOf(w), Prefs(app).watches)
+        assertEquals("s", Prefs(app).into)
+        assertTrue("Android keeps the access", prefs.uses(tree("Music")))
+        val all = PhoneGrounds(app.contentResolver).look(w.folder)!!
+        assertEquals(listOf("Holocene/1.flac", "Holocene/Scans/cover.jpg", "note.txt"), all.map { it.path }.sorted())
+        assertEquals("Holocene", all.first { it.path == "Holocene/1.flac" }.file.dir)
+        assertTrue("kept with the music", all.first { it.path == "Holocene/1.flac" }.file.album)
+        assertEquals("Music/Holocene/1.flac", storage.open(all.first { it.path == "Holocene/1.flac" }.file.ref)!!.reader().readText())
+        assertNull("not there isn't the same as empty", PhoneGrounds(app.contentResolver).look(tree("Nowhere").toString()))
     }
 }

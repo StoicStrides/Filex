@@ -149,7 +149,7 @@ class ScreenTest {
             }
         }
         val out = File("build/screens").apply { mkdirs() }
-        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICES, Page.FRONT, Page.SHARED, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING, Page.FOLDER + Kind.MUSIC).withIndex()) {
+        for (mode in listOf(Mode.LIGHT, Mode.DARK)) for ((n, p) in listOf(null, Page.DEVICES, Page.FRONT, Page.SHARED, Page.WATCHES, Page.DEVICE + "mum", Page.SAVING, Page.FAR, Page.COMPUTERS, Page.HERE, Page.LOOK, Page.PAIRING, Page.FOLDER + Kind.MUSIC).withIndex()) {
             look = Look(mode = mode)
             page = p
             rule.waitForIdle()
@@ -452,6 +452,52 @@ class ScreenTest {
         rule.onNodeWithText("Mobile data too").performScrollTo().performClick()
         rule.onNodeWithText("Always").performScrollTo().performClick()
         assertEquals(listOf("meet", "mum true", "mum false", "mobile true", "always true"), done)
+    }
+
+    @Test fun `there's a way back from every step on the phone`() {
+        val done = ArrayList<String>()
+        val file = states.getValue("05-chosen").files
+        val pc = Computer(1, LinkState.Ready("Desktop", true), "pc")
+        val start = UiState(link = LinkState.Searching, hasPc = true, pcs = listOf(pc), files = file, spots = mapOf("pc" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip"))))
+        var state by mutableStateOf(start)
+        rule.setContent { FilexScreen(state, Actions(clearFiles = { done += "clear" }, disarm = { done += "disarm" }, settle = { done += "settle $it" }, cancel = { done += "cancel" }, finish = { done += "finish" })) }
+        fun press() { rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }; rule.waitForIdle() }
+        rule.onNodeWithText("Back").performClick()
+        press()
+        assertEquals(listOf("clear", "clear"), done)
+        done.clear()
+        state = start.copy(via = 1, armed = true, settled = true)
+        rule.onNodeWithText("Back").performClick()
+        press()
+        assertEquals("the folder comes before that", listOf("settle false", "settle false"), done)
+        done.clear()
+        state = start.copy(via = 1, armed = true, settled = true, spots = emptyMap())
+        rule.onNodeWithText("Back").performClick()
+        assertEquals(listOf("disarm"), done)
+        done.clear()
+        state = start.copy(via = 1, progress = Progress(true, 1, 4_000))
+        press()
+        rule.onNodeWithText("Stop sending?").assertExists()
+        rule.onNodeWithText("Keep going").performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<String>(), done)
+        rule.onNodeWithText("Back").performClick()
+        rule.onNodeWithText("Stop and go back").performClick()
+        assertEquals(listOf("cancel"), done)
+        state = state.copy(progress = Progress(true, 1, 4_000, outcome = Outcome.CANCELLED))
+        rule.waitForIdle()
+        assertEquals(listOf("cancel", "finish"), done)
+    }
+
+    @Test fun `the folder step on the phone can be left without choosing`() {
+        val done = ArrayList<String>()
+        val pc = Computer(1, LinkState.Ready("Desktop", true), "pc")
+        val state = UiState(link = LinkState.Searching, hasPc = true, pcs = listOf(pc), via = 1, armed = true, files = states.getValue("05-chosen").files, spots = mapOf("pc" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip"))))
+        rule.setContent { WhereContent(state, Actions(putIn = { f, spot -> done += "${f.size} to $spot" }), back = { done += "back" }) { done += "done" } }
+        rule.onNodeWithText("Where on Desktop?").assertExists()
+        rule.onNodeWithText("Back").performClick()
+        rule.onNodeWithText("Trip").performClick()
+        assertEquals(listOf("back", "${state.files.size} to t", "done"), done)
     }
 
     @Test fun `on the phone, everyone else, the code and the other devices' files are where they should be`() {

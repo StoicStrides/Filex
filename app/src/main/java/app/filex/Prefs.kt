@@ -1,5 +1,6 @@
 package app.filex
 
+import app.filex.core.Watch
 import app.filex.core.Shared
 import android.content.Context
 import android.net.Uri
@@ -12,6 +13,9 @@ import app.filex.core.Protocol
 import app.filex.core.Spot
 import app.filex.core.Twice
 import java.security.SecureRandom
+
+/** What the usual folder is called on a phone, which has one for each kind of file. */
+const val SORTED = "Sorted by type"
 
 /** This phone's identity, what it is paired with, and settings. [computers] is a separate address book. */
 class Prefs(context: Context, private val computers: Boolean = false) : Peers {
@@ -181,15 +185,25 @@ class Prefs(context: Context, private val computers: Boolean = false) : Peers {
     fun mayPick(id: String) = p.getBoolean("picks:$id", id in noAsk)
     fun setMayPick(id: String, may: Boolean) = p.edit { putBoolean("picks:$id", may) }
 
-    override fun spots(id: String): List<Spot> = own.takeIf { it.isNotEmpty() && mayPick(id) }?.let { all -> listOf(Spot("", "Sorted by type")) + all.map { it.spot } }.orEmpty()
+    override fun spots(id: String): List<Spot> = own.takeIf { it.isNotEmpty() && mayPick(id) }?.let { all -> listOf(Spot("", SORTED)) + all.map { it.spot } }.orEmpty()
 
     /** Whether something is still saved in [folder]. Android lets go of the others. */
-    fun uses(folder: Uri) = Kind.entries.any { place(it) == folder } || own.any { it.folder == folder } || shared.any { it.second == folder }
+    fun uses(folder: Uri) = Kind.entries.any { place(it) == folder } || own.any { it.folder == folder } || shared.any { it.second == folder } || watches.any { Uri.parse(it.folder) == folder }
 
     /** The folders that others can get files from, and who may do that. Nobody, until the person says so. */
     var shared: List<Pair<Shared, Uri>>
         get() = p.getString("shared", null).orEmpty().split('\n').mapNotNull { line -> line.split('\t').takeIf { it.size == 3 }?.let { Shared(it[0], it[1]) to Uri.parse(it[2]) } }
         set(v) = p.edit { putString("shared", v.joinToString("\n") { (s, f) -> "${s.id}\t${s.name}\t$f" }.ifEmpty { null }) }
+    /** The folders whose new files go to another device. */
+    var watches: List<Watch>
+        get() = Watch.read(p.getString("watches", null))
+        set(v) = p.edit { putString("watches", Watch.write(v).ifEmpty { null }) }
+
+    /** Where files that were asked for go, if they aren't sorted by type. */
+    var into: String
+        get() = p.getString("into", null).orEmpty()
+        set(v) = p.edit { putString("into", v.ifEmpty { null }) }
+
     fun mayGet(id: String) = p.getBoolean("gets:$id", false)
     fun setMayGet(id: String, may: Boolean) = p.edit { if (may) putBoolean("gets:$id", true) else remove("gets:$id") }
 

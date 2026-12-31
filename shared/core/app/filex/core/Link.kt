@@ -286,6 +286,10 @@ class Link(
     /** Something about getting files, for [Finder] on the other device. */
     fun passFinds(data: ByteArray) { conn?.takeIf { it.session?.trust == Trust.TRUSTED }?.pass(FINDS, data) {} }
 
+    /** Places that the person here picked for files that they asked for, so those may go there. */
+    private val picked = java.util.Collections.synchronizedSet(HashSet<String>())
+    fun welcome(places: List<String>) { picked += places }
+
     /** This parcel was asked for here, so nobody has to say yes to it. */
     fun expect(parcel: String) {
         expected += parcel
@@ -1604,7 +1608,7 @@ class Link(
         }
 
         /** Only where this device lets that one put things. */
-        private fun allowed(meta: Msg.Meta) = if (meta.place.isEmpty() || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
+        private fun allowed(meta: Msg.Meta) = if (meta.place.isEmpty() || meta.place in picked || peerId?.let(peers::spots).orEmpty().any { it.id == meta.place }) meta else meta.copy(place = "")
 
         override fun save(id: Long, meta: Msg.Meta, done: (Boolean) -> Unit) {
             val file = arrived.remove(id) ?: return done(false)

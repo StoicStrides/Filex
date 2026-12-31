@@ -1,5 +1,6 @@
 package app.filex.desktop
 
+import app.filex.core.Watch
 import app.filex.Front
 import app.filex.Look
 import app.filex.Mode
@@ -233,6 +234,24 @@ class Store(private val home: File) : Peers {
     var shared: List<Pair<Shared, File>>
         get() = text("shared").orEmpty().split('\n').mapNotNull { line -> line.split('\t', limit = 3).takeIf { it.size == 3 }?.let { Shared(it[0], it[1]) to File(it[2]) } }
         set(v) = save { if (v.isEmpty()) remove("shared") else setProperty("shared", v.joinToString("\n") { (s, f) -> "${s.id}\t${s.name}\t${f.path}" }) }
+    /** The folders whose new files go to another device. */
+    var watches: List<Watch>
+        get() = Watch.read(text("watches"))
+        set(v) = save { if (v.isEmpty()) remove("watches") else setProperty("watches", Watch.write(v)) }
+
+    /** What's beside the middle in a wide window, and how big the window was. */
+    var sides: Sides
+        get() = Sides.read(text("sides"))
+        set(v) = save { setProperty("sides", v.write()) }
+    var window: Pair<Int, Int>?
+        get() = text("window")?.split('x')?.mapNotNull(String::toIntOrNull)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+        set(v) = save { if (v == null) remove("window") else setProperty("window", "${v.first}x${v.second}") }
+
+    /** Where files that were asked for go, if that's not the usual folder. */
+    var into: String
+        get() = text("into").orEmpty()
+        set(v) = save { if (v.isEmpty()) remove("into") else setProperty("into", v) }
+
     fun mayGet(id: String) = text("gets:$id") == "true"
     fun setMayGet(id: String, may: Boolean) = save { if (may) setProperty("gets:$id", "true") else remove("gets:$id") }
 

@@ -37,6 +37,7 @@ data class Handing(val url: String?, val files: Int, val taken: Taken = Taken(),
 @Composable
 fun CodeSheet(h: Handing, note: String?, feel: Feel, modifier: Modifier = Modifier, other: () -> Unit, close: () -> Unit) = Cover {
     val tone = LocalTone.current
+    OnBack(go = close)
     Column(
         Modifier.fillMaxSize().then(modifier).verticalScroll(rememberScrollState()).padding(horizontal = 26.dp, vertical = 14.dp),
         Arrangement.spacedBy(14.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,

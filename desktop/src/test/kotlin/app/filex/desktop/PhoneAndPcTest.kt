@@ -166,7 +166,7 @@ class PhoneAndPcTest {
         val clips = FakeClips()
         @Volatile var opened = 0
         @Volatile var hidden = false
-        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears, me = me)
+        val desk = Desk(store, home, { exec.execute(it) }, calls, linkPort, clips, node = node, hearPort = hears, me = me, watchMs = 50)
         fun <R> on(f: Desk.() -> R): R = exec.submit(Callable { desk.f() }).get()
         val state get() = on { state }
         val told = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -2206,5 +2206,96 @@ class PhoneAndPcTest {
         desktop.on { aim(state.connected.single().id); settle(true); send() }
         until("the other one still works") { laptop.got("still.bin") != null }
         assertArrayEquals(data, laptop.got("still.bin"))
+    }
+
+    @Test fun `files that are asked for go where the person here wants them`() {
+        val (a, b) = twoPcs().pair()
+        b.has("Music", "Album/1.flac" to "one".toByteArray(), "note.txt" to "hi".toByteArray(), "plan.pdf" to "plan".toByteArray())
+        b.on { get.setMayGet(a.store.myId, true) }
+        val (trip, songs) = List(2) { File(a.home, listOf("Trip", "Songs")[it]).apply { mkdirs() } }
+        a.on { addPlace(trip); addPlace(songs); setInto(store.places[0].spot.id) }
+        assertFalse("nobody else may pick here", a.store.mayPick(b.store.myId))
+        until("offered") { a.state.gets.size == 1 }
+        a.on { get.open(b.store.myId) }
+        until("open") { a.state.browse?.entries?.size == 3 }
+        a.on { get.pick("Album"); get.pick("note.txt"); get.pick("plan.pdf") }
+        val br = a.state.browse!!
+        assertEquals("all into the usual one", setOf(a.store.places[0].spot.id), br.going.spots(br.files))
+        // Only for this time, and one of them into the folder that has no name.
+        a.on { get.put(br.files.filter { it.name == "Album" }, store.places[1].spot.id); get.put(br.files.filter { it.name == "plan.pdf" }, ""); get.get() }
+        until("all there", 30) { File(songs, "Album/1.flac").isFile && File(trip, "note.txt").isFile && a.got("plan.pdf") != null }
+        until("done") { a.state.progress?.finished != false }
+        a.on { finish(); get.open(b.store.myId) }
+        until("open again") { a.state.browse?.entries?.size == 3 }
+        a.on { get.pick("plan.pdf"); get.get() }
+        until("the usual one again", 30) { File(trip, "plan.pdf").isFile }
+    }
+
+    @Test fun `new files in a watched folder go to the other computer, and nothing comes back`() {
+        val (a, b) = twoPcs().pair()
+        val here = File(a.home, "In").apply { mkdirs() }
+        val there = File(b.home, "Backup").apply { mkdirs() }
+        File(here, "old.txt").writeText("old")
+        b.on { addPlace(there); setMayPick(a.store.myId, true) }
+        until("told") { a.state.spots[b.store.myId]?.size == 2 }
+        a.on { watch(here) }
+        until("the only one there is", 5) { a.state.watches.singleOrNull()?.peer == b.store.myId }
+        a.on { watch.set(state.watches[0].copy(spot = b.store.places[0].spot.id)) }
+        // And the other way too, which mustn't go round in a circle.
+        b.on { watch(there) }
+        Thread.sleep(600)
+        val data = Random.nextBytes(1_500_000)
+        File(here, "Work/Deep").mkdirs()
+        File(here, "Work/Deep/plan.pdf").writeBytes(data)
+        until("there", 30) { File(there, "Work/Deep/plan.pdf").let { it.isFile && it.length() == data.size.toLong() } }
+        assertArrayEquals(data, File(there, "Work/Deep/plan.pdf").readBytes())
+        until("done") { a.state.progress?.finished != false }
+        // It waits for as long as the person here has chosen something else.
+        val mine = a.choose("mine.bin", 100)
+        File(here, "later.txt").writeText("later")
+        Thread.sleep(1_500)
+        assertFalse(File(there, "later.txt").exists())
+        a.on { clear() }
+        until("later", 30) { File(there, "later.txt").exists() }
+        Thread.sleep(2_000)
+        assertFalse("not what was there before", File(there, "old.txt").exists())
+        assertNull(a.got("later.txt"))
+        assertEquals("everything once", 3, there.walk().count { it.isFile } + here.walk().count { it.isFile } - 2)
+        assertEquals("nothing is left to ask about", false, a.on { queue; waits })
+        // Forgetting the device leaves the folder, with nobody to send to.
+        a.on { forget(b.store.myId) }
+        until("nobody") { a.state.watches.single().peer == "" }
+        assertEquals(100, mine.size)
+    }
+
+    @Test fun `far away, a watched folder only sends when it may, and all of it gets there after a cut`() {
+        val net = Internet()
+        val (a, b) = twoPcs(deafA = true, deafB = true) { net.Way() }
+        val secret = Random.nextBytes(32)
+        for ((me, other) in listOf(a to b, b to a)) {
+            me.store.remember(other.store.myId, secret)
+            me.store.rename(other.store.myId, "Other")
+            me.store.setComputer(other.store.myId, true)
+            me.store.setFar(other.store.myId, true)
+        }
+        b.store.setNoAsk(a.store.myId, true)
+        val here = File(a.home, "In").apply { mkdirs() }
+        listOf(a, b).forEach { it.on { start() } }
+        until("connected", 40) { a.state.people.single().link is LinkState.Ready }
+        a.on { watch(here) }
+        Thread.sleep(600)
+        File(here, "one.txt").writeText("one")
+        Thread.sleep(2_000)
+        assertNull("not without a word", b.got("one.txt"))
+        assertEquals("one waits", 1, a.state.watched.values.single().waiting)
+        a.on { watch.set(state.watches[0].copy(far = true)) }
+        until("one", 30) { b.got("one.txt") != null }
+        val data = Random.nextBytes(3_000_000)
+        File(here, "two.bin").writeBytes(data)
+        until("two", 60) { b.got("two.bin")?.size == data.size }
+        assertArrayEquals(data, b.got("two.bin"))
+        until("up to date") { a.state.watched.values.single().run { waiting == 0 && !sending } }
+        assertEquals(2, a.state.watched.values.single().sent)
+        assertFalse(a.on { waits })
     }
 }

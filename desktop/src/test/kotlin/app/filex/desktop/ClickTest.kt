@@ -46,14 +46,15 @@ class ClickTest {
         finish = { done += "finish" }, answerCode = { done += "code $it" }, tryAddress = { done += "address"; true }, pairNew = { done += "pair" },
         pairPc = { done += "pair pc" }, stopPairing = { done += "stop pairing" }, forget = { done += "forget $it" }, setFront = { state = state.copy(front = it) }, hand = { done += "hand $it" }, unhand = { done += "unhand" },
         get = app.filex.GetActions(
-            open = { done += "open $it" }, into = { done += "into ${it.name}" }, enter = { done += "enter $it" }, back = { done += "get back" }, pick = { done += "pick $it" }, get = { done += "get" },
+            put = { some, spot -> done += "${some.map { it.name }} to $spot" }, open = { done += "open $it" }, into = { done += "into ${it.name}" }, enter = { done += "enter $it" }, back = { done += "get back" }, pick = { done += "pick $it" }, get = { done += "get" },
             close = { done += "get close"; state = state.copy(browse = null) }, share = { done += "share" }, unshare = { done += "unshare $it" }, setMayGet = { who, may -> done += "may $who $may" },
         ), meet = { done += "meet" }, enter = { done += "enter $it"; false }, stopMeeting = { done += "stop meeting" }, copy = { done += "copy $it" }, aim = { done += "aim $it" }, answer = { done += "answer $it" },
         takeBack = { done += "back $it" }, again = { done += "again $it" }, keepGoing = { done += "keep going" }, paste = { done += "paste" }, copyText = { done += "copy ${it.name}"; true }, quit = { done += "quit" }, setGetsClips = { who, on -> done += "copies $who $on" }, setFar = { who, on -> done += "far $who $on" }, setNoAsk = { who, on -> done += "no ask $who $on" },
         forgetAll = { done += "forget" }, setLook = { done += if (it.glow == state.look.glow) "glass ${it.glass}" else it.glow }, pickFolder = { done += "folder" }, setStaysOpen = { done += "stays $it" },
         setSharesClips = { on, all -> done += "clips $on $all" }, setStraight = { who, on -> done += "straight $who $on" }, update = { done += "update" }, readNews = { done += "news" }, passOn = { done += "pass on $it" }, setTwice = { folder, what -> done += "twice $folder $what" }, copyTo = { to, who -> done += "copy $to $who" }, stopCopying = { done += "stop copying" }, answerHello = { done += "hello $it" },
-        queue = app.filex.QueueActions(pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
+        queue = app.filex.QueueActions(unpick = { done += "unpick" }, pick = { done += "pick ${it.id}" }, clear = { done += "clear next" }, take = { done += "take $it" }, again = { done += "again $it" }), setStartsWithWindows = { done += "starts $it" }, open = { done += "open ${it.name}" },
         showFolder = { done += "show" }, addPlace = { done += "add place" },
+        watch = app.filex.WatchActions({ done += "watch" }, { done += "set ${it.peer} ${it.spot} ${it.far} ${it.on}" }, { done += "unwatch $it" }, { done += "all of $it" }), setInto = { done += "usually $it" },
         renamePlace = { id, name -> done += "rename $id $name" }, removePlace = { done += "remove $it" }, setMayPick = { who, on -> done += "picks $who $on" }, setMenu = { done += "menu $it" }, setOnMenu = { who, on -> done += "on menu $who $on" },
         putIn = { some, spot -> done += "${some.size} into $spot" }, settle = { done += "settled $it" }, call = { who, name -> done += "call $who $name" }, move = { done += "move ${it?.spot?.name}" },
         openRecent = { done += "open ${it.name}"; app.filex.GONE.takeIf { _ -> it.name == "gone.pdf" } }, showRecent = { done += "show ${it.name}"; null }, clearRecent = { done += "clear recent" },
@@ -277,7 +278,7 @@ class ClickTest {
         state = DeskState(link = ready, devices = listOf(desk), files = listOf(file), progress = Progress(true, 1, 4_000))
         rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false) } }
         expect("choose", "Send something else", "Choose files")
-        click("Done")
+        click("Back")
         state = state.copy(next = app.filex.Next(listOf(file, file)))
         rule.waitForIdle()
         rule.onNodeWithText("Who's it for?").assertExists()
@@ -554,9 +555,10 @@ class ClickTest {
         run(1_500)
         tap(90f, 110f)
         assertEquals("only opens", emptyList<Int?>(), aimed)
-        tap(240f, 145f)
+        tap(315f, 145f)
         assertEquals("the tablet", listOf<Int?>(-4), aimed)
-        tap(390f, 172f)
+        // The button at the top.
+        tap(62f, 36f)
         tap(240f, 110f)
         assertEquals("and back, where the next one is the phone", listOf<Int?>(-4, -1), aimed)
         on { scene.close() }
@@ -659,7 +661,122 @@ class ClickTest {
         state = state.copy(browse = b.copy(entries = emptyList(), problem = "It didn't answer"))
         rule.waitForIdle()
         rule.onNodeWithText("It didn't answer").assertExists()
+        state = state.copy(browse = b.copy(entries = listOf(app.filex.core.Entry("a.flac", 4_000)), picked = setOf("a.flac")))
+        rule.waitForIdle()
+        rule.onNodeWithText("Goes to", substring = true).assertDoesNotExist()
+        state = state.copy(browse = state.browse!!.copy(spots = listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip")), into = "t"))
+        rule.waitForIdle()
+        click("Goes to Trip")
+        rule.onNodeWithText("Into which folder?").assertExists()
+        expect("[a.flac] to ", "Downloads")
+        rule.onNodeWithText("Get 1").assertExists()
         expect("get close", "Cancel")
         rule.onNodeWithText("Choose files").assertExists()
+    }
+
+    @Test fun `there's a way back from every step`() {
+        val laptop = Device(1, ready, "laptop", computer = true)
+        val phone = Device(2, LinkState.Ready("Oppo", true), "oppo")
+        val ways = app.filex.WaysBack()
+        val spots = mapOf("laptop" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("t", "Trip")))
+        val start = DeskState(link = ready, devices = listOf(laptop, phone), files = listOf(file), spots = spots)
+        state = start
+        rule.setContent { Box(Modifier.requiredSize(480.dp, 760.dp)) { DeskScreen(state, act, version = "test", glass = false, ways = ways) } }
+        fun esc(what: String?) { done.clear(); rule.runOnUiThread { ways.go() }; rule.waitForIdle(); assertEquals(listOfNotNull(what), done) }
+        // Who it's for.
+        expect("clear", "Back")
+        esc("clear")
+        // Which folder. That used to be the one without a way out.
+        state = start.copy(to = 1, toPeer = "laptop")
+        rule.waitForIdle()
+        rule.onNodeWithText("Where on ${ready.name}?").assertExists()
+        expect("aim null", "Back")
+        esc("aim null")
+        // Ready to send. That's after the folder, and then it's that one's turn.
+        state = state.copy(settled = true)
+        rule.waitForIdle()
+        expect("settled false", "Back")
+        state = state.copy(settled = false)
+        rule.waitForIdle()
+        expect("aim null", "Back")
+        // Only having another look at the folder leaves it as it was.
+        state = state.copy(settled = true, put = mapOf(file.ref to "t"))
+        rule.waitForIdle()
+        expect("settled false", "Goes to Trip")
+        state = state.copy(settled = false)
+        rule.waitForIdle()
+        expect("settled true", "Back")
+        // Nothing stops without a question.
+        state = state.copy(settled = true, via = 1, progress = Progress(true, 1, 4_000))
+        rule.waitForIdle()
+        done.clear()
+        click("Back")
+        rule.onNodeWithText("Stop sending?").assertExists()
+        click("Keep going")
+        rule.onNodeWithText("Stop sending?").assertDoesNotExist()
+        esc(null)
+        rule.onNodeWithText("Stop sending?").assertExists()
+        expect("cancel", "Stop and go back")
+        done.clear()
+        state = state.copy(progress = Progress(true, 1, 4_000, outcome = Outcome.CANCELLED))
+        rule.waitForIdle()
+        assertEquals("it doesn't say what the person knows", listOf("finish"), done)
+        for (s in listOf(Progress(true, 1, 4_000, 1, outcome = Outcome.DONE), Progress(true, 1, 4_000, 0, 1, outcome = Outcome.DONE), Progress(false, 1, 4_000, 1, outcome = Outcome.DONE))) {
+            state = start.copy(progress = s)
+            rule.waitForIdle()
+            expect("finish", "Back")
+        }
+        // Settings, one page at a time, and then nothing more.
+        state = DeskState(link = ready)
+        rule.waitForIdle()
+        click("Settings"); click("Look")
+        esc(null)
+        rule.onNodeWithText("This PC").assertExists()
+        esc(null)
+        rule.onNodeWithText("This PC").assertDoesNotExist()
+        rule.runOnUiThread { assertEquals(false, ways.go()) }
+        // What goes next has the same steps.
+        state = start.copy(progress = Progress(true, 1, 4_000), next = app.filex.Next(listOf(file), start.targets[0]))
+        rule.waitForIdle()
+        esc("unpick")
+        state = state.copy(next = app.filex.Next(listOf(file)))
+        rule.waitForIdle()
+        esc("clear next")
+    }
+
+    @Test fun `folders can be watched`() {
+        val w = app.filex.core.Watch("w", "FLACs", "E:/FLACs")
+        state = DeskState(link = ready, devices = listOf(Device(1, ready, "p0")), people = crowd.take(2), spots = mapOf("p0" to listOf(app.filex.core.Spot("", "Downloads"), app.filex.core.Spot("m", "Music"))), places = listOf(Place(app.filex.core.Spot("t", "Trip"), File("Trip"))))
+        see()
+        click("Settings")
+        click("Watched folders")
+        expect("watch", "Watch a folder")
+        // It opens by itself, because it isn't clear yet where it goes.
+        state = state.copy(watches = listOf(w))
+        rule.waitForIdle()
+        rule.onNodeWithText("Choose where it goes").assertExists()
+        rule.onNodeWithText("Copy what's there now").assertDoesNotExist()
+        expect("set p0  false true", "Phone")
+        state = state.copy(watches = listOf(w.copy(peer = "p0")), watched = mapOf("w" to app.filex.core.Watched(waiting = 3)))
+        rule.waitForIdle()
+        rule.onNodeWithText("3 waiting").assertExists()
+        expect("set p0 m false true", "Music")
+        expect("set p0  true true", "Far away too")
+        expect("set p0  false false", "3 waiting")
+        done.clear()
+        node("Copy what's there now").performScrollTo(); click("Copy what's there now")
+        assertEquals("not at once", emptyList<String>(), done)
+        node("Copy everything").performScrollTo()
+        expect("all of w", "Copy everything")
+        state = state.copy(watches = listOf(w.copy(peer = "p0", spot = "gone")))
+        rule.waitForIdle()
+        rule.onNodeWithText("Its folder on Phone is gone").assertExists()
+        node("Stop watching").performScrollTo()
+        expect("unwatch w", "Stop watching")
+        click("Back")
+        click("Saving files")
+        rule.onNodeWithText("Files you get from others go into").assertExists()
+        click("Trip")
+        assertEquals("usually t", done.last())
     }
 }

@@ -1,5 +1,7 @@
 package app.filex
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -40,7 +42,10 @@ object Page {
     const val SAVING = "saving"
     const val SHARED = "shared"
     const val FRONT = "front"
+    const val LAYOUT = "layout"
     const val DEVICES = "devices"
+    const val WATCHES = "watches"
+    const val WATCH = "watch "
     const val COPYING = "copying"
     const val FAR = "far"
     const val COMPUTERS = "computers"
@@ -54,6 +59,7 @@ object Page {
     fun before(page: String?) = when {
         page == null -> null
         page.startsWith(FOLDER) -> SAVING
+        page.startsWith(WATCH) -> WATCHES
         page.startsWith(DEVICE) || page == PAIRING || page == FRONT -> DEVICES
         else -> null
     }
@@ -62,10 +68,12 @@ object Page {
 
 /** A short list, which [page] is null for, and one page at a time that opens from it. What's at the top stays there. */
 @Composable
-fun Pages(page: String?, title: (String?) -> String, edges: PaddingValues, feel: Feel, modifier: Modifier = Modifier, back: () -> Unit, done: () -> Unit, content: @Composable ColumnScope.(String?) -> Unit) {
+fun Pages(page: String?, title: (String?) -> String, edges: PaddingValues, feel: Feel, modifier: Modifier = Modifier, /** What it opens from is beside it, so there's no need to go back to that. */ top: Boolean = false, back: () -> Unit, done: () -> Unit, content: @Composable ColumnScope.(String?) -> Unit) {
+    val goes = page != null && !top
+    OnBack(goes, back)
     Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = 528.dp).fillMaxWidth().padding(edges).padding(top = 12.dp, bottom = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            if (page != null) Corner("Back", feel, back)
+            if (goes) Corner("Back", feel, back)
             Text(title(page), Modifier.weight(1f), color = LocalTone.current.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Corner("Done", feel, done)
         }
@@ -90,10 +98,10 @@ fun Rows(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxW
 
 /** Leads to another page. [value] says how things are now, so that often there's no need to go there. [detail] is below the title. */
 @Composable
-fun Goto(title: String, value: String?, feel: Feel, detail: String? = null, onClick: () -> Unit) {
+fun Goto(title: String, value: String?, feel: Feel, detail: String? = null, open: Boolean = false, onClick: () -> Unit) {
     val tone = LocalTone.current
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button) { feel.press(); onClick() }.heightIn(min = 54.dp).padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().background(if (open) tone.ink.copy(alpha = 0.1f) else Color.Transparent).clickable(role = Role.Button) { feel.press(); onClick() }.heightIn(min = 54.dp).padding(start = 18.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

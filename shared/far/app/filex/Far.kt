@@ -54,7 +54,13 @@ interface Node {
 }
 
 /** Files on their way to someone far away. They wait here until the connection is there and the person says yes. */
-class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap(), val id: String = Protocol.hex(Handshake.random(8))) {
+class Parcel(files: List<OutFile>, val stage: Stage, val previews: Map<Int, ByteArray> = emptyMap(), val id: String = Protocol.hex(Handshake.random(8)),
+    /** Hears which ones didn't get there. Whoever listens keeps them safe, so they don't go on the [Shelf], and it only goes once. */
+    private val over: ((left: List<OutFile>) -> Unit)? = null,
+) {
+    internal val watched get() = over != null
+    internal fun end(left: List<OutFile>) { over?.invoke(left) }
+
     /** What still has to go. */
     var files = files.map(OutFile::marked)
         internal set
@@ -130,7 +136,9 @@ class Far(
         private var loading = shelf != null && code == null && shelf.has(peer)
         private var saved = emptyList<Pair<String, List<OutFile>>>()
         private var keptAt = 0L
-        val waits get() = loading || parcels.any { it.stuck == null }
+        val waits get() = loading || parcels.any { it.stuck == null && !it.watched }
+        /** Nothing is going there, or waiting to. */
+        val idle get() = !loading && parcels.none { it.stuck == null } && !link.busy
 
         init {
             if (loading) shelving.execute {
@@ -182,7 +190,8 @@ class Far(
                     Outcome.BUSY -> later(BUSY_MS) { offer() }
                     else -> {
                         parcels -= p
-                        if (progress.outcome == Outcome.NO_ROOM || progress.outcome == Outcome.DONE && progress.failedFiles > 0) {
+                        if (p.watched) p.end(if (progress.outcome == Outcome.DONE && progress.failedFiles == 0) emptyList() else p.files)
+                        else if (progress.outcome == Outcome.NO_ROOM || progress.outcome == Outcome.DONE && progress.failedFiles > 0) {
                             p.stuck = progress
                             parcels += p
                         } else {
@@ -230,7 +239,7 @@ class Far(
         fun send(parcel: Parcel) {
             // Ahead of what is stuck, so that the first one is always the one that can go.
             parcels.add(parcels.indexOfFirst { it.stuck != null }.takeIf { it >= 0 } ?: parcels.size, parcel)
-            if (shelf != null) {
+            if (parcel.watched) parcel.loose = true else if (shelf != null) {
                 parcel.ready = false
                 val files = parcel.files
                 shelving.execute {
@@ -271,13 +280,13 @@ class Far(
             if (gone.isEmpty()) return
             val asked = parcels.first().takeIf { it in gone && (it.asked || moving) }
             parcels -= gone.toSet()
-            gone.forEach(::drop)
+            gone.forEach { drop(it); it.end(it.files) }
             tell()
             if (asked != null) link.session?.cancel()
         }
 
         private fun drop(p: Parcel) {
-            if (shelf != null && p.ready) shelving.execute { shelf.drop(p.id) }
+            if (shelf != null && p.ready && !p.watched) shelving.execute { shelf.drop(p.id) }
         }
 
         private fun offer() {
@@ -318,7 +327,7 @@ class Far(
 
         /** They're not turned on any more. */
         internal fun forget() {
-            parcels.forEach(::drop)
+            parcels.forEach { drop(it); it.end(it.files) }
             parcels.clear()
             if (shelf != null) shelving.execute { if (loading) shelf.load(peer).forEach { shelf.drop(it.id) }; runCatching { shelf.save(peer, emptyList()) } }
         }

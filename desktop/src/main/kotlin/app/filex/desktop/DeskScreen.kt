@@ -1,5 +1,21 @@
 package app.filex.desktop
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerButton
+import app.filex.IntoUsually
+import app.filex.Watching
+import app.filex.WatchPage
+import app.filex.WatchList
+import app.filex.WatchActions
+import app.filex.Stopping
+import app.filex.WaysBack
+import app.filex.OnBack
+import app.filex.LocalBack
 import app.filex.Forget
 import app.filex.NameAndOwner
 import app.filex.DeviceList
@@ -229,6 +245,13 @@ class DeskActions(
     val stopCopying: () -> Unit = {},
     val answerHello: (Boolean) -> Unit = {},
     val queue: QueueActions = QueueActions(),
+    val watch: WatchActions = WatchActions(),
+    val setInto: (String) -> Unit = {},
+    val setSides: (Sides) -> Unit = {},
+    /** These go to that device, which doesn't have to be picked first. */
+    val dropOn: (peer: String, files: List<File>) -> Unit = { _, _ -> },
+    val sendFiles: (peer: String) -> Unit = {},
+    val sendFolder: (peer: String) -> Unit = {},
 )
 
 /** Computers have nothing to shake. */
@@ -238,8 +261,9 @@ private val Still = object : Feel {}
  * The phone lies in front of the screen, so here everything happens at the bottom edge: files from
  * the phone come up through it, and files for the phone leave through it. With another [visit], it starts at home again.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", glass: Boolean = true, visit: Int = 0, peerDrag: () -> Float = { 1000f }) {
+fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: String = "", glass: Boolean = true, visit: Int = 0, ways: WaysBack = remember { WaysBack() }, peerDrag: () -> Float = { 1000f }) {
     val dark = when (s.look.mode) {
         Mode.AUTO -> isSystemInDarkTheme()
         Mode.LIGHT -> false
@@ -248,6 +272,15 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     val tone = if (dark) Dark else Light
     val scheme = if (dark) darkColorScheme(primary = tone.ink, surface = tone.back) else lightColorScheme(primary = tone.ink, surface = tone.back)
     var settings by remember(visit) { mutableStateOf(false) }
+    /** Where Settings opens, when that's from somewhere else than its own button. */
+    var settingsAt by remember(visit) { mutableStateOf<String?>(null) }
+    // Someone wants a code, but first there have to be files.
+    var code by remember(visit) { mutableStateOf(false) }
+    LaunchedEffect(code, s.files.isNotEmpty()) {
+        if (!code) return@LaunchedEffect
+        if (s.files.isEmpty()) kotlinx.coroutines.delay(5_000) else act.hand(false)
+        code = false
+    }
     var recent by remember(visit) { mutableStateOf(false) }
     var queue by remember(visit) { mutableStateOf(false) }
     var getting by remember(visit) { mutableStateOf(false) }
@@ -259,18 +292,54 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
     val aim: (Target) -> Unit = { t ->
         when {
             t.person -> inside = t.peer
-            t.id == Target.BACK -> inside = null
             t.id == Target.MORE -> everyone = true
             t.id == Target.CODE -> act.hand(false)
             else -> act.aim(t.id)
         }
     }
     val moving = s.scene == Scene.SENDING || s.scene == Scene.GETTING
+    // Someone wants to choose another folder, and can still leave it as it is.
+    var changing by remember(visit) { mutableStateOf(false) }
+    var stopping by remember(visit) { mutableStateOf(false) }
+    // Once it has really stopped, there's nothing to say about that.
+    var stopped by remember { mutableStateOf(false) }
+    LaunchedEffect(s.scene) {
+        if (!moving) stopping = false
+        if (stopped && !moving) {
+            stopped = false
+            if (s.scene == Scene.TROUBLE || s.scene == Scene.GOT) act.finish()
+        }
+    }
+    val back: (() -> Unit)? = when (s.scene) {
+        Scene.CHOSEN -> ({ if (inside != null) inside = null else act.clear() })
+        Scene.ARMED -> ({ if (s.picks) { changing = false; act.settle(false) } else act.aim(null) })
+        Scene.SENDING, Scene.GETTING -> ({ stopping = true })
+        Scene.SENT, Scene.GOT, Scene.TROUBLE -> act.finish.takeIf { s.movingTo == null }
+        Scene.MEET -> act.stopMeeting
+        Scene.PAIR_PC -> act.stopPairing
+        else -> null
+    }
     LaunchedEffect(moving) { if (!moving) queue = false }
     MaterialTheme(scheme) {
         val clock = rememberClock(moving || s.scene == Scene.PEER_ARMED, s, LocalWindowInfo.current.isWindowFocused)
-        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides (glass && s.look.glass), LocalLight provides s.look.colors) { Box(Modifier.fillMaxSize().stirs(clock)) {
-            Place(s, act, over, peerDrag, inside, aim, { if (s.gets.size == 1) act.get.open(s.gets[0].first) else getting = true }, { recent = true }, { queue = true }) { settings = true }
+        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides (glass && s.look.glass), LocalLight provides s.look.colors, LocalBack provides { on, go -> ways.Handler(on, go) }) { Box(
+            // Many mice have a button for this.
+            Modifier.fillMaxSize().stirs(clock).onPointerEvent(PointerEventType.Press) { if (it.button == PointerButton.Back) ways.go() },
+        ) {
+            OnBack(back != null) { back?.invoke() }
+            SideEffect {
+                val front = settings || recent || queue || getting || everyone || stopping || s.browse != null || s.hand != null || s.asksFolder || s.next != null || s.quitting || s.hello != null || s.forAll != null || s.news.isNotEmpty()
+                ways.idle = !front
+                ways.settings = if (front) null else ({ settingsAt = null; settings = true })
+                // Never for something that the person has to read first.
+                ways.on = if (front) null else when (s.scene) {
+                    Scene.IDLE -> act.choose
+                    Scene.ARMED -> ({ (ways.send ?: act.send)() })
+                    Scene.SENT, Scene.GOT -> act.finish
+                    else -> null
+                }
+            }
+            Place(s, act, ways, over, peerDrag, back, { changing = true; act.settle(false) }, inside, aim, { if (s.gets.size == 1) act.get.open(s.gets[0].first) else getting = true }, { recent = true }, { queue = true }, { if (s.files.isEmpty()) { code = true; act.choose() } else act.hand(false) }) { settingsAt = it; settings = true }
             fun slideIn() = slideInVertically { it / 4 } + fadeIn()
             fun slideOut() = slideOutVertically { it / 4 } + fadeOut()
             key(visit) {
@@ -288,9 +357,11 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
                 DeskRecent(s, act) { recent = false }
             } }
             key(visit) { AnimatedVisibility(settings, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
-                DeskSettings(s, act, version) { settings = false }
+                DeskSettings(s, act, version, settingsAt) { settings = false }
             } }
-            AnimatedVisibility(s.asksFolder, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) { Where(s, act) }
+            AnimatedVisibility(s.asksFolder, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+                Where(s, act) { if (changing) act.settle(true) else act.aim(null) }
+            }
             key(visit) { AnimatedVisibility(queue && moving || s.next != null, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 QueueSheet(s.queue, s.next, s.nextGoing, s.targets, s::there, Still, act.queue, close = { queue = false }) {
                     Big("Choose files", Still, onClick = act.choose)
@@ -298,6 +369,9 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
                     Quiet("Paste", Still, act.paste)
                 }
             } }
+            AnimatedVisibility(stopping && moving && !s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
+                Stopping(s.scene == Scene.SENDING, Still, keep = { stopping = false }) { stopping = false; stopped = true; act.cancel() }
+            }
             AnimatedVisibility(s.quitting, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
                 Quitting(s, act)
             }
@@ -312,7 +386,7 @@ fun DeskScreen(s: DeskState, act: DeskActions, over: Boolean = false, version: S
 }
 
 @Composable
-private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () -> Float, inside: String?, aim: (Target) -> Unit, gets: () -> Unit, recent: () -> Unit, queue: () -> Unit, settings: () -> Unit) {
+private fun Place(s: DeskState, act: DeskActions, ways: WaysBack, over: Boolean, peerDrag: () -> Float, back: (() -> Unit)?, change: () -> Unit, inside: String?, aim: (Target) -> Unit, gets: () -> Unit, recent: () -> Unit, queue: () -> Unit, code: () -> Unit, settings: (page: String?) -> Unit) {
     val tone = LocalTone.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -325,6 +399,8 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val tall = maxHeight
         val high = constraints.maxHeight.toFloat()
+        val (left, right) = s.sides(maxWidth)
+        val middle = Modifier.padding(start = left, end = right).fillMaxSize()
         val fit = (maxHeight.value / 880f).coerceIn(0.5f, 1.1f)
         val names = if (scene == Scene.CHOSEN) circles(s.targets, s.front, inside, several = false).shown else emptyList()
         val stops = s.stops
@@ -401,6 +477,7 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                 pulses = LocalGlassy.current,
                 lift = { if (scene == Scene.ARMED) ((y.value - rest) / (off - rest)).coerceIn(0f, 1f) else 0f },
             )
+            Box(middle) {
             if (scene == Scene.SENDING && stops.isEmpty() || scene == Scene.GETTING) {
                 Stream(
                     scene == Scene.SENDING, colors,
@@ -424,18 +501,24 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
             if (s.cards.isNotEmpty() && scene != Scene.SENT && scene != Scene.CODE && scene != Scene.MEET) key(s.theirs) {
                 Stack(s.cards, s.stats, colors, { y.value }, { scale.value }, Still, jump = high * 0.3f)
             }
+            }
         }) {
+            SideEffect { ways.send = { launchFiles(500f) } }
+            if (left > 0.dp) DevicesSide(s, act, { ways.idle }, code, settings, Modifier.align(Alignment.CenterStart))
+            if (right > 0.dp) RecentSide(s, act, recent, settings, Modifier.align(Alignment.CenterEnd))
+            Box(middle) {
             Column(Modifier.align(Alignment.Center).fillMaxSize().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                    Text(if (scene == Scene.CHOSEN || s.names.isEmpty()) "Filex" else s.names.list(), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Corner("Recent", Still, recent)
-                    Corner("Settings", Still, settings)
+                    if (back != null) Corner("Back", Still, back)
+                    Text(if (scene == Scene.CHOSEN || left > 0.dp || s.names.isEmpty()) "Filex" else s.names.list(), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (right == 0.dp && s.recent.isNotEmpty() && s.files.isEmpty() && (scene == Scene.IDLE || scene == Scene.SEARCHING)) Corner("Recent", Still, recent)
+                    if (left == 0.dp) Corner("Settings", Still) { settings(null) }
                 }
                 Spacer(Modifier.weight(1f).onSizeChanged { room = it.height / density.density })
-                Words(s, scene)
+                Words(s, scene, left > 0.dp)
                 if (scene == Scene.GOT) Arrived(s, act)
                 Spacer(Modifier.height(22.dp))
-                Controls(s, scene, act, gets, queue) { launchFiles(500f) }
+                Controls(s, scene, act, change, gets, queue) { launchFiles(500f) }
                 Spacer(Modifier.height(28.dp))
             }
             // Only while there's something to pull: anything here gets the clicks instead of what's underneath.
@@ -452,12 +535,13 @@ private fun Place(s: DeskState, act: DeskActions, over: Boolean, peerDrag: () ->
                     },
                 ),
             )
+            }
         }
     }
 }
 
 @Composable
-private fun Words(s: DeskState, scene: Scene) {
+private fun Words(s: DeskState, scene: Scene, beside: Boolean) {
     val tone = LocalTone.current
     if (scene == Scene.SENDING || scene == Scene.GETTING) {
         val share by animateFloatAsState(s.progress?.share ?: 0f, tween(350, easing = LinearEasing))
@@ -469,7 +553,7 @@ private fun Words(s: DeskState, scene: Scene) {
         return
     }
     AnimatedContent(
-        s.words(), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        s.words().let { if (beside && scene == Scene.IDLE) it.first to "Or straight onto a device." else it }, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         transitionSpec = { (slideInVertically(spring(0.75f, 300f)) { it / 3 } + fadeIn(tween(220))) togetherWith fadeOut(tween(120)) },
         contentAlignment = Alignment.BottomCenter,
     ) { (title, detail) ->
@@ -504,7 +588,7 @@ private fun Arrived(s: DeskState, act: DeskActions) {
 }
 
 @Composable
-private fun Controls(s: DeskState, scene: Scene, act: DeskActions, gets: () -> Unit, queue: () -> Unit, launchFiles: () -> Unit) {
+private fun Controls(s: DeskState, scene: Scene, act: DeskActions, change: () -> Unit, gets: () -> Unit, queue: () -> Unit, launchFiles: () -> Unit) {
     var moving by remember(s.received.size) { mutableStateOf(false) }
     val home = scene == Scene.IDLE || scene == Scene.SEARCHING
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
@@ -516,13 +600,12 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, gets: () -> U
                 Big(if (waiting) "Cancel" else "No", Still, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
-                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", Still) { act.settle(false) }
+                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", Still, change)
                 Big("Send", Still, onClick = launchFiles)
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Quiet("Clear", Still, act.clear)
                     Quiet("Add files", Still, act.choose)
                     Quiet("Add folder", Still, act.chooseFolder)
-                    if (s.targets.size > 1 || s.front.code) Quiet("Back", Still) { act.aim(null) }
                 }
             }
             Scene.ASKED -> {
@@ -539,6 +622,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, gets: () -> U
             Scene.SENT -> Big("Done", Still, onClick = act.finish)
             Scene.GOT -> if (s.movingTo != null) Spacer(Modifier.height(58.dp)) else if (moving) {
                 Pills<Place?>(s.places.map { it.spot.name to it } + ("Another folder" to null), Place(Spot("", ""), s.folder), Still, wraps = true) { moving = false; act.move(it) }
+                OnBack { moving = false }
                 Quiet("Back", Still) { moving = false }
             } else {
                 Big("Show in folder", Still, onClick = act.showFolder)
@@ -551,8 +635,7 @@ private fun Controls(s: DeskState, scene: Scene, act: DeskActions, gets: () -> U
                 Big("Try again", Still) { act.again(s.retry!!.id) }
                 Big("Not now", Still, main = false, onClick = act.finish)
             } else Big(if (s.files.isEmpty()) "OK" else "Back to your files", Still, onClick = act.finish)
-            Scene.CHOSEN -> Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                Quiet("Clear", Still, act.clear)
+            Scene.CHOSEN -> Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
                 Quiet("Add files", Still, act.choose)
                 Quiet("Add folder", Still, act.chooseFolder)
             }
@@ -664,16 +747,17 @@ private fun PlaceRow(p: Place, act: DeskActions) {
 
 /** Which folder on the other computer the files go to. */
 @Composable
-private fun Where(s: DeskState, act: DeskActions) = Cover { BoxWithConstraints(
+private fun Where(s: DeskState, act: DeskActions, back: () -> Unit) = Cover { BoxWithConstraints(
     Modifier.fillMaxSize().padding(30.dp), Alignment.Center,
 ) {
-    val most = (maxHeight - 190.dp).coerceIn(120.dp, 420.dp)
-    Box(Modifier.widthIn(max = 480.dp)) { FolderChoice(s.aim?.name ?: "the other one", s.files, s.going, Still, act.putIn, { act.settle(true) }, most) }
+    val most = (maxHeight - 240.dp).coerceIn(120.dp, 420.dp)
+    Box(Modifier.widthIn(max = 480.dp)) { FolderChoice("Where on ${s.aim?.name ?: "the other one"}?", s.files, s.going, Still, act.putIn, { act.settle(true) }, most, back) }
 } }
 
 /** What arrived lately. */
 @Composable
 fun DeskRecent(s: DeskState, act: DeskActions, close: () -> Unit) {
+    OnBack(go = close)
     val tone = LocalTone.current
     Cover { Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 30.dp),
@@ -692,28 +776,42 @@ fun DeskRecent(s: DeskState, act: DeskActions, close: () -> Unit) {
 
 @Composable
 fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String? = null, close: () -> Unit) {
+    OnBack(go = close)
     var page by remember { mutableStateOf(start) }
     val person = page?.takeIf { it.startsWith(Page.DEVICE) }?.let { p -> s.people.firstOrNull { Page.DEVICE + it.peer == p } }
     // Whoever it was about has been forgotten.
     LaunchedEffect(page, person == null) { if (person == null && page?.startsWith(Page.DEVICE) == true) page = if (s.people.isEmpty()) null else Page.DEVICES }
-    Cover {
-        Pages(page, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, back = { page = Page.before(page).takeIf { it != Page.DEVICES || s.people.isNotEmpty() } }, done = close) { at ->
-            when (at) {
-                null -> {
+    /** The list that everything opens from. [now] is the page that's beside it, if there is one. */
+    @Composable
+    fun list(now: String?) {
                     Rows {
-                        if (s.people.isEmpty()) Goto("Pair a device", null, Still) { page = Page.PAIRING }
-                        else Goto("Devices", s.people.howMany { s.reach(it) != AWAY }, Still) { page = Page.DEVICES }
-                        Goto("Saving files", s.folder.name.ifEmpty { s.folder.path }, Still) { page = Page.SAVING }
-                        if (s.people.isNotEmpty()) Goto("Shared folders", if (s.shared.isEmpty()) "None" else "${s.shared.size}", Still) { page = Page.SHARED }
-                        Goto("Copy and paste", if (!s.sharesClips) "Nothing" else if (s.sharesAll) "Everything" else "Text", Still) { page = Page.COPYING }
-                        Goto("This PC", s.myName.ifEmpty { null }, Still) { page = Page.HERE }
-                        Goto("Look", s.look.glow, Still) { page = Page.LOOK }
+                        if (s.people.isEmpty()) Goto("Pair a device", null, Still, open = now == Page.PAIRING) { page = Page.PAIRING }
+                        else Goto("Devices", s.people.howMany { s.reach(it) != AWAY }, Still, open = now == Page.DEVICES) { page = Page.DEVICES }
+                        Goto("Saving files", s.folder.name.ifEmpty { s.folder.path }, Still, open = now == Page.SAVING) { page = Page.SAVING }
+                        if (s.people.isNotEmpty()) Goto("Shared folders", if (s.shared.isEmpty()) "None" else "${s.shared.size}", Still, open = now == Page.SHARED) { page = Page.SHARED }
+                        if (s.people.isNotEmpty()) Goto("Watched folders", if (s.watches.isEmpty()) "None" else "${s.watches.size}", Still, open = now == Page.WATCHES) { page = Page.WATCHES }
+                        Goto("Copy and paste", if (!s.sharesClips) "Nothing" else if (s.sharesAll) "Everything" else "Text", Still, open = now == Page.COPYING) { page = Page.COPYING }
+                        Goto("This PC", s.myName.ifEmpty { null }, Still, open = now == Page.HERE) { page = Page.HERE }
+                        Goto("Look", s.look.glow, Still, open = now == Page.LOOK) { page = Page.LOOK }
+                        Goto("Layout", null, Still, open = now == Page.LAYOUT) { page = Page.LAYOUT }
                     }
                     Text(
                         "Filex $version. ${if (s.people.any { it.on }) "No tracking." else "No internet, no tracking."}", Modifier.fillMaxWidth().padding(top = 6.dp), color = LocalTone.current.soft,
                         fontSize = 13.sp, textAlign = TextAlign.Center,
                     )
-                }
+    }
+    val first = if (s.people.isEmpty()) Page.PAIRING else Page.DEVICES
+    Cover { BoxWithConstraints(Modifier.fillMaxSize()) {
+        val beside = s.sides.settings && maxWidth >= 860.dp
+        Row(Modifier.align(Alignment.TopCenter).widthIn(max = 920.dp).fillMaxSize()) {
+        val at = if (beside) page ?: first else page
+        if (beside) Column(Modifier.width(330.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 30.dp, top = 16.dp, bottom = 24.dp), Arrangement.spacedBy(16.dp)) {
+            Text("Settings", color = LocalTone.current.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            list(if (s.people.isEmpty() && at == Page.PAIRING) at else generateSequence(at) { Page.before(it) }.last())
+        }
+        Pages(at, { it.title(s) }, PaddingValues(horizontal = 30.dp), Still, Modifier.weight(1f), beside && (Page.before(at) == null || s.people.isEmpty() && at == Page.PAIRING), back = { page = Page.before(at).takeIf { it != Page.DEVICES || s.people.isNotEmpty() } }, done = close) { at ->
+            when (at) {
+                null -> list(null)
                 Page.SAVING -> {
                     Rows {
                         for (p in s.places) Goto(p.spot.name, p.twice.short, Still, p.folder.path) { page = Page.FOLDER + p.spot.id }
@@ -721,6 +819,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                     }
                     Big("Add a folder", Still, main = false, onClick = act.addPlace)
                     Note("When you send something here from another device, it asks which of these it goes to. Who can do that is on each device's page.")
+                    IntoUsually(listOf(Spot("", USUAL)) + s.places.map { it.spot }, s.into, Still, act.setInto)
                 }
                 Page.FOLDER -> {
                     Rows { FolderRow(USUAL, s.folder.path, act.pickFolder) }
@@ -728,6 +827,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                     AlreadyThere(s.twice, Still) { act.setTwice("", it) }
                 }
                 Page.DEVICES -> DeviceList(s.people, s.front, Still, s::reach) { page = it }
+                Page.WATCHES -> WatchList(s.watching, Still, act.watch) { page = it }
                 Page.SHARED -> SharedFolders(s.shared, s.people, Still, act.get)
                 Page.FRONT -> FrontSettings(s.people, s.front, Still, act.setFront)
                 Page.COPYING -> {
@@ -754,6 +854,17 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                         Note(s.menuNote ?: if (on) "Right-click files or folders to send them. Who's on it is on each device's page." else "Send files from their right-click menu. Windows asks if that's alright.")
                     }
                 }
+                Page.LAYOUT -> {
+                    Heading("In a wide window")
+                    Rows {
+                        Toggle("Devices on the left", null, s.sides.devices) { act.setSides(s.sides.copy(devices = it)) }
+                        Toggle("Recent on the right", "And watched folders", s.sides.recent) { act.setSides(s.sides.copy(recent = it)) }
+                        Toggle("Settings side by side", null, s.sides.settings) { act.setSides(s.sides.copy(settings = it)) }
+                    }
+                    Note("They hide by themselves when the window is too narrow for them.")
+                    Heading("Keys")
+                    Note("Enter sends or goes on. Esc goes back. Ctrl+O chooses files, and Ctrl+Shift+O a folder. Ctrl+V pastes. Ctrl+, opens Settings.")
+                }
                 Page.LOOK -> LookSettings(s.look, Still, haptics = false, act.setLook)
                 Page.PAIRING -> {
                     Big("Pair a phone", Still, main = false) { act.pairNew(); close() }
@@ -764,6 +875,7 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                 }
                 else -> {
                     s.people.firstOrNull { Page.DEVICE + it.peer == at }?.let { p -> AboutDevice(p, s, act) }
+                    s.watches.firstOrNull { Page.WATCH + it.id == at }?.let { w -> WatchPage(w, w.folder, s.watching, Still, act.watch) { page = Page.WATCHES } }
                     s.places.firstOrNull { Page.FOLDER + it.spot.id == at }?.let { p ->
                         Rows { key(p.spot.id) { PlaceRow(p, act) } }
                         Heading("When a file is already there")
@@ -773,7 +885,8 @@ fun DeskSettings(s: DeskState, act: DeskActions, version: String, start: String?
                 }
             }
         }
-    }
+        }
+    } }
 }
 
 private const val AWAY = "Not connected"
@@ -785,13 +898,17 @@ private fun String?.title(s: DeskState) = when (this) {
     Page.COPYING -> "Copy and paste"
     Page.DEVICES -> "Devices"
     Page.SHARED -> "Shared folders"
+    Page.WATCHES -> "Watched folders"
     Page.FRONT -> "Send screen"
     Page.HERE -> "This PC"
     Page.LOOK -> "Look"
+    Page.LAYOUT -> "Layout"
     Page.PAIRING -> "Pairing"
     Page.FOLDER -> USUAL
-    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: s.places.firstOrNull { Page.FOLDER + it.spot.id == this }?.spot?.name.orEmpty()
+    else -> s.people.firstOrNull { Page.DEVICE + it.peer == this }?.name ?: s.places.firstOrNull { Page.FOLDER + it.spot.id == this }?.spot?.name ?: s.watches.firstOrNull { Page.WATCH + it.id == this }?.name.orEmpty()
 }
+
+internal val DeskState.watching get() = Watching(watches, watched, people, ::there, spots)
 
 /** Everything that can be different for each device. */
 @Composable

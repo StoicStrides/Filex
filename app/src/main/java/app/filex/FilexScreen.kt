@@ -119,6 +119,8 @@ class Actions(
     val hand: (Boolean) -> Unit = {},
     val unhand: () -> Unit = {},
     val setFront: (Front) -> Unit = {},
+    val watch: WatchActions = WatchActions(),
+    val setInto: (String) -> Unit = {},
     val forget: (String) -> Unit = {},
     val resetPlace: (Kind) -> Unit = {},
     val clearFiles: () -> Unit = {},
@@ -201,7 +203,7 @@ fun FilexScreen(s: UiState, act: Actions, peerDrag: () -> Float = { 1000f }) {
     val busy = s.scene == Scene.SENDING || s.scene == Scene.GETTING || s.scene == Scene.SHARING || s.scene == Scene.GATHERING || s.scene == Scene.PEER_ARMED
     val clock = rememberClock(busy, s, LocalWindowInfo.current.isWindowFocused)
     MaterialTheme(scheme) {
-        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors) {
+        CompositionLocalProvider(LocalTone provides tone, LocalClock provides clock, LocalGlassy provides s.look.glass, LocalLight provides s.look.colors, LocalBack provides { on, go -> BackHandler(on, go) }) {
             Box(Modifier.fillMaxSize().stirs(clock)) { Stage(s, act, peerDrag) }
         }
     }
@@ -224,7 +226,6 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
     val aim: (Target) -> Unit = { t ->
         when {
             t.person -> inside = t.peer
-            t.id == Target.BACK -> inside = null
             t.id == Target.MORE -> everyone = true
             t.id == Target.SEVERAL -> act.gather()
             t.id == Target.CODE -> act.hand(false)
@@ -233,6 +234,29 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         }
     }
     val moving = scene == Scene.SENDING || scene == Scene.GETTING
+    // Someone wants to choose another folder, and can still leave it as it is.
+    var changing by rememberSaveable { mutableStateOf(false) }
+    var stopping by rememberSaveable { mutableStateOf(false) }
+    // Once it has really stopped, there's nothing to say about that.
+    var stopped by remember { mutableStateOf(false) }
+    LaunchedEffect(scene) {
+        if (!moving) stopping = false
+        if (stopped && !moving) {
+            stopped = false
+            if (scene == Scene.TROUBLE || scene == Scene.GOT) act.finish()
+        }
+    }
+    val back: (() -> Unit)? = when (scene) {
+        Scene.CHOSEN -> ({ if (inside != null) inside = null else act.clearFiles() })
+        Scene.SEARCHING -> if (s.choosing) act.clearFiles else null
+        Scene.ARMED -> ({ if (s.picks) { changing = false; act.settle(false) } else act.disarm() })
+        Scene.SENDING, Scene.GETTING -> ({ stopping = true })
+        Scene.SENT, Scene.GOT, Scene.TROUBLE -> act.finish.takeIf { s.moving == null }
+        Scene.GATHERING, Scene.SHARED -> act.disperse
+        Scene.MEET -> act.stopMeeting
+        Scene.PAIR_PC -> act.stopPairingPc
+        else -> null
+    }
     LaunchedEffect(moving) { if (!moving) queue = false }
     val theirs = scene == Scene.PEER_ARMED || scene == Scene.ASKED || scene == Scene.GETTING || scene == Scene.GOT
     // The sender's colours flow into the phone that receives.
@@ -407,6 +431,7 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         ) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                    if (back != null) Corner("Back", act.feel, back)
                     Text(
                         linkLine(s), Modifier.weight(1f), color = tone.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp, fontWeight = FontWeight.Medium,
@@ -419,15 +444,12 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
                 if (scene == Scene.GOT) Arrived(s, act)
                 if (scene == Scene.IDLE || scene == Scene.SEARCHING && s.queue.isNotEmpty() || scene == Scene.CHOSEN) Waiting(s, act)
                 Spacer(Modifier.height(22.dp))
-                Controls(s, scene, act, { queue = true }, { if (s.gets.size == 1) act.get.open(s.gets[0].first) else getting = true }) { launchFiles(-high) }
+                Controls(s, scene, act, { changing = true; act.settle(false) }, { queue = true }, { if (s.gets.size == 1) act.get.open(s.gets[0].first) else getting = true }) { launchFiles(-high) }
                 Spacer(Modifier.height(14.dp))
             }
         }
     }
-    BackHandler(scene == Scene.ARMED || scene == Scene.GOT) { if (scene == Scene.ARMED) act.disarm() else if (s.moving == null) act.finish() }
-    BackHandler(scene == Scene.MEET, act.stopMeeting)
-    BackHandler(scene == Scene.GATHERING || scene == Scene.SHARED, act.disperse)
-    BackHandler(s.choosing && inside != null) { inside = null }
+    BackHandler(back != null) { back?.invoke() }
     val over = Modifier.safeDrawingPadding()
     fun slideIn() = slideInVertically { it / 4 } + fadeIn()
     fun slideOut() = slideOutVertically { it / 4 } + fadeOut()
@@ -448,7 +470,10 @@ private fun Stage(s: UiState, act: Actions, peerDrag: () -> Float) {
         hand?.let { CodeSheet(it, null, act.feel, over, { act.hand(hand.url != null) }, act.unhand) }
     }
     if (settings) Settings(s, act) { settings = false }
-    if (s.asksFolder) Where(s, act)
+    if (s.asksFolder) Where(s, act) { if (changing) act.settle(true) else act.disarm() }
+    AnimatedVisibility(stopping && moving, enter = slideIn(), exit = slideOut()) {
+        Stopping(scene == Scene.SENDING, act.feel, over, { stopping = false }) { stopping = false; stopped = true; act.cancel() }
+    }
     val queues = queue && moving || s.next != null
     BackHandler(queues) { if (s.next != null) act.queue.clear() else queue = false }
     AnimatedVisibility(queues, enter = slideInVertically { it / 4 } + fadeIn(), exit = slideOutVertically { it / 4 } + fadeOut()) {
@@ -578,7 +603,7 @@ private fun Waiting(s: UiState, act: Actions) {
 }
 
 @Composable
-private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, gets: () -> Unit, launchFiles: () -> Unit) {
+private fun Controls(s: UiState, scene: Scene, act: Actions, change: () -> Unit, queue: () -> Unit, gets: () -> Unit, launchFiles: () -> Unit) {
     val feel = act.feel
     // Goes back to how it was once something has been added.
     var adding by rememberSaveable(s.files.size) { mutableStateOf(false) }
@@ -593,9 +618,8 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
                 Big(if (waiting) "Cancel" else "No", feel, main = false) { act.answerCode(false) }
             }
             Scene.ARMED -> {
-                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", feel) { act.settle(false) }
+                if (s.picks) Quiet("Goes to ${s.going.words(s.files)}", feel, change)
                 SwipeHint(feel, launchFiles)
-                Quiet("Not now", feel, act.disarm)
             }
             Scene.MEET -> s.meet?.let { MeetPanel(it, s.tor, s.trouble, feel, act.copy, act.enter, act.meet, act.stopMeeting) }
             Scene.PAIR_PC -> Big("Cancel", feel, main = false, onClick = act.stopPairingPc)
@@ -632,10 +656,7 @@ private fun Controls(s: UiState, scene: Scene, act: Actions, queue: () -> Unit, 
             }
             else -> AnimatedContent(s.files.isEmpty() || adding, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "add") { kinds ->
                 if (kinds) Kinds(s, act, main = s.files.isEmpty(), gets.takeIf { s.files.isEmpty() && s.gets.isNotEmpty() })
-                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f)) { Big("Clear", feel, main = false, onClick = act.clearFiles) }
-                    Box(Modifier.weight(1f)) { Big("Add more", feel, main = false) { adding = true } }
-                }
+                else Big("Add more", feel, main = false) { adding = true }
             }
         }
     }

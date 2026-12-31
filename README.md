@@ -59,6 +59,12 @@ fills the rest, and **Everyone else** has all the others.
 under **Shared folders**, and turn on who may look in it. Nobody can until then. They can look and copy, and never change or
 delete anything. Links that lead out of a shared folder aren't followed, and hidden files aren't shown.
 
+Before you get them, you choose which folder here they go into. The usual one is in **Settings**, under **Saving files**.
+
+**Watched folders** send what's new in a folder to another device, into a folder there. Set one up in **Settings**. What's in
+there already stays where it is, unless you ask for that too. Files go once they're finished and the other device is there, over
+the internet only if you turn that on. It's one way: deleting a file here never deletes it there.
+
 **QR code** is for someone without Filex, like on an iPhone. It puts the files you've chosen on a small page, which they open by
 scanning the code. Both have to be on the same Wi-Fi, or on a hotspot of one of you. The link is random every time, and the page
 is gone when you press **Done**. A browser can't do Filex's encryption, so somebody who runs or listens in on that network could
@@ -86,6 +92,11 @@ Turn Wi-Fi on for speed; it doesn't have to be connected to anything. Glow colou
 Drop files on the window to send them to the phone, or choose files on the phone and swipe up.
 They arrive in `Downloads\Filex`. After something arrives it can be moved. Closing the window keeps Filex by the clock, so
 the phone can reach it. When it opens again, it's back at home.
+
+**In a wide window**, your devices are on the left. Drop files right onto one, or right-click it for more. Recent files and
+watched folders are on the right. A narrow window has only the middle. **Layout** in Settings turns each of these off.
+
+**Keys:** Enter goes on, Esc goes back, Ctrl+O chooses files, Ctrl+Shift+O a folder, Ctrl+V pastes, and Ctrl+comma opens Settings.
 
 **From the right-click menu:** on Windows 11, turn on **Right-click menu** in Settings, under **This PC**. Each device's
 page says whether it's on there.
